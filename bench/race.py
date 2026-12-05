@@ -4,7 +4,8 @@ the construct film's race scene (Scene 08).
 
 Renders `bench-showcase` with nippo and its copy in bench/remotion with
 Remotion, alternating, ROUNDS times each (odd, default 3), with the same
-x264 settings. Each run is timed from its process starting to its encoded
+x264 settings: ultrafast at CRF 18 (PRESET=veryfast to change it), so the
+renderers rather than x264 set the pace. Each run is timed from its process starting to its encoded
 file being complete. The median run of each renderer supplies both its time
 and its progress log. Writes bench/construct-race.json.
 
@@ -19,7 +20,7 @@ import json, os, platform, statistics, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROUNDS = int(os.environ.get("ROUNDS", "3"))
-PRESET, CRF = "veryfast", "18"
+PRESET, CRF = os.environ.get("PRESET", "ultrafast"), "18"
 FRAMES = 1260
 
 
