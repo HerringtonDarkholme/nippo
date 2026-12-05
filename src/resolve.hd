@@ -9,7 +9,7 @@ use pkg.native.{SHORT, Shaper, describe}
 use pkg.node.{CodeNode, CodeToken, Extent, Node, Shader, TextNode}
 use pkg.style.{Color, StrokeStyle}
 use pkg.time.Time
-use pkg.typeset.{Shaped, decode, extent, line_count, place, word_origins as origins_of}
+use pkg.typeset.{Shaped, decode, extent, line_count, place, tracked, word_origins as origins_of}
 
 # What one shader pass may take: the native uniform record holds 16
 # parameters, and binds input 0 plus three more.
@@ -582,12 +582,12 @@ impl Resolver:
     fn shape(&mut self, text: &TextNode) -> Result[Shaped, ResolveError] $ Shaper:
         key := "${text.font}\u{1f}${text.size}\u{1f}${text.weight}\u{1f}${text.content}"
         match self.shaped.get(key):
-            .Some(found) => return .Ok(found)
+            .Some(found) => return .Ok(tracked(found, text.tracking))
             .None => pass
         match self.older.get(key):
             .Some(found) =>
                 self.keep(key, found)
-                return .Ok(found)
+                return .Ok(tracked(found, text.tracking))
             .None => pass
         shaper := $.use(Shaper)
         let capacity = 3 + 6 * (text.content.len() + 8)
@@ -605,7 +605,8 @@ impl Resolver:
                 continue
             if count < 0:
                 return .Err(.Shape(text.content, describe(count)))
-            shaped := decode(&out, usize(count))
+            plain := decode(&out, usize(count))
+            shaped := tracked(plain, text.tracking)
             if text.max_lines > 0 && line_count(&shaped, text) > text.max_lines:
                 return .Err(
                     .Invalid(
@@ -613,7 +614,7 @@ impl Resolver:
                         "shorten it, widen max_width, or lower the size",
                     ),
                 )
-            self.keep(key, shaped)
+            self.keep(key, plain)
             return .Ok(shaped)
 
 ## A flex's children, laid out: which show, their boxes, and their slots.

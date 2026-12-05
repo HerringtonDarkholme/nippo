@@ -101,8 +101,20 @@ fn lines(shaped: &Shaped, text: &TextNode) -> List[Line]:
         out.push(Line { first, last, width: end.x + end.advance - shaped.glyphs[first].x })
     out
 
-fn line_height(shaped: &Shaped) -> f64:
-    (shaped.ascent + shaped.descent) * LINE_SPACING
+fn line_height(shaped: &Shaped, text: &TextNode) -> f64:
+    if text.leading > 0.0: text.leading else: (shaped.ascent + shaped.descent) * LINE_SPACING
+
+## `shaped` with `tracking` added after every glyph but the last.
+pub fn tracked(shaped: Shaped, tracking: f64) -> Shaped:
+    if tracking == 0.0 || shaped.glyphs.is_empty():
+        return shaped
+    count := shaped.glyphs.len()
+    glyphs := [for (i, g) in shaped.glyphs.iter().enumerate() => Glyph {
+        ...g,
+        x: g.x + tracking * f64(i),
+        advance: if i + 1 < count: g.advance + tracking else: g.advance,
+    }]
+    Shaped { ...shaped, width: shaped.width + tracking * f64(count - 1), glyphs }
 
 ## How many lines the text takes: for `max_lines` checks.
 pub fn line_count(shaped: &Shaped, text: &TextNode) -> usize:
@@ -119,7 +131,7 @@ pub fn extent(shaped: &Shaped, text: &TextNode) -> Rect:
     count := placed.len()
     Rect {
         width: widest,
-        height: line_height(shaped) * f64(count - 1) + shaped.ascent + shaped.descent,
+        height: line_height(shaped, text) * f64(count - 1) + shaped.ascent + shaped.descent,
     }
 
 ## The byte ranges of the words of `content`, split at whitespace.
@@ -205,7 +217,7 @@ pub fn place(shaped: &Shaped, text: &TextNode) -> List[Run]:
     for (number, line) in placed.iter().enumerate():
         origin := shaped.glyphs[line.first].x
         left := (area.width - line.width) * fraction(text.align)
-        baseline := shaped.ascent + line_height(shaped) * f64(number)
+        baseline := shaped.ascent + line_height(shaped, text) * f64(number)
         for i in line.first..line.last:
             xs[i] = left + shaped.glyphs[i].x - origin
             ys[i] = baseline + shaped.glyphs[i].y
@@ -251,7 +263,7 @@ pub fn word_origins(shaped: &Shaped, text: &TextNode) -> List[Point]:
     for (number, line) in placed.iter().enumerate():
         origin := shaped.glyphs[line.first].x
         left := (area.width - line.width) * fraction(text.align)
-        baseline := shaped.ascent + line_height(shaped) * f64(number)
+        baseline := shaped.ascent + line_height(shaped, text) * f64(number)
         for i in line.first..line.last:
             g := shaped.glyphs[i]
             match word_of(&words, g.offset):

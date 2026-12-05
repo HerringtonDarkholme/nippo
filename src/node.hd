@@ -88,6 +88,10 @@ pub struct TextNode:
     pub max_lines: usize = 0
     pub align: Align = .Start
     pub tabular: bool = false
+    ## Space added between glyphs after kerning, in units: negative tightens.
+    pub tracking: f64 = 0.0
+    ## Baseline to baseline, in units; 0 is 1.2 times the font's height.
+    pub leading: f64 = 0.0
     ## Treatments applied after layout, in order. None of them reflows.
     pub treatments: List[TextTreatment] = []
 
@@ -332,8 +336,10 @@ impl Node:
         max_lines: usize = 0,
         font: string = SANS,
         align: Align = .Start,
+        tracking: f64 = 0.0,
+        leading: f64 = 0.0,
     ) -> Node:
-        .Text(TextNode { content, size, weight, color, font, max_width, max_lines, align })
+        .Text(TextNode { content, size, weight, color, font, max_width, max_lines, align, tracking, leading })
 
     ## A number in `format`; `tabular` keeps every digit the same width.
     pub fn number(
@@ -525,6 +531,8 @@ pub fn text(
     max_lines: usize = 0,
     font: string = SANS,
     align: Align = .Start,
+    tracking: f64 = 0.0,
+    leading: f64 = 0.0,
 ) -> Child $ Build:
     add(
         Node::text(
@@ -536,6 +544,8 @@ pub fn text(
             max_lines=max_lines,
             font=font,
             align=align,
+            tracking=tracking,
+            leading=leading,
         ),
     )
 
