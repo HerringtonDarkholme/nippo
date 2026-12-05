@@ -28,7 +28,9 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 - The integration gate (`gate`): chapter 1's `headline` and chapter 3's `emphasized_headline`, reused with other props and clocks, retimed by a speed ramp and echoed, glow and mask in both orders, a particle assembly from the title's fill, a film finish under captions that stay sharp. Shuffled-order sampling gives identical programs.
 
-All eighteen projects render and pass their checks.
+- Throughput: `nippo job` renders resumable segments and joins them without re-encoding the picture, mixing the sound once. It sizes its worker processes from its own measurements: `fx-0` at 397–457 fps on two processes against 314–342 for one render. A rerun with nothing changed finishes in 0.3 s. The shaping cache and the live footage decoders are bounded.
+
+All twenty-three projects render and pass their checks.
 
 ## In progress
 
@@ -62,7 +64,7 @@ Scenes without effects stay within 5% of the vector-only path. Measure preparati
 
 ## Milestones
 
-Milestones 1 and 2 have met their exit conditions. Milestone 2's showcases are `kinetic`, `surfaces`, `gate`, `social`, `assembly`, `sentence`, `footage` and `diagram`. Its recipes are in `pkg.looks`, `pkg.transitions`, `pkg.surface`, `pkg.patterns`, `pkg.particles`, `pkg.reactive` and the clip operations (echo, trail, motion blur, speed). Quality and cost are the `effect_scale` knob and chapter 4's cost table. Milestone 3 is next.
+Milestones 1 and 2 have met their exit conditions. Milestone 2's showcases are `kinetic`, `surfaces`, `gate`, `social`, `assembly`, `sentence`, `footage` and `diagram`. Its recipes are in `pkg.looks`, `pkg.transitions`, `pkg.surface`, `pkg.patterns`, `pkg.particles`, `pkg.reactive` and the clip operations (echo, trail, motion blur, speed). Quality and cost are the `effect_scale` knob and chapter 4's cost table. Milestone 3 has met its exit condition. Its parts are delivery profiles (color, loudness, hardware codecs, alpha, `nippo deliver`), resumable jobs with measured concurrency, and bounded caches and decoders. The optional shot packs are next.
 
 | Milestone | Exit condition |
 |---|---|

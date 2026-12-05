@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{sync_channel, Receiver};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::{bytes, instance, release, shared, BAD_INPUT, NOT_OPEN, OK, SHORT};
@@ -34,13 +35,25 @@ struct Clip {
     decoders: HashMap<i32, Decoder>,
 }
 
+/// Frames a decoder reads ahead of the one asked for: decoding overlaps
+/// drawing, and memory stays at a few frames per draw slot.
+const AHEAD: usize = 4;
+
+/// Decoder processes alive at once, over every clip: past this, starting
+/// one stops the one used least recently. A long edit's footage costs a
+/// few processes, not one per clip it has drawn.
+const LIVE: usize = 8;
+
 #[derive(Default)]
 struct Decoder {
-    process: Option<(Child, ChildStdout)>,
+    /// ffmpeg, and the frames its reader thread has decoded ahead.
+    process: Option<(Child, Receiver<Vec<u8>>)>,
     /// The index of the frame the process gives next.
     next: i64,
     /// The last frame read, kept for times past the end.
     last: Vec<u8>,
+    /// When it was last asked for a frame, in `Media::tick`s.
+    used: u64,
 }
 
 impl Drop for Decoder {
@@ -56,7 +69,8 @@ impl Drop for Clip {
     }
 }
 
-fn stop(decoder: &mut Option<(Child, ChildStdout)>) {
+fn stop(decoder: &mut Option<(Child, Receiver<Vec<u8>>)>) {
+    // Dropping the receiver ends the reader thread at its next frame.
     if let Some((mut child, _)) = decoder.take() {
         let _ = child.kill();
         let _ = child.wait();
@@ -65,13 +79,49 @@ fn stop(decoder: &mut Option<(Child, ChildStdout)>) {
 
 struct Media {
     clips: Vec<Clip>,
+    /// Counts frame requests, to find the decoder used least recently.
+    tick: u64,
+}
+
+impl Media {
+    /// Stops the least recently used decoders until fewer than `LIVE` run.
+    fn make_room(&mut self) {
+        loop {
+            let mut live = 0;
+            let mut oldest: Option<(u64, usize, i32)> = None;
+            for (c, clip) in self.clips.iter().enumerate() {
+                for (slot, decoder) in clip.decoders.iter() {
+                    if decoder.process.is_some() {
+                        live += 1;
+                        if oldest.map_or(true, |(used, _, _)| decoder.used < used) {
+                            oldest = Some((decoder.used, c, *slot));
+                        }
+                    }
+                }
+            }
+            match oldest {
+                Some((_, c, slot)) if live >= LIVE => {
+                    if let Some(decoder) = self.clips[c].decoders.get_mut(&slot) {
+                        stop(&mut decoder.process);
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
+
+    /// Live decoder processes, for tests.
+    #[cfg(test)]
+    fn live(&self) -> usize {
+        self.clips.iter().flat_map(|c| c.decoders.values()).filter(|d| d.process.is_some()).count()
+    }
 }
 
 static FILES: AtomicU32 = AtomicU32::new(0);
 
 #[no_mangle]
 pub extern "C" fn media_create() -> *mut c_void {
-    instance(Media { clips: Vec::new() })
+    instance(Media { clips: Vec::new(), tick: 0 })
 }
 
 #[no_mangle]
@@ -146,10 +196,16 @@ pub unsafe extern "C" fn media_open(this: *mut c_void, data: *const u8, len: usi
 #[no_mangle]
 pub unsafe extern "C" fn media_frame(this: *mut c_void, handle: i32, micros: i64, slot: i32) -> i32 {
     let media = &mut *(this as *mut Media);
-    let Some(clip) = media.clips.get_mut(handle as usize) else { return NOT_OPEN };
+    media.tick += 1;
+    let tick = media.tick;
+    let Some(clip) = media.clips.get(handle as usize) else { return NOT_OPEN };
     if clip.width == 0 {
         return BAD_INPUT;
     }
+    if clip.decoders.get(&slot).map_or(true, |d| d.process.is_none()) {
+        media.make_room();
+    }
+    let clip = &mut media.clips[handle as usize];
     let (num, den) = (clip.rate.0 as i128, clip.rate.1 as i128);
     // The frame showing at this time: floor(t * rate), with a little slack
     // so a time computed for a frame's start lands on that frame.
@@ -159,6 +215,7 @@ pub unsafe extern "C" fn media_frame(this: *mut c_void, handle: i32, micros: i64
     let (file, width, height, codec) = (clip.file.clone(), clip.width, clip.height, clip.codec);
     let matrix = if clip.untagged_hd { "scale=in_color_matrix=bt709:in_range=tv" } else { "scale" };
     let decoder = clip.decoders.entry(slot).or_default();
+    decoder.used = tick;
     // The frame read last (`next - 1`) is held, so asking for it again,
     // as slow motion does, reads nothing.
     let held = wanted == decoder.next - 1 && !decoder.last.is_empty();
@@ -179,19 +236,29 @@ pub unsafe extern "C" fn media_frame(this: *mut c_void, handle: i32, micros: i64
             .stderr(Stdio::null())
             .spawn();
         let Ok(mut child) = spawned else { return BAD_INPUT };
-        let Some(stdout) = child.stdout.take() else { return BAD_INPUT };
-        decoder.process = Some((child, stdout));
+        let Some(mut stdout) = child.stdout.take() else { return BAD_INPUT };
+        let (frames, ahead) = sync_channel::<Vec<u8>>(AHEAD);
+        std::thread::spawn(move || loop {
+            let mut frame = vec![0u8; size];
+            if stdout.read_exact(&mut frame).is_err() || frames.send(frame).is_err() {
+                return;
+            }
+        });
+        decoder.process = Some((child, ahead));
         decoder.next = wanted;
     }
     let mut have = !decoder.last.is_empty() && decoder.next > wanted;
     let mut frame = std::mem::take(&mut decoder.last);
     frame.resize(size, 0);
     while decoder.next <= wanted {
-        let Some((_, stdout)) = decoder.process.as_mut() else { break };
-        if stdout.read_exact(&mut frame).is_err() {
-            // Past the end: hold the last frame read.
-            stop(&mut decoder.process);
-            break;
+        let Some((_, ahead)) = decoder.process.as_mut() else { break };
+        match ahead.recv() {
+            Ok(next) => frame = next,
+            Err(_) => {
+                // Past the end: hold the last frame read.
+                stop(&mut decoder.process);
+                break;
+            }
         }
         have = true;
         decoder.next += 1;
@@ -255,4 +322,40 @@ pub unsafe extern "C" fn media_pcm(this: *mut c_void, handle: i32, out: *mut f32
     }
     std::slice::from_raw_parts_mut(out, out_len)[..samples.len()].copy_from_slice(&samples);
     samples.len() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_decoders_bounded() {
+        let dir = std::env::temp_dir().join(format!("nippo-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.mp4");
+        let made = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x36:rate=30:duration=1", "-pix_fmt", "yuv420p"])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut media = Media { clips: Vec::new(), tick: 0 };
+        for k in 0..(LIVE + 4) {
+            let file = dir.join(format!("clip-{k}.mp4"));
+            std::fs::copy(&source, &file).unwrap();
+            media.clips.push(Clip { file, width: 64, height: 36, rate: (30, 1), codec: None, untagged_hd: false, decoders: HashMap::new() });
+        }
+        let this = &mut media as *mut Media as *mut c_void;
+        for k in 0..media.clips.len() {
+            assert_eq!(unsafe { media_frame(this, k as i32, 100_000, 0) }, 0);
+        }
+        assert_eq!(media.live(), LIVE);
+        // The clips drawn last still run; the first ones were stopped.
+        assert!(media.clips[LIVE + 3].decoders[&0].process.is_some());
+        assert!(media.clips[0].decoders[&0].process.is_none());
+        // A stopped clip draws again, from a new process.
+        assert_eq!(unsafe { media_frame(this, 0, 200_000, 0) }, 0);
+        drop(media);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

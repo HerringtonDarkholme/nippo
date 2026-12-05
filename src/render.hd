@@ -413,12 +413,7 @@ fn start!(
     profile: ExportProfile,
     path: string,
 ) -> Result[Painter, RenderError] $ Gpu + Output + Media:
-    let level: Leveling? = match video.loudness:
-        .Some(target) if profile != .Png && !video.audio.is_empty() =>
-            match leveling!(video, target):
-                .Ok(l) => .Some(l)
-                .Err(reason) => return .Err(.Native("set the loudness", reason))
-        _ => .None
+    level := level_for!(video, profile)?
     let mut inputs: List[i32] = []
     if profile != .Png:
         for track in video.audio:
@@ -480,6 +475,87 @@ pub fn render!(
     for index in 0..video.rate.frames_in(video.duration):
         painter.paint(&video, index)?
     finish!(painter, started)
+
+## The gain a loudness target asks for, if the video has one and sound.
+fn level_for!(video: &Video, profile: ExportProfile) -> Result[Leveling?, RenderError] $ Media:
+    match video.loudness:
+        .Some(target) if profile != .Png && !video.audio.is_empty() =>
+            match leveling!(video, target):
+                .Ok(l) => .Ok(.Some(l))
+                .Err(reason) => .Err(.Native("set the loudness", reason))
+        _ => .Ok(.None)
+
+## Frames `first` up to `last` (not included) as their own file, picture
+## only: one segment of a job.
+pub fn frames!(
+    video: Video,
+    first: i64,
+    last: i64,
+    path: string,
+    profile: ExportProfile,
+) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock:
+    started := monotonic()
+    silent := Video { ...video, audio: [] }
+    let mut painter = start!(&silent, profile, path)?
+    total := video.rate.frames_in(video.duration)
+    end := if last < total: last else: total
+    for index in first..end:
+        painter.paint(&silent, index)?
+    finish!(painter, started)
+
+## Joins a job's segment files, listed in `list` (ffmpeg's concat format,
+## names relative to the list), without re-encoding the picture, and
+## mixes the sound once over the whole: delays, gains, fades and the
+## loudness target as a single render would.
+pub fn assemble!(
+    video: &Video,
+    list: string,
+    path: string,
+    profile: ExportProfile,
+) -> Result[Leveling?, RenderError] $ Output + Media:
+    level := level_for!(video, profile)?
+    let mut args: List[string] = [
+        "-y",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        list,
+    ]
+    if !video.audio.is_empty():
+        for track in video.audio:
+            number := $.use(Output).input(&track.bytes)
+            check(number, "add an audio track")?
+            args.extend(["-i", "{input$number}"])
+        args.extend(
+            [
+                "-filter_complex",
+                audio_graph(video, level=level),
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+            ],
+        )
+    args.extend(["-c:v", "copy"])
+    container := match profile:
+        .ProRes4444 => ["-f", "mov"]
+        .Vp9Alpha => ["-f", "webm"]
+        _ => ["-movflags", "+faststart", "-f", "mp4"]
+    args.extend(container)
+    session := $.use(Output).start(args.join("\u{1f}"), path)
+    check(session, "start joining the segments")?
+    match $.use(Output).finish!():
+        .Ok(_) => .Ok(level)
+        .Err(code) => .Err(.Native("join the segments", describe(code)))
 
 ## A short piece of the video, for motion review.
 pub fn interval!(

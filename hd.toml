@@ -14,11 +14,11 @@ Clock = true
 FsWrite = true
 FsRead = true
 Http = true
+Process = true
 "pkg.native.Shaper" = true
 "pkg.native.Gpu" = true
 "pkg.native.Media" = true
 "pkg.native.Output" = true
 
 [dev-capabilities]
-Process = true
 Env = true

@@ -1,0 +1,142 @@
+## Jobs (design §5, "Sampling, caches and parallel work"): a long render
+## split into segments of contiguous frames, each its own file, so a job
+## resumes where it stopped and its segments can render in parallel
+## processes. The parts directory is the manifest: `seg-NNNN.<ext>` is a
+## finished segment and `seg-NNNN.<ext>.id` its identity. A segment is
+## skipped only while its identity still holds: the export settings and
+## the programs drawn at its first and last frames, so an edit that
+## changes what the segment shows renders it again. The picture is joined
+## without re-encoding and the sound mixed once over the whole.
+
+use std.crypto.sha256.sha256
+use std.fs.{FsRead, read_text, stat}
+use std.path.Path
+use pkg.native.Shaper
+use pkg.resolve.Resolver
+use pkg.video.Video
+
+## Frames `first` up to `last` (not included).
+@derive(Eq, Debug)
+pub struct Segment:
+    pub index: usize
+    pub first: i64
+    pub last: i64
+
+## The video's frames in segments of `length` frames.
+pub fn plan(video: &Video, length: i64) -> List[Segment]:
+    total := video.rate.frames_in(video.duration)
+    step := if length > 0: length else: total
+    let mut out: List[Segment] = []
+    let first = 0
+    while first < total:
+        last := if first + step < total: first + step else: total
+        out.push(Segment { index: out.len(), first, last })
+        first = last
+    out
+
+## Where a job keeps its segments.
+pub fn parts(out: string) -> string:
+    "$out.parts"
+
+## A segment's file, under `parts`.
+pub fn part_name(segment: &Segment, extension: string) -> string:
+    let padded = "${segment.index}"
+    while padded.len() < 4:
+        padded = "0$padded"
+    "seg-$padded.$extension"
+
+## What a segment's file must have been made from: `settings` (the export
+## profile and scale) and the programs at its first and last frames.
+pub fn identity(video: &Video, segment: &Segment, settings: string) -> string $ Shaper:
+    let mut resolver = Resolver::with_pictures(video.pictures())
+    let mut seen: List[string] = [settings, "${segment.first}..${segment.last}"]
+    for index in [segment.first, segment.last - 1]:
+        t := video.rate.at(index)
+        node := video.picture.sample(t, .Some(video.rate), index)
+        drawn := match resolver.resolve(&node, video.background):
+            .Ok(program) => debug(program)
+            .Err(error) => "unresolved: $error"
+        seen.push(drawn)
+    sha256(seen.join("\n").to_utf8()).to_hex().slice(0, 32)
+
+## Whether `segment`'s file is there and was made from `wanted`.
+pub fn finished!(
+    dir: string,
+    segment: &Segment,
+    extension: string,
+    wanted: string,
+) -> bool $ FsRead:
+    file := Path(dir).join(part_name(segment, extension))
+    match stat!(file):
+        .Ok(.Some(_)) => pass
+        _ => return false
+    match read_text!(Path(dir).join("${part_name(segment, extension)}.id")):
+        .Ok(text) => text.trim() == wanted
+        .Err(_) => false
+
+## How many processes a job should use, from earlier runs' frames a
+## second by process count: one and two are each tried once, then the
+## faster is kept. Measured on an M3 Max: two processes rendering the
+## encoder-bound fx-0 take 1.34× one; a GPU-bound job gains nothing, and
+## its measurements say so.
+pub fn choose_workers(measured: &Map[usize, f64], pending: usize) -> usize:
+    if pending < 2:
+        return 1
+    for n in [2, 1]:
+        if !measured.contains_key(n):
+            return n
+    let best = 1
+    let rate = 0.0
+    for (n, r) in measured.iter():
+        if r > rate:
+            best = n
+            rate = r
+    best
+
+## The concat list for every segment, in order, by file name.
+pub fn concat_list(segments: &List[Segment], extension: string) -> string:
+    [for s in segments => "file '${part_name(&s, extension)}'\n"].join("")
+
+## Splits `items` into `count` contiguous runs, as even as they go.
+pub fn split[T](items: List[T], count: usize) -> List[List[T]]:
+    n := if count == 0: 1 else: count
+    let mut out: List[List[T]] = []
+    let start = 0
+    for k in 0..n:
+        end := items.len() * (k + 1) / n
+        if end > start:
+            out.push(items.slice(start, end))
+        start = end
+    out
+
+tests:
+    use pkg.prelude.{Clip, FontSet, Frame, Node, Rate, Target, hex, sec}
+
+    fn blank() -> Node $ Frame:
+        Node.Empty
+
+    it("plans segments that cover every frame once"):
+        video := Video::new(
+            Target::landscape_1080p(),
+            Rate::new(30, 1),
+            sec(10),
+            hex("#000000"),
+            FontSet::bundled(),
+        )
+            .picture(Clip::from_view(sec(10), blank))
+        segments := plan(&video, 120)
+        assert_equal(segments.len(), 3)
+        assert_equal(segments[2], Segment { index: 2, first: 240, last: 300 })
+        assert_equal(part_name(&segments[2], "mp4"), "seg-0002.mp4")
+        assert_equal(concat_list(&segments, "mp4").split("\n").count(), 4)
+
+    it("splits work into contiguous runs"):
+        assert_equal(split([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4, 5]])
+        assert_equal(split([1], 3), [[1]])
+        let mut measured: Map[usize, f64] = {}
+        assert_equal(choose_workers(&measured, 5), 2)
+        _ := measured.insert(2, 300.0)
+        assert_equal(choose_workers(&measured, 5), 1)
+        _ := measured.insert(1, 340.0)
+        assert_equal(choose_workers(&measured, 5), 1)
+        assert_equal(choose_workers(&measured, 1), 1)

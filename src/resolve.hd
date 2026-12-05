@@ -78,8 +78,17 @@ impl Picture:
 
 ## Keeps shaped text between frames: the same font, size, weight and text
 ## shapes once.
+## Shaped texts per cache generation.
+pub let SHAPED_LIMIT: usize = 2048
+
 pub struct Resolver:
+    ## Shaped text by font, size, weight and content, in two generations:
+    ## when `shaped` holds `SHAPED_LIMIT` entries it becomes `older` and a
+    ## new one starts, and a hit in `older` moves back. Memory stays under
+    ## twice the limit however much text a long video sets; text in use
+    ## stays shaped.
     shaped: Map[string, Shaped] = {}
+    older: Map[string, Shaped] = {}
     pictures: Map[string, Picture] = {}
     ## Set while inspecting: what the walk records, and the names around
     ## the node being walked.
@@ -560,10 +569,25 @@ impl Resolver:
         laid.arranged = arrange(flex, &items, given=given)
         .Ok(laid)
 
+    fn keep(&mut self, key: string, shaped: Shaped) -> void:
+        if self.shaped.len() >= SHAPED_LIMIT:
+            self.older = self.shaped
+            self.shaped = {}
+        self.shaped[key] = shaped
+
+    ## How many shaped texts the cache holds now (at most twice the limit).
+    pub fn shaped_count(&self) -> usize:
+        self.shaped.len() + self.older.len()
+
     fn shape(&mut self, text: &TextNode) -> Result[Shaped, ResolveError] $ Shaper:
         key := "${text.font}\u{1f}${text.size}\u{1f}${text.weight}\u{1f}${text.content}"
         match self.shaped.get(key):
             .Some(found) => return .Ok(found)
+            .None => pass
+        match self.older.get(key):
+            .Some(found) =>
+                self.keep(key, found)
+                return .Ok(found)
             .None => pass
         shaper := $.use(Shaper)
         let capacity = 3 + 6 * (text.content.len() + 8)
@@ -589,7 +613,7 @@ impl Resolver:
                         "shorten it, widen max_width, or lower the size",
                     ),
                 )
-            self.shaped[key] = shaped
+            self.keep(key, shaped)
             return .Ok(shaped)
 
 ## A flex's children, laid out: which show, their boxes, and their slots.
@@ -889,6 +913,14 @@ tests:
             match Resolver::new().resolve(&scene, Color::black()):
                 .Err(.Invalid(_, _)) => pass
                 _ => panic("expected Invalid")
+
+    it("keeps the shaping cache bounded"):
+        let mut resolver = Resolver::new()
+        _ := $.with(Shaper=box(MonoShaper {})):
+            for i in 0..(SHAPED_LIMIT * 3):
+                _ := resolver.resolve(&text("line $i"), Color::black())
+        assert(resolver.shaped_count() <= SHAPED_LIMIT * 2)
+        assert(resolver.shaped_count() >= SHAPED_LIMIT)
 
 ## How much `token` keeps after `code`'s focus ranges: 1 inside every
 ## focused range (or with no focus), less outside.
