@@ -217,6 +217,8 @@ struct Painter:
     planner: Planner = Planner::new()
     ## Compiled pipelines; `None` until a frame first needs one.
     pipelines: Pipelines? = .None
+    ## Whether effect scopes work in linear light.
+    linear: bool = false
 
 impl Painter:
     fn frame(&mut self, video: &Video, index: i64) -> Result[Program, RenderError] $ Shaper:
@@ -235,7 +237,12 @@ impl Painter:
             return .Ok(())
         let mut pipelines = match self.pipelines:
             .Some(p) => p
-            .None => Pipelines { load: compile_wgsl(LOAD)?, store: compile_wgsl(STORE)? }
+            .None =>
+                Pipelines {
+                    load: compile_wgsl(LOAD)?,
+                    store: compile_wgsl(STORE)?,
+                    linear: self.linear,
+                }
         for wgsl in sources:
             if !pipelines.kernels.contains_key(wgsl):
                 _ := pipelines.kernels.insert(wgsl, compile_wgsl(frame(wgsl))?)
@@ -249,7 +256,8 @@ impl Painter:
     fn commands(&mut self, program: &Program) -> List[f32]:
         match self.pipelines:
             .Some(pipelines) => self.planner.plan(program, &pipelines)
-            .None => self.planner.plan(program, &Pipelines { load: 0, store: 0 })
+            .None =>
+                self.planner.plan(program, &Pipelines { load: 0, store: 0, linear: self.linear })
 
     fn paint(
         &mut self,
@@ -305,7 +313,12 @@ fn start(
             still.name,
             Picture { id: u32(id), size: Size { width: f64(size[0]), height: f64(size[1]) } },
         )
-    .Ok(Painter { resolver: Resolver::with_pictures(pictures) })
+    .Ok(
+        Painter {
+            resolver: Resolver::with_pictures(pictures),
+            linear: video.color == .LinearToSdr,
+        },
+    )
 
 fn finish!(
     painter: Painter,
@@ -418,7 +431,10 @@ pub fn sheet!(
 ## the GPU's and the encoder's.
 pub fn build_only(video: &Video) -> Result[(i64, i64), RenderError] $ Shaper + Clock:
     started := monotonic()
-    let mut painter = Painter { resolver: Resolver::with_pictures(video.pictures()) }
+    let mut painter = Painter {
+        resolver: Resolver::with_pictures(video.pictures()),
+        linear: video.color == .LinearToSdr,
+    }
     let floats = 0
     frames := video.rate.frames_in(video.duration)
     for index in 0..frames:

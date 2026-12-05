@@ -4,6 +4,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 ## Built
 
+- Linear light for effects: with `ColorPipeline::LinearToSdr`, load decodes sRGB, effects (blur, glow, masks, shaders) work in linear light, and store encodes it again; `working(c)` converts color parameters and `display(c)` grades as displayed (the film finish). Vello's own vector blending stays sRGB. fx-1 309–321 fps.
 - Text morphs: matched words glide, the rest fade, exact ends (`sentence`); `shift_words` moves words after layout.
 - Math: Typst formulas typeset by a dev task into retained SVGs, imported as outlines (`formula`).
 - Still images: PNG and JPEG prepared with header sizes, registered once per render.
@@ -51,7 +52,6 @@ Scenes without effects stay within 5% of the vector-only path. Measure preparati
 ## Next
 
 - A speech provider with real word alignment (an HTTP TTS adapter writing the same recordings with confidence 1).
-- The linear color pipeline: `ColorPipeline::LinearToSdr` is accepted, and preflight warns that frames render in sRGB.
 - `style_words(scale=...)` scales a word about its center without reflow, so a long emphasized word can close the space before it. A spacing-aware emphasis is a recipe to add, not a change to the primitive.
 - `social` is GPU-bound at about 150 fps: its film finish takes the whole portrait frame, aurora included.
 - Depth for geometry, then meshes and product shots.

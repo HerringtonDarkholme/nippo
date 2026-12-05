@@ -44,6 +44,9 @@ pub struct Pipelines:
     pub kernels: Map[string, u32] = {}
     ## Geometry shaders, by their source (before framing).
     pub geometry: Map[string, u32] = {}
+    ## Effect scopes work in linear light: load decodes sRGB, store
+    ## encodes it again (`ColorPipeline::LinearToSdr`).
+    pub linear: bool = false
 
 ## One thing a scene draws: an operation, or a scope's result.
 enum Item:
@@ -272,7 +275,13 @@ impl Planner:
         result := self.texture(out, scope.width, scope.tall, PREMULTIPLIED)
         out.extend([BUFFER, f32(slot), f32(g.data.len())])
         out.extend(g.data)
-        let mut uniforms = record(scope, g.params, &[for _ in 0..16 => 0.0], scope.region)
+        let mut uniforms = record(
+            scope,
+            g.params,
+            &[for _ in 0..16 => 0.0],
+            scope.region,
+            pipelines.linear,
+        )
         uniforms[3] = f32(g.stride)
         out.extend(
             [
@@ -392,7 +401,7 @@ impl Planner:
                 pipelines.load,
                 groups,
                 [atlas, current],
-                record(&scope, [], &origins, scope.region),
+                record(&scope, [], &origins, scope.region, pipelines.linear),
             )
             let total = 0.0
             for step in scope.passes:
@@ -412,7 +421,7 @@ impl Planner:
                     kernel,
                     groups,
                     [current, atlas, spare],
-                    record(&scope, step.params, &origins, bounds),
+                    record(&scope, step.params, &origins, bounds, pipelines.linear),
                 )
                 let swap = current
                 current = spare
@@ -422,7 +431,7 @@ impl Planner:
                 pipelines.store,
                 groups,
                 [current, result],
-                record(&scope, [], &origins, scope.region),
+                record(&scope, [], &origins, scope.region, pipelines.linear),
             )
             scopes[s].result = result
 
@@ -454,7 +463,13 @@ fn dispatch(
     out.extend(uniforms)
 
 ## The uniform record `pkg.shading` describes.
-fn record(scope: &Scope, params: List[f64], origins: &List[f64], bounds: Rect) -> List[f32]:
+fn record(
+    scope: &Scope,
+    params: List[f64],
+    origins: &List[f64],
+    bounds: Rect,
+    linear: bool,
+) -> List[f32]:
     let mut out: List[f32] = [
         f32(scope.width),
         f32(scope.tall),
@@ -470,6 +485,7 @@ fn record(scope: &Scope, params: List[f64], origins: &List[f64], bounds: Rect) -
     for value in origins:
         out.push(f32(value))
     out.extend([f32(bounds.x), f32(bounds.y), f32(bounds.width), f32(bounds.height)])
+    out.extend([if linear: 1.0 else: 0.0, 0.0, 0.0, 0.0])
     out
 
 tests:

@@ -17,7 +17,7 @@
 ## straight 8-bit for Vello to draw.
 
 ## How many floats a uniform record holds.
-pub let RECORD_FLOATS: usize = 44
+pub let RECORD_FLOATS: usize = 48
 
 let UNIFORMS: string = """
 struct Nippo {
@@ -28,9 +28,32 @@ struct Nippo {
     params: array<vec4<f32>, 4>,
     origins: array<vec4<f32>, 4>,
     bounds: vec4<f32>,
+    // x is 1 when effects work in linear light.
+    space: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> nippo: Nippo;
+
+fn nippo_decode(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+fn nippo_encode(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+
+// A working color as displayed (sRGB-encoded): grade, compare and pick
+// thresholds here, then go back with `working`.
+fn display(c: vec3<f32>) -> vec3<f32> {
+    if nippo.space.x > 0.5 { return nippo_encode(max(c, vec3<f32>(0.0))); }
+    return c;
+}
+
+// An sRGB color (a parameter, say) in the space effects work in.
+fn working(c: vec3<f32>) -> vec3<f32> {
+    if nippo.space.x > 0.5 { return nippo_decode(c); }
+    return c;
+}
 
 fn nippo_inside(id: vec3<u32>) -> bool {
     return f32(id.x) < nippo.size.x && f32(id.y) < nippo.size.y;
@@ -50,7 +73,7 @@ fn nippo_load(@builtin(global_invocation_id) id: vec3<u32>) {
     if !nippo_inside(id) { return; }
     var c = textureLoad(nippo_atlas, vec2<i32>(nippo.origins[0].xy) + vec2<i32>(id.xy), 0);
     if nippo.inputs < 0.5 { c = vec4<f32>(0.0); }
-    textureStore(nippo_output, vec2<i32>(id.xy), vec4<f32>(c.rgb * c.a, c.a));
+    textureStore(nippo_output, vec2<i32>(id.xy), vec4<f32>(working(c.rgb) * c.a, c.a));
 }
 """
 )
@@ -69,7 +92,9 @@ fn nippo_store(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = clamp(textureLoad(nippo_input, vec2<i32>(id.xy), 0), vec4<f32>(0.0), vec4<f32>(1.0));
     var out = vec4<f32>(0.0);
     if c.a > 0.0 {
-        out = vec4<f32>(min(c.rgb / c.a, vec3<f32>(1.0)), c.a);
+        var rgb = min(c.rgb / c.a, vec3<f32>(1.0));
+        if nippo.space.x > 0.5 { rgb = nippo_encode(rgb); }
+        out = vec4<f32>(rgb, c.a);
     }
     textureStore(nippo_output, vec2<i32>(id.xy), out);
 }
@@ -111,7 +136,7 @@ fn nippo_atlas_texel(i: i32, q: vec2<i32>) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let c = textureLoad(nippo_atlas, vec2<i32>(nippo.origins[i].xy) + q, 0);
-    return vec4<f32>(c.rgb * c.a, c.a);
+    return vec4<f32>(working(c.rgb) * c.a, c.a);
 }
 
 // The previous pass's pixels at `p` (pixel centers at .5), premultiplied,

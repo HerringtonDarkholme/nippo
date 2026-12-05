@@ -59,6 +59,7 @@ and read `SIZE` (the region in pixels), `SCALE` (pixels per unit), `REGION` (`x 
 - **Group opacity differs from child opacity.** Two opaque children each at 50% give 75% alpha where they overlap; an opaque group at 50% stays 50% there.
 - **Grouping, isolation and caching are different.** Caching never changes blending, resolution or meaning.
 - **Bounds are explicit.** Shaders expand paint bounds without changing layout bounds; crops are deliberate operations.
+- **Color space is per video.** `SrgbDirect` (the default) runs effects on sRGB-encoded values. `LinearToSdr` decodes at the load pass and encodes at the store pass, so blur, glow, masks and user kernels mix light linearly; the record's `space` tells kernels which, `working(c)` brings an sRGB parameter into the working space and `display(c)` takes a working color out to grade it as seen. Vello's vector blending stays sRGB either way.
 
 ## The looks library
 

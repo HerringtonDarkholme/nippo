@@ -59,17 +59,6 @@ pub fn preflight(video: &Video) -> List[Finding] $ Shaper:
                 fix: "lengthen the video or trim the clip; the end is cut off",
             },
         )
-    if video.color == .LinearToSdr:
-        findings.push(
-            Finding {
-                severity: .Warning,
-                check: "color pipeline",
-                time: .None,
-                expected: "a linear working space converted to SDR",
-                actual: "rendering uses sRGB-encoded values; the linear pipeline isn't built",
-                fix: "nothing to change; the video renders in sRGB for now",
-            },
-        )
     let mut resolver = Resolver::with_pictures(video.pictures())
     for t in key_times(video):
         match inspect(&mut resolver, video, t):
