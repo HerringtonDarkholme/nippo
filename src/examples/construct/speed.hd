@@ -1,56 +1,74 @@
-## Scene 08, Speed (design spec §4, "08"). Times are milliseconds
-## from the scene's start.
+## Scene 08, Speed (design spec §4, "08"; art direction
+## docs/design/showcase/scene-08-speed.jpg). Times are milliseconds from
+## the scene's start.
 ##
-## Every number on screen is a data binding. `prepare!` reads the race
-## from `bench/construct-race.json`; with no such file the scene is a
-## design preview: empty rails, `R×`, `— s` and `—`, never invented
-## numbers. A file that exists but is malformed fails preparation.
+## On paper: the headline, two pill tracks whose fills replay the measured
+## race on one shared clock, and the measured ratio drawn as an outline
+## (`4.4×`) over "measured speedup". The conditions stay as quiet small
+## print. Every number on screen is a data binding. `prepare!` reads the
+## race from `bench/construct-race.json` (written by `bench/race.py`);
+## with no such file the scene is a design preview: empty tracks, `R×`
+## and `— s`, never invented numbers. A file that exists but is malformed
+## fails preparation.
 ##
 ## The file, one JSON object (times in milliseconds, from before
 ## preparation until the encoded output is complete; each renderer's run
 ## is the median of an odd number of runs, and its log comes from that
-## same run):
+## same run; other fields are ignored):
 ##
 ## ```json
 ## {
-##   "frames": 1740,
+##   "frames": 1260, "width": 1920, "height": 1080, "fps": 30,
 ##   "nippo": {
-##     "total_ms": 41250.0,
+##     "total_ms": 5280,
 ##     "log": [
 ##       {"elapsed_ms": 0, "completed_frames": 0, "phase": "Preparing"},
-##       {"elapsed_ms": 2300, "completed_frames": 30, "phase": "Rendering"},
-##       {"elapsed_ms": 39800, "completed_frames": 1740, "phase": "Encoding"}
+##       {"elapsed_ms": 1271, "completed_frames": 10, "phase": "Rendering"},
+##       {"elapsed_ms": 5280, "completed_frames": 1260, "phase": "Complete"}
 ##     ]
 ##   },
-##   "remotion": {"total_ms": 98000.0, "log": [...]},
+##   "remotion": {"total_ms": 23270, "log": [...]},
 ##   "conditions": {
-##     "width": 1920, "height": 1080, "fps": 30,
-##     "codec": "H.264 High · CRF 18 · preset medium",
-##     "cpu": "Apple M3 Max", "gpu": "M3 Max 40-core GPU",
-##     "threads": 16, "cache": "cold caches", "runs": 5
+##     "codec": "H.264 (x264 ultrafast, CRF 18) + AAC",
+##     "machine": "Apple M3 Max", "threads": 14,
+##     "cache": "warm builds", "runs": 3,
+##     "remotion": "Remotion 4.0.548, default concurrency"
 ##   }
 ## }
 ## ```
 ##
 ## `frames` is N; `total_ms` the end-to-end time T; `log` the monotonic
 ## completion log; `phase` is shown as written. `conditions` fills the
-## footer, whose lines must each fit 113 characters of the 24 px label.
+## footer, whose lines must each fit 113 characters.
 
 use std.encoding.Deserialize
 use std.encoding.json.decode
 use std.fs.{read_text, stat}
 use std.path.Path
-use pkg.prelude.{Child, Color, Drawing, PrepareError}
-use pkg.node.{Build, group, rect}
+use pkg.prelude.{Child, Color, Drawing, Outline, Point, PrepareError, Rect, hex}
+use pkg.node.{Build, Node, add, group}
+use pkg.geom.{Affine, polyline, rounded_rect}
 use pkg.prepare.Preparing
+use pkg.resolve.Resolver
+use pkg.style.{MONO, Paint, Stop, StrokeStyle}
 use pkg.examples.construct.kit
 
 # Where the measured race lives.
 let RACE_FILE: string = "bench/construct-race.json"
 # The 24 px label fits this many JetBrains Mono characters in 1632 px.
 let FOOTER_CHARS: usize = 113
-let RAIL_X: f64 = 420.0
-let RAIL_W: f64 = 1008.0
+# The tracks: left edge, widest width, height, and each one's center.
+let RAIL_X: f64 = 472.0
+let RAIL_MAX: f64 = 762.0
+let RAIL_H: f64 = 62.0
+let NIPPO_Y: f64 = 542.0
+let REMOTION_Y: f64 = 719.0
+# The outlined ratio: its right edge, cap height and baseline.
+let RATIO_RIGHT: f64 = 1798.0
+let RATIO_CAP: f64 = 226.0
+let RATIO_BASE: f64 = 690.0
+# The gap kept between the tracks' end and the ratio.
+let RATIO_GAP: f64 = 104.0
 
 ## One sample of a renderer's completion log.
 @derive(Deserialize, Debug, Eq)
@@ -68,27 +86,32 @@ pub struct Run:
 ## The measured conditions, for the footer.
 @derive(Deserialize, Debug, Eq)
 pub struct Conditions:
-    pub width: u64
-    pub height: u64
-    pub fps: f64
     pub codec: string
-    pub cpu: string
-    pub gpu: string
+    pub machine: string
     pub threads: u64
     pub cache: string
     pub runs: u64
+    pub remotion: string
 
 ## A measured race.
 @derive(Deserialize, Debug, Eq)
 pub struct Race:
     pub frames: u64
+    pub width: u64
+    pub height: u64
+    pub fps: f64
     pub nippo: Run
     pub remotion: Run
     pub conditions: Conditions
 
-## What this scene prepares once: the race, or none for the design preview.
+## What this scene prepares once: the race, or none for the design
+## preview, and the result's outlines, set in place.
 pub struct Assets:
     pub race: Race?
+    ## The ratio (`4.4×`, or `R×` in the preview) as outlines in frame
+    ## coordinates, and where they sit.
+    pub ratio: Outline
+    pub ratio_box: Rect
 
 pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
     path := Path(RACE_FILE)
@@ -96,7 +119,7 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
         .Ok(entry) => entry
         .Err(error) => return .Err(.Asset(RACE_FILE, "$error"))
     if found.is_none():
-        return .Ok(Assets { race: .None })
+        return assets!(.None)
     text := match read_text!(path):
         .Ok(t) => t
         .Err(error) => return .Err(.Asset(RACE_FILE, "$error"))
@@ -104,7 +127,69 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
         .Ok(r) => r
         .Err(error) => return .Err(.Asset(RACE_FILE, "$error"))
     checked(race)?
-    .Ok(Assets { race: .Some(race) })
+    assets!(.Some(race))
+
+fn assets!(race: Race?) -> Result[Assets, PrepareError] $ Preparing:
+    figure := match race:
+        .Some(r) => (r.remotion.total_ms / r.nippo.total_ms).to_fixed(1)
+        .None => "R"
+    ratio := outlined!(figure)?
+    .Ok(Assets { race, ratio, ratio_box: ratio.bounds() })
+
+## `figure` followed by a drawn ×, in Figtree ExtraBold, its cap height
+## `RATIO_CAP`, right edge at `RATIO_RIGHT` and baseline at `RATIO_BASE`.
+fn outlined!(figure: string) -> Result[Outline, PrepareError] $ Preparing:
+    source := Node::text(figure, size=400.0, weight=800.0, font=kit.DISPLAY, tracking=-6.0)
+    let mut resolver = Resolver::new()
+    shapes := match resolver.shapes(&source):
+        .Ok(s) => s
+        .Err(error) => return .Err(.Invalid("the speed ratio: $error"))
+    let joined = Outline {}
+    for g in shapes:
+        joined = joined.and(g)
+    ink := joined.bounds()
+    if ink.height <= 0.0:
+        return .Err(.Invalid("the speed ratio has no outlines"))
+    # The figure's ink runs from cap height to the baseline (digits and R
+    # have no descender), so its height is the cap height.
+    k := RATIO_CAP / ink.height
+    times_size := 0.66 * RATIO_CAP
+    gap := 0.08 * RATIO_CAP
+    width := k * ink.width + gap + times_size
+    left := RATIO_RIGHT - width
+    placed := joined.transformed(
+        Affine::translate(left, RATIO_BASE - RATIO_CAP)
+            .then(Affine::scale(k, k))
+            .then(Affine::translate(-ink.x, -ink.y)),
+    )
+    cx := left + k * ink.width + gap + times_size / 2.0
+    cy := RATIO_BASE - 0.47 * RATIO_CAP
+    .Ok(placed.and(times(cx, cy, times_size, 0.19 * RATIO_CAP)))
+
+## A multiplication sign `size` across, its arms `arm` thick, centered at
+## (`cx`, `cy`): a plus turned 45°.
+fn times(cx: f64, cy: f64, size: f64, arm: f64) -> Outline:
+    w := arm / 2.0
+    l := size / 2.0 * 1.4142135623730951 - w
+    plus := [
+        (w, l),
+        (w, w),
+        (l, w),
+        (l, -w),
+        (w, -w),
+        (w, -l),
+        (-w, -l),
+        (-w, -w),
+        (-l, -w),
+        (-l, w),
+        (-w, w),
+        (-w, l),
+    ]
+    c := 0.7071067811865476
+    polyline(
+        [for (x, y) in plus => Point { x: cx + c * (x - y), y: cy + c * (x + y) }],
+        closed=true,
+    )
 
 ## `race`, if the replay can show it truthfully.
 fn checked(race: Race) -> Result[void, PrepareError]:
@@ -145,8 +230,8 @@ fn checked(race: Race) -> Result[void, PrepareError]:
 
 ## A lane at one moment of the shared replay clock.
 struct Lane:
-    count: string
-    width: f64
+    ## Completed frames as a share of the film, 0 to 1.
+    share: f64
     status: string
 
 ## Lane `run` at replay time `m`: its completed frames from the last
@@ -162,13 +247,12 @@ fn lane(run: &Run, frames: u64, m: f64) -> Lane:
     finished := m >= run.total_ms
     elapsed := m.min(run.total_ms) / 1000.0
     Lane {
-        count: "$done",
-        width: RAIL_W * f64(done) / f64(frames),
+        share: f64(done) / f64(frames),
         status: "${elapsed.to_fixed(2)} s · ${(if finished: "Complete" else: phase)}"
     }
 
 fn preview_lane() -> Lane:
-    Lane { count: "—", width: 0.0, status: "— s · —" }
+    Lane { share: 0.0, status: "— s · —" }
 
 ## The footer's three lines, or the template's placeholders.
 fn footer(race: Race?) -> List[string]:
@@ -176,15 +260,15 @@ fn footer(race: Race?) -> List[string]:
         .Some(r) =>
             c := r.conditions
             [
-                "${c.width}×${c.height} · ${fps(c.fps)} fps · ${r.frames} frames · ${c.codec}",
-                "${c.cpu} · ${c.gpu} · ${c.threads} threads · ${c.cache}",
-                "prepare + render + encode · ${c.runs}-run median · shared replay clock",
+                "${r.width}×${r.height} · ${fps(r.fps)} fps · ${r.frames} frames · ${c.codec}",
+                "${c.machine} · ${c.threads} threads · ${c.remotion}",
+                "prepare + render + encode · ${c.runs}-run median · ${c.cache}",
             ]
         .None =>
             [
                 "1920×1080 · 30 fps · — frames · —",
-                "— · — · — threads · —",
-                "prepare + render + encode · — run median · shared replay clock",
+                "— · — threads · —",
+                "prepare + render + encode · — run median · —",
             ]
 
 fn fps(value: f64) -> string:
@@ -192,50 +276,102 @@ fn fps(value: f64) -> string:
 
 # ---------------------------------------------------------------- the view
 
+## The design's paper, track and fills.
+fn ground() -> Color:
+    hex("#F3F4EC")
+
+fn track() -> Color:
+    hex("#E4E3DE")
+
+fn lime() -> Color:
+    hex("#ADE72D")
+
+fn blue_from() -> Color:
+    hex("#7899FA")
+
+fn blue_to() -> Color:
+    hex("#5F89FC")
+
+fn headline_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 800.0, size: 120.0, tracking: -2.4, leading: 136.0 }
+
+fn name_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 700.0, size: 68.0, tracking: -1.2, leading: 80.0 }
+
+fn caption_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 700.0, size: 54.0, tracking: -0.9, leading: 64.0 }
+
+fn small_role() -> kit.Role:
+    kit.Role { font: MONO, weight: 400.0, size: 20.0, tracking: 0.0, leading: 28.0 }
+
 pub fn view(a: Assets) -> Child $ Drawing:
     t := kit.ms_now()
-    let (nippo, remotion, total, ratio) = match a.race:
+    let (nippo, remotion) = match a.race:
         .Some(r) =>
             slow := r.nippo.total_ms.max(r.remotion.total_ms)
             m := ((t - 1000.0) / 5000.0).max(0.0).min(1.0) * slow
-            (
-                lane(&r.nippo, r.frames, m),
-                lane(&r.remotion, r.frames, m),
-                "${r.frames}",
-                "${(r.remotion.total_ms / r.nippo.total_ms).to_fixed(1)}×",
-            )
-        .None => (preview_lane(), preview_lane(), "—", "R×")
-    lines := footer(a.race)
+            (lane(&r.nippo, r.frames, m), lane(&r.remotion, r.frames, m))
+        .None => (preview_lane(), preview_lane())
+    # The tracks end a gap before the ratio, however wide it is.
+    rail_w := (a.ratio_box.x - RATIO_GAP - RAIL_X).min(RAIL_MAX).max(480.0)
     lanes_in := kit.progress(t, 200.0, 400.0, kit.enter())
     group:
-        kit.paper_ground()
+        add(Node::rect(0.0, 0.0, 1920.0, 1080.0, ground()))
         kit.show(
-            kit.words("Same film. Less waiting.", kit.headline(), kit.ink(), 144.0, 96.0),
+            kit.words("Same film. Less waiting.", headline_role(), kit.ink(), 128.0, 168.0),
             t,
             0.0,
         )
-            .opacity(1.0 - kit.progress(t, 6000.0, 300.0, kit.exit()))
         board := group:
-            draw_lane("nippo", nippo, total, kit.lime(), 376.0)
-            draw_lane("Remotion", remotion, total, kit.blue(), 568.0)
-            for (i, line) in lines.iter().enumerate():
-                kit.words(line, kit.label(), kit.muted_paper(), 144.0, 856.0 + 32.0 * f64(i))
+            draw_lane("nippo", nippo, NIPPO_Y, rail_w, .Solid(lime()))
+            draw_lane(
+                "Remotion",
+                remotion,
+                REMOTION_Y,
+                rail_w,
+                .Linear(
+                    Point { x: RAIL_X, y: 0.0 },
+                    Point { x: RAIL_X + rail_w * remotion.share.max(0.3), y: 0.0 },
+                    [
+                        Stop { offset: 0.0, color: blue_from() },
+                        Stop { offset: 1.0, color: blue_to() },
+                    ],
+                ),
+            )
+            for (i, line) in footer(a.race).iter().enumerate():
+                kit.words(
+                    line,
+                    small_role(),
+                    kit.muted_paper().fade(0.8),
+                    132.0,
+                    944.0 + 28.0 * f64(i),
+                )
         board.opacity(lanes_in)
         if t >= 6500.0:
             result := group:
-                kit.words(ratio, kit.display_role(), kit.ink(), 144.0, 104.0)
-                kit.words("measured speedup", kit.body(), kit.ink(), 744.0, 208.0)
+                add(Node::stroke(a.ratio, StrokeStyle::new(6.0), .Solid(kit.ink())))
+                kit.words(
+                    "measured speedup",
+                    caption_role(),
+                    kit.ink(),
+                    a.ratio_box.x,
+                    RATIO_BASE + 81.0,
+                )
             kit.show(result, t, 6500.0, duration=500.0)
 
-## One lane, its name's box top at `top`: name, rail and fill, completed
-## count, total, and time and phase.
-fn draw_lane(name: string, at: Lane, total: string, fill: Color, top: f64) -> Child $ Build:
-    rail := top + 40.0
+## One lane centered on `y`: its name, the track, the fill growing with
+## its completed frames, and its time and phase in small print.
+fn draw_lane(name: string, at: Lane, y: f64, rail_w: f64, fill: Paint) -> Child $ Build:
+    top := y - RAIL_H / 2.0
     group:
-        kit.words(name, kit.body(), kit.ink(), 144.0, top)
-        rect(RAIL_X, rail, RAIL_W, 8.0, kit.rule(), radius=4.0)
-        if at.width > 0.0:
-            rect(RAIL_X, rail, at.width, 8.0, fill, radius=(at.width / 2.0).min(4.0))
-        kit.words(at.count, kit.data_code(), kit.ink(), 1488.0, top - 8.0)
-        kit.words("/ $total frames", kit.label(), kit.ink(), 1488.0, top + 48.0)
-        kit.words(at.status, kit.label(), kit.muted_paper(), RAIL_X, top + 80.0)
+        kit.words(name, name_role(), kit.ink(), 130.0, y - 42.0)
+        add(Node::rect(RAIL_X, top, rail_w, RAIL_H, track(), radius=RAIL_H / 2.0))
+        w := rail_w * at.share
+        if w > 0.0:
+            # A pill never narrower than it is tall; it fades in until it
+            # has that width.
+            add(
+                Node::path(rounded_rect(RAIL_X, top, w.max(RAIL_H), RAIL_H, RAIL_H / 2.0), fill)
+                    .opacity((w / RAIL_H).min(1.0)),
+            )
+        kit.words(at.status, small_role(), kit.muted_paper(), RAIL_X + 8.0, y + RAIL_H / 2.0 + 10.0)
