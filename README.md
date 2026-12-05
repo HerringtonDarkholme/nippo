@@ -41,10 +41,33 @@ pub fn video() -> Video:
 The full example is [`src/examples/first_light.hd`](src/examples/first_light.hd). Every project in
 [`src/examples/`](src/examples/) is a working reference for the API.
 
-## Running it
+## Get started
 
-nippo runs on macOS on Apple silicon. You need [hd](https://github.com/HerringtonDarkholme/hd-lang),
-a Rust toolchain (for the native renderer) and `ffmpeg` on the `PATH` (for footage).
+nippo runs on macOS on Apple silicon. You need [hd](https://github.com/HerringtonDarkholme/hd-lang)
+and `ffmpeg`; the renderer comes prebuilt with each release.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh | sh   # hd
+brew install ffmpeg
+
+curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video
+cd my-video
+hd run --release -- render hello --out hello.mp4
+```
+
+`install.sh` checks the prerequisites, copies [`templates/starter`](templates/starter) into
+`my-video` and makes it depend on the newest nippo release. The starter is one 5-second video: a
+title over a ribbon of light and a frame counter, in its own font, with tests. Edit
+`src/hello.hd`, then `hd test` and render again.
+
+[Getting started](docs/getting-started.md) covers the same steps by hand, what each file of the
+starter does, the commands, and the errors you might meet. For the API, read the
+[examples](src/examples/) and the [authoring chapter](docs/design/1-authoring.md).
+
+## Working on nippo
+
+To run the example projects in this repository you also need a Rust toolchain, to build the
+renderer.
 
 ```sh
 # Build the native renderer once (and after changes under native/).

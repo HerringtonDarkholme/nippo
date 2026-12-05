@@ -1,0 +1,94 @@
+## Hello, nippo: a title over a ribbon of light, and a frame counter. A
+## video is a function of time: each frame is the scene below, drawn at
+## that frame's time.
+
+use dep.nippo.{
+    Child,
+    Drawing,
+    FontFace,
+    FontSet,
+    Outline,
+    PrepareError,
+    Preparing,
+    Project,
+    Rate,
+    StrokeStyle,
+    Target,
+    Time,
+    Video,
+    glow,
+    hex,
+    linear,
+    ms,
+    now,
+    progress,
+    sec,
+    stroke,
+    text,
+}
+
+FONT := "Figtree"
+RATE := Rate::new(30, 1)
+LENGTH := sec(5)
+
+## The fonts this video's text names: files in this package, by path.
+pub fn fonts() -> FontSet:
+    FontSet::of([FontFace { family: FONT, path: "fonts/Figtree.ttf" }])
+
+## The frame drawn at `t`, counting from 1.
+pub fn frame_number(t: Time) -> i64:
+    RATE.frames_in(t) + 1
+
+## A curve of light under the title, drawn on in the first two seconds,
+## blue to lime.
+fn ribbon() -> Child $ Drawing:
+    curve := Outline {}.move_to(-80.0, 980.0).cubic_to(640.0, 1040.0, 1240.0, 600.0, 2000.0, 700.0)
+    drawn := progress(ms(0), ms(2000), ease=.EaseInOut)
+    colors := linear(0.0, 0.0, 1920.0, 0.0, [hex("#38bdf8"), hex("#a3e635")])
+    stroke(curve.trimmed(drawn), StrokeStyle::new(24.0), colors).look(glow(40.0, strength=1.2))
+
+## The title, word by word.
+fn title() -> Child $ Drawing:
+    text("Hello, nippo", size=140.0, weight=800.0, font=FONT)
+        .reveal_words(ms(400), ms(220), ms(500))
+        .center_in(1920.0, 1080.0)
+
+## Which frame this is, in the corner.
+fn counter() -> Child $ Drawing:
+    shown := "frame ${frame_number(now())} of ${RATE.frames_in(LENGTH)}"
+    text(shown, size=36.0, font=FONT, color=hex("#94a3b8")).translate(96.0, 96.0)
+
+pub fn video() -> Video:
+    Video::new(Target::landscape_1080p(), RATE, LENGTH, hex("#0b1020"), fonts())
+        .scene(fn():
+            ribbon()
+            title()
+            counter()
+        )
+
+## The project `hd run -- render hello` names: how to build its video,
+## and the fonts to load first.
+pub fn project() -> Project:
+    Project {
+        name: "hello",
+        about: "a title over a ribbon of light, and a frame counter",
+        build: build,
+        fonts: fonts(),
+    }
+
+## One video, with nothing to prepare first.
+fn build!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([video()])
+
+tests:
+    use std.testing.it_each
+
+    it_each(
+        "counts frames from 1",
+        [(Time::zero(), 1), (RATE.at(1), 2), (RATE.at(149), 150)],
+        body=fn!(row: (Time, i64)): assert_equal(frame_number(row._0), row._1)
+    )
+
+    it("lasts five seconds at 30 frames a second"):
+        assert_equal(video().duration, sec(5))
+        assert_equal(RATE.frames_in(video().duration), 150)

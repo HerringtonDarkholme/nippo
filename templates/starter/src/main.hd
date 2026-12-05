@@ -1,0 +1,12 @@
+## The project's command line: nippo's commands over this package's
+## videos. Add a video by listing its project here.
+##
+##     hd run --release -- list
+##     hd run --release -- render hello --out hello.mp4
+
+use std.process.ExitCode
+use dep.nippo.{Commands, command_line}
+use pkg.hello
+
+pub fn main!() -> ExitCode $ Commands:
+    command_line!([hello.project()])

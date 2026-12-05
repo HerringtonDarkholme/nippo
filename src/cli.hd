@@ -1,0 +1,551 @@
+## The `nippo` command: build a project's videos, check them, and render
+## movies, stills, contact sheets and short intervals for review. A
+## package's `main` hands its projects to `command_line!`, so every nippo
+## project gets the same commands.
+
+use std.cli.{Args, Cli, positional}
+use std.console.eprintln
+use std.fs.{FsRead, FsWrite, create_dir_all, read_bytes, read_text, remove_file, rename, write_text}
+use std.path.Path
+use std.http.Http
+use std.process.{Command, ExitCode, Process}
+use std.task.map_join
+use std.time.{Clock, elapsed, monotonic}
+use pkg.check.{Finding, key_times, verify}
+use pkg.delivery.check_export
+use pkg.job.{
+    Segment,
+    choose_workers,
+    concat_list,
+    finished,
+    identity,
+    part_name,
+    parts,
+    plan,
+    split,
+}
+use pkg.native.{Gpu, Media, Output, Shaper}
+use pkg.math.{RetainedMath, Typesetter}
+use pkg.prepare.{AssetRead, FontSet, FsAssets, RecordedSpeech, Speech, register_fonts}
+use pkg.render.{
+    ExportProfile,
+    Report,
+    assemble,
+    build_only,
+    compile_shaders,
+    frames,
+    Slice,
+    profile_render,
+    render,
+    sheet,
+    still,
+}
+use pkg.time.{Time, ms}
+use pkg.video.{Project, Video}
+
+## Build, check and render nippo videos
+@derive(Cli)
+struct Options:
+    ## list, check, render, deliver, job, still, sheet, profile or bench
+    @positional
+    command: string
+    ## the project to work on
+    @positional
+    name: string = ""
+    ## which of the project's videos, for projects with variants
+    variant: usize = 0
+    ## the file to write
+    out: string = ""
+    ## for still: the time in milliseconds; for profile: where to start
+    at: i64 = 0
+    ## for profile: where to stop, in milliseconds (0: the end)
+    until: i64 = 0
+    ## for sheet: milliseconds between frames; for profile: between lines
+    every: i64 = 1000
+    ## x264 quality, lower is better
+    crf: u32 = 18
+    ## x264 speed preset
+    preset: string = "veryfast"
+    ## for render: say on standard error how many frames are done
+    progress: bool = false
+    ## where recorded speech is kept
+    speech: string = "speech"
+    ## draw effects at half resolution, for quick looks
+    draft: bool = false
+    ## h264, hevc, h264-hw, hevc-hw (VideoToolbox), prores (4444, alpha) or vp9 (alpha)
+    codec: string = "h264"
+    ## for hardware codecs: quality from 1 to 100
+    quality: u32 = 65
+    ## for job: worker processes, 0 to size them from the first segment
+    workers: usize = 0
+    ## for job: seconds of video in each segment
+    segment_seconds: i64 = 4
+    ## for job: render every segment again
+    fresh: bool = false
+    ## internal: the segments a job's worker renders, as 0,1,2
+    segments: string = ""
+    ## internal: their identities, in the same order
+    identities: string = ""
+
+## What the commands reach: the row of a project package's `main`.
+pub type Commands = $ Args + Console + FsRead + FsWrite + Http + Process + Shaper + Gpu + Media + Output + Clock
+
+## Runs the command line over `projects`: `list`, then `check`, `render`,
+## `still` and the rest on the project it names.
+pub fn command_line!(projects: List[Project]) -> ExitCode $ Commands:
+    options := match Options::parse_args():
+        .Ok(options) => options
+        .Err(error) => return error.exit()
+    if options.command == "list":
+        for project in projects:
+            println("${project.name}: ${project.about}")
+        return ExitCode(0)
+    let .Some(project) = find(&projects, options.name) else:
+        eprintln("nippo: no project called \"${options.name}\"; `nippo list` names them")
+        return ExitCode(2)
+    # The project's fonts go to the shaper first, so text measured or
+    # outlined while preparing matches the render.
+    built := $.with(
+        AssetRead=box(FsAssets { root: "." }),
+        Speech=box(RecordedSpeech { root: options.speech }),
+        Typesetter=box(RetainedMath { root: "math" }),
+    ):
+        match register_fonts!(&project.fonts):
+            .Ok(_) => (project.build)!()
+            .Err(error) => .Err(error)
+    videos := match built:
+        .Ok(videos) => videos
+        .Err(error) =>
+            eprintln("nippo: preparing ${project.name}: $error")
+            return ExitCode(1)
+    let .Some(video) = videos.get(options.variant) else:
+        eprintln("nippo: ${project.name} has ${videos.len()} videos")
+        return ExitCode(2)
+    if video.fonts != project.fonts:
+        registered := $.with(AssetRead=box(FsAssets { root: "." })):
+            register_fonts!(&video.fonts)
+        match registered:
+            .Ok(_) => pass
+            .Err(error) =>
+                eprintln("nippo: the fonts of ${project.name}: $error")
+                return ExitCode(1)
+    perform!(options, if options.draft: video.effect_scale(0.5) else: video)
+
+## The project called `name`.
+fn find(projects: &List[Project], name: string) -> Project?:
+    projects.find(fn(p): p.name == name)
+
+fn perform!(
+    options: Options,
+    video: Video,
+) -> ExitCode $ Console + FsRead + FsWrite + Process + Shaper + Gpu + Media + Output + Clock:
+    let .Some((profile, extension)) = profile_of(&options) else:
+        eprintln(
+            "nippo: no codec called \"${options.codec}\"; use h264, hevc, h264-hw, hevc-hw, prores or vp9",
+        )
+        return ExitCode(2)
+    out := if options.out != "": options.out else: "${options.name}.$extension"
+    match options.command:
+        "check" =>
+            let mut findings = verify(&video)._0
+            findings.extend(compile_shaders!(&video, &key_times(&video)))
+            let errors = 0
+            for finding in findings:
+                if finding.severity == .Error:
+                    errors += 1
+                print_finding(&finding)
+            ExitCode(if errors == 0: 0 else: 1)
+        "render" =>
+            match render!(video, out, profile, progress=options.progress):
+                .Ok(report) =>
+                    print_report(&report)
+                    ExitCode(0)
+                .Err(error) =>
+                    eprintln("nippo: $error")
+                    ExitCode(1)
+        "job" =>
+            match job!(&options, video, out, profile, extension):
+                .Ok(_) => ExitCode(0)
+                .Err(reason) =>
+                    eprintln("nippo: $reason")
+                    ExitCode(1)
+        "profile" =>
+            match profile_render!(
+                video,
+                out,
+                profile,
+                ms(options.at),
+                ms(options.until),
+                ms(options.every),
+            ):
+                .Ok(slices) =>
+                    println("   from     ms/frame   hd  native-cpu  gpu-wait  encoder")
+                    let all = Slice {
+                        first: 0,
+                        last: 0,
+                        seconds: 0.0,
+                        native: 0.0,
+                        gpu: 0.0,
+                        encode: 0.0,
+                    }
+                    for s in slices:
+                        all = Slice {
+                            first: if all.last == 0: s.first else: all.first,
+                            last: s.last,
+                            seconds: all.seconds + s.seconds,
+                            native: all.native + s.native,
+                            gpu: all.gpu + s.gpu,
+                            encode: all.encode + s.encode,
+                        }
+                    let mut lines = slices
+                    if slices.len() > 1:
+                        lines.push(all)
+                    for (k, s) in lines.iter().enumerate():
+                        if k == slices.len():
+                            println("  whole")
+                        n := f64(s.last - s.first)
+                        cpu := s.native - s.gpu - s.encode
+                        println(
+                            "${video.rate.at(s.first).seconds().to_fixed(1).pad_start(7)} s ${(1000.0 * s.seconds / n).to_fixed(1).pad_start(8)} ${(1000.0 * (s.seconds - s.native) / n).to_fixed(1).pad_start(6)} ${(1000.0 * cpu / n).to_fixed(1).pad_start(8)} ${(1000.0 * s.gpu / n).to_fixed(1).pad_start(9)} ${(1000.0 * s.encode / n).to_fixed(1).pad_start(8)}",
+                        )
+                    ExitCode(0)
+                .Err(error) =>
+                    eprintln("nippo: $error")
+                    ExitCode(1)
+        "segment" =>
+            match worker!(&options, video, out, profile, extension):
+                .Ok(_) => ExitCode(0)
+                .Err(reason) =>
+                    eprintln("nippo: $reason")
+                    ExitCode(1)
+        "deliver" =>
+            match deliver!(video, out, profile):
+                .Ok(findings) =>
+                    for finding in findings:
+                        print_finding(&finding)
+                    if findings.is_empty():
+                        println("  delivered: frames, size, rate, length and sound check out")
+                    ExitCode(if findings.is_empty(): 0 else: 1)
+                .Err(error) =>
+                    eprintln("nippo: $error")
+                    ExitCode(1)
+        "still" =>
+            match still!(video, ms(options.at), out):
+                .Ok(_) => ExitCode(0)
+                .Err(error) =>
+                    eprintln("nippo: $error")
+                    ExitCode(1)
+        "sheet" =>
+            match sheet!(video, ms(options.every), 4, out):
+                .Ok(_) => ExitCode(0)
+                .Err(error) =>
+                    eprintln("nippo: $error")
+                    ExitCode(1)
+        "bench" =>
+            match build_only(&video):
+                .Ok((millis, frames)) =>
+                    per := f64(millis) / f64(frames)
+                    println(
+                        "built $frames frames in hd in $millis ms: ${per.to_fixed(3)} ms a frame",
+                    )
+                    ExitCode(0)
+                .Err(error) =>
+                    eprintln("nippo: $error")
+                    ExitCode(1)
+        other =>
+            eprintln("nippo: unknown command \"$other\"")
+            ExitCode(2)
+
+## The export profile `options` name, and its file extension.
+fn profile_of(options: &Options) -> (ExportProfile, string)?:
+    match options.codec:
+        "h264" => .Some((.H264(options.preset, options.crf), "mp4"))
+        "hevc" => .Some((.Hevc(options.crf), "mp4"))
+        "h264-hw" => .Some((.H264Hardware(options.quality), "mp4"))
+        "hevc-hw" => .Some((.HevcHardware(options.quality), "mp4"))
+        "prores" => .Some((.ProRes4444, "mov"))
+        "vp9" => .Some((.Vp9Alpha, "webm"))
+        _ => .None
+
+fn print_report(report: &Report) -> void $ Console:
+    println(
+        "${report.frames} frames (${report.repeated} repeated) in ${report.seconds_total} s: ${report.fps().to_fixed(1)} fps",
+    )
+    match report.leveling:
+        .Some(l) =>
+            limited := if l.limit.is_some(): ", limited" else: ""
+            println(
+                "  sound measured ${l.measured.to_fixed(1)} LUFS, gain ${l.gain_db.to_fixed(1)} dB$limited",
+            )
+        .None => pass
+    println(
+        "  hd build ${report.seconds_build.to_fixed(3)} s, native ${report.seconds_native.to_fixed(3)} s (gpu ${report.seconds_gpu.to_fixed(3)} s, waiting on the encoder ${report.seconds_encode_wait.to_fixed(3)} s)",
+    )
+
+fn print_finding(finding: &Finding) -> void $ Console:
+    level := match finding.severity:
+        .Error => "error"
+        .Warning => "warning"
+    at := match finding.time:
+        .Some(t) => " at ${t.seconds().to_fixed(2)} s"
+        .None => ""
+    println(
+        "$level: ${finding.check} ${finding.id}$at: expected ${finding.expected}, got ${finding.actual}. ${finding.fix}",
+    )
+
+## Renders, then checks the file: stills of three frames drawn again and
+## compared with the export decoded as a player decodes it, the
+## container's facts, and the sound's loudness against the target.
+fn deliver!(
+    video: Video,
+    out: string,
+    profile: ExportProfile,
+) -> Result[
+    List[Finding],
+    string,
+] $ Console + FsRead + FsWrite + Shaper + Gpu + Media + Output + Clock:
+    report := match render!(video, out, profile):
+        .Ok(r) => r
+        .Err(error) => return .Err("$error")
+    print_report(&report)
+    frames := video.rate.frames_in(video.duration)
+    let mut references: List[(Time, List[u8])] = []
+    for k in 1..4:
+        t := video.rate.at(frames * k / 4)
+        path := "$out.reference-$k.png"
+        match still!(video, t, path):
+            .Ok(_) => pass
+            .Err(error) => return .Err("drawing the reference at ${t.seconds()} s: $error")
+        bytes := match read_bytes!(Path(path)):
+            .Ok(b) => b
+            .Err(error) => return .Err("$error")
+        _ := remove_file!(Path(path))
+        references.push((t, bytes))
+    export := match read_bytes!(Path(out)):
+        .Ok(b) => b
+        .Err(error) => return .Err("$error")
+    alpha := profile == .ProRes4444 || profile == .Vp9Alpha
+    .Ok(check_export!(&video, &export, &references, alpha))
+
+# ---------------------------------------------------------------- jobs
+
+## What a segment's identity includes besides the frames it draws.
+fn settings(options: &Options, video: &Video) -> string:
+    "${options.codec}/${options.crf}/${options.preset}/${options.quality}/${video.effect_scale}"
+
+fn job_segments(options: &Options, video: &Video) -> List[Segment]:
+    plan(video, video.rate.frames_in(ms(options.segment_seconds * 1000)))
+
+## Renders a job's missing segments, in this process and in workers, then
+## joins them and mixes the sound once.
+fn job!(
+    options: &Options,
+    video: Video,
+    out: string,
+    profile: ExportProfile,
+    extension: string,
+) -> Result[
+    void,
+    string,
+] $ Console + FsRead + FsWrite + Process + Shaper + Gpu + Media + Output + Clock:
+    started := monotonic()
+    dir := parts(out)
+    match create_dir_all!(Path(dir)):
+        .Ok(_) => pass
+        .Err(error) => return .Err("$error")
+    segments := job_segments(options, &video)
+    wanted := settings(options, &video)
+    # Identities come from this process only: programs name fonts by the
+    # order a process registered them, so another process hashes others.
+    ids := [for s in segments => identity(&video, &s, wanted)]
+    let mut pending: List[usize] = []
+    for s in segments:
+        if options.fresh || !finished!(dir, &s, extension, ids[s.index]):
+            pending.push(s.index)
+    println(
+        "${segments.len()} segments of ${options.segment_seconds} s; ${segments.len() - pending.len()} already rendered",
+    )
+    if !pending.is_empty():
+        # Earlier runs of this job measured frames a second per process
+        # count; try one and two once each, then keep the faster.
+        measured := read_profile!(dir)
+        workers := if options.workers > 0:
+            options.workers
+        else:
+            choose_workers(&measured, pending.len())
+        groups := split(pending, if workers < pending.len(): workers else: pending.len())
+        println("rendering ${pending.len()} segments on ${groups.len()} process(es)")
+        given := *options
+        # Workers start first; this process renders the last group itself.
+        items := [for (k, g) in groups.iter().enumerate() => (k, g)]
+        last := groups.len() - 1
+        began := monotonic()
+        results := map_join!(
+            items,
+            groups.len(),
+            fn(item):
+                run_group(
+                    given,
+                    item._0 == last,
+                    item._1,
+                    [for i in item._1 => ids[i]],
+                    video,
+                    dir,
+                    extension,
+                    profile,
+                )
+        )
+        for result in results:
+            match result:
+                .Ok(_) => pass
+                .Err(reason) => return .Err(reason)
+        rendered := [for i in pending => segments[i].last - segments[i].first].sum()
+        took := f64(elapsed(began).as_milliseconds()) / 1000.0
+        if took > 0.0 && pending.len() >= 2:
+            _ := write_profile!(dir, measured, groups.len(), f64(rendered) / took)
+    for s in segments:
+        if !finished!(dir, &s, extension, ids[s.index]):
+            return .Err("segment ${s.index} is missing after rendering; run the job again")
+    list := "$dir/list.txt"
+    match write_text!(Path(list), concat_list(&segments, extension)):
+        .Ok(_) => pass
+        .Err(error) => return .Err("$error")
+    level := match assemble!(&video, list, out, profile):
+        .Ok(l) => l
+        .Err(error) => return .Err("$error")
+    match level:
+        .Some(l) =>
+            println(
+                "  sound measured ${l.measured.to_fixed(1)} LUFS, gain ${l.gain_db.to_fixed(1)} dB",
+            )
+        .None => pass
+    seconds := f64(elapsed(started).as_milliseconds()) / 1000.0
+    frames := video.rate.frames_in(video.duration)
+    println(
+        "$frames frames in ${seconds.to_fixed(2)} s: ${(f64(frames) / seconds).to_fixed(1)} fps, joined into $out",
+    )
+    .Ok(())
+
+## One segment: rendered beside its final name, moved into place, then
+## its identity written, so an interrupted job never trusts a partial file.
+fn render_segment!(
+    video: &Video,
+    segment: &Segment,
+    dir: string,
+    extension: string,
+    profile: ExportProfile,
+    id: string,
+) -> Result[Report, string] $ FsWrite + Shaper + Gpu + Media + Output + Clock:
+    name := part_name(segment, extension)
+    partial := "$dir/$name.partial"
+    report := match frames!(*video, segment.first, segment.last, partial, profile):
+        .Ok(r) => r
+        .Err(error) => return .Err("segment ${segment.index}: $error")
+    match rename!(Path(partial), Path("$dir/$name")):
+        .Ok(_) => pass
+        .Err(error) => return .Err("$error")
+    match write_text!(Path("$dir/$name.id"), id):
+        .Ok(_) => .Ok(report)
+        .Err(error) => .Err("$error")
+
+## One group of a job: in this process (`here`) or in a worker process.
+fn run_group!(
+    options: Options,
+    here: bool,
+    group: List[usize],
+    group_ids: List[string],
+    video: Video,
+    dir: string,
+    extension: string,
+    profile: ExportProfile,
+) -> Result[void, string] $ Process + FsWrite + Shaper + Gpu + Media + Output + Clock:
+    if !here:
+        return spawn!(options, group, group_ids)
+    segments := job_segments(&options, &video)
+    for (k, index) in group.iter().enumerate():
+        _ := render_segment!(&video, &segments[index], dir, extension, profile, group_ids[k])?
+    .Ok(())
+
+## A job's measurements: frames a second by process count, one
+## `count rate` line each.
+fn read_profile!(dir: string) -> Map[usize, f64] $ FsRead:
+    let mut out: Map[usize, f64] = {}
+    match read_text!(Path("$dir/profile")):
+        .Ok(text) =>
+            for line in text.split("\n"):
+                fields := [for f in line.trim().split(" ") => f]
+                if fields.len() == 2:
+                    match (fields[0].parse::[usize](), fields[1].parse::[f64]()):
+                        (.Ok(n), .Ok(rate)) => _ := out.insert(n, rate)
+                        _ => pass
+        .Err(_) => pass
+    out
+
+fn write_profile!(
+    dir: string,
+    measured: Map[usize, f64],
+    count: usize,
+    rate: f64,
+) -> bool $ FsWrite:
+    let mut all = measured
+    _ := all.insert(count, rate)
+    lines := [for (n, r) in all.iter() => "$n ${r.to_fixed(1)}"]
+    write_text!(Path("$dir/profile"), lines.join("\n")).is_ok()
+
+## Starts a worker process on `group` and waits for it.
+fn spawn!(
+    options: Options,
+    group: List[usize],
+    ids: List[string],
+) -> Result[void, string] $ Process:
+    let mut args: List[string] = [
+        "run",
+        "--release",
+        "--",
+        "segment",
+        options.name,
+        "--variant",
+        "${options.variant}",
+        "--codec",
+        options.codec,
+        "--crf",
+        "${options.crf}",
+        "--preset",
+        options.preset,
+        "--quality",
+        "${options.quality}",
+        "--speech",
+        options.speech,
+        "--segment-seconds",
+        "${options.segment_seconds}",
+        "--segments",
+        [for i in group => "$i"].join(","),
+        "--identities",
+        ids.join(","),
+    ]
+    if options.out != "":
+        args.extend(["--out", options.out])
+    if options.draft:
+        args.push("--draft")
+    match Command::new("hd").args(args).run!():
+        .Ok(_) => .Ok(())
+        .Err(error) => .Err("a worker failed: $error")
+
+## A job's worker: renders the segments it was given.
+fn worker!(
+    options: &Options,
+    video: Video,
+    out: string,
+    profile: ExportProfile,
+    extension: string,
+) -> Result[void, string] $ FsWrite + Shaper + Gpu + Media + Output + Clock:
+    segments := job_segments(options, &video)
+    ids := [for id in options.identities.split(",") => id]
+    for (k, part) in options.segments.split(",").enumerate():
+        index := match part.trim().parse::[usize]():
+            .Ok(i) => i
+            .Err(_) => return .Err("no segment \"$part\"")
+        if index >= segments.len() || k >= ids.len():
+            return .Err("no segment $index, or no identity for it")
+        _ := render_segment!(&video, &segments[index], parts(out), extension, profile, ids[k])?
+    .Ok(())
