@@ -23,3 +23,4 @@ debug = false
 # (vendor/vello, marked "nippo:").
 [patch.crates-io]
 vello = { path = "../vendor/vello" }
+vello_encoding = { path = "../vendor/vello_encoding" }

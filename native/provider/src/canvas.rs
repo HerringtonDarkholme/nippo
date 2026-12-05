@@ -11,17 +11,20 @@
 //! The encoding is `pkg.display`'s and `pkg.plan`'s: a background `r g b a`,
 //! then commands, each an opcode and its numbers.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
 use std::time::Instant;
 
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
-use vello::peniko::{Blob, BlendMode, Brush, Color, Compose, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix};
+use vello::peniko::{Blob, BlendMode, FontData, Brush, Color, Compose, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix};
 use vello::wgpu;
 use vello::{AaConfig, AaSupport, Glyph, RenderParams, Renderer, RendererOptions, Scene};
 
 use crate::resources::{Resource, Resources};
-use crate::{text, BAD_KERNEL, bytes, floats, instance, release, shared, Shared, BAD_INPUT, ENCODER_FAILED, GPU_FAILED, NOT_OPEN, NO_GPU, OK};
+use crate::{text, BAD_KERNEL, bytes, floats, instance, release, shared, BAD_INPUT, ENCODER_FAILED, GPU_FAILED, NOT_OPEN, NO_GPU, OK};
 
 struct Gpu {
     device: wgpu::Device,
@@ -56,20 +59,102 @@ struct Canvas {
     scene: Scene,
     /// Images hd loaded, by the ids `image` returned.
     images: Vec<ImageBrush>,
-    /// Nanoseconds spent inside `draw`, `repeat` and `flush`.
-    in_calls: f64,
+    /// The shaper's fonts, copied when it has found more.
+    fonts: Vec<(FontData, Vec<i16>)>,
     /// Textures and pipelines hd made, by its numbers.
     resources: Resources,
 }
 
+/// The canvas runs on a thread of its own, so hd builds the next frame
+/// while this one is encoded, drawn and read back. Draws and repeats are
+/// posted: hd goes on at once, at most one frame ahead, and a failure is
+/// reported by the next call. Every other call waits for its answer. The
+/// canvas is made on its thread and never leaves it.
+struct Worker {
+    jobs: Option<SyncSender<Job>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// The first failure of a posted job, `OK` until then.
+    failed: Arc<AtomicI32>,
+    /// Nanoseconds hd spent in canvas calls.
+    in_calls: f64,
+}
+
+type Job = Box<dyn FnOnce(&mut Canvas) + Send>;
+
+impl Worker {
+    fn new() -> Worker {
+        let (jobs, inbox) = sync_channel::<Job>(1);
+        let thread = std::thread::Builder::new()
+            .name("nippo canvas".into())
+            .spawn(move || {
+                let mut canvas = Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), fonts: Vec::new(), resources: Resources::new() };
+                for job in inbox {
+                    job(&mut canvas);
+                }
+            })
+            .ok();
+        Worker { jobs: Some(jobs), thread, failed: Arc::new(AtomicI32::new(OK)), in_calls: 0.0 }
+    }
+
+    /// Runs `f` on the canvas's thread and waits for its answer.
+    fn call<R: Send + 'static>(&mut self, f: impl FnOnce(&mut Canvas) -> R + Send + 'static) -> Option<R> {
+        let started = Instant::now();
+        let (answer, answered) = sync_channel(1);
+        let sent = self.jobs.as_ref()?.send(Box::new(move |canvas: &mut Canvas| {
+            let _ = answer.send(f(canvas));
+        }));
+        let result = sent.ok().and_then(|_| answered.recv().ok());
+        self.in_calls += started.elapsed().as_nanos() as f64;
+        result
+    }
+
+    /// Queues `f` without waiting; the code of an earlier failure, if any.
+    fn post(&mut self, f: impl FnOnce(&mut Canvas) -> i32 + Send + 'static) -> i32 {
+        let started = Instant::now();
+        let failed = self.failed.load(Ordering::Acquire);
+        if failed != OK {
+            return failed;
+        }
+        let flag = Arc::clone(&self.failed);
+        let Some(jobs) = self.jobs.as_ref() else { return NOT_OPEN };
+        let sent = jobs.send(Box::new(move |canvas: &mut Canvas| {
+            let code = f(canvas);
+            if code != OK {
+                let _ = flag.compare_exchange(OK, code, Ordering::AcqRel, Ordering::Acquire);
+            }
+        }));
+        self.in_calls += started.elapsed().as_nanos() as f64;
+        if sent.is_err() { GPU_FAILED } else { OK }
+    }
+
+    /// The failure of a posted job, if any, else `code`.
+    fn or_failed(&self, code: i32) -> i32 {
+        let failed = self.failed.load(Ordering::Acquire);
+        if failed != OK { failed } else { code }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+unsafe fn worker<'a>(this: *mut c_void) -> &'a mut Worker {
+    &mut *(this as *mut Worker)
+}
+
 #[no_mangle]
 pub extern "C" fn canvas_create() -> *mut c_void {
-    instance(Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), in_calls: 0.0, resources: Resources::new() })
+    instance(Worker::new())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_destroy(this: *mut c_void) {
-    release::<Canvas>(this)
+    release::<Worker>(this)
 }
 
 fn gpu() -> Option<Gpu> {
@@ -92,7 +177,10 @@ fn gpu() -> Option<Gpu> {
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_open(this: *mut c_void, width: u32, height: u32, session: i32) -> i32 {
-    let canvas = &mut *(this as *mut Canvas);
+    worker(this).call(move |canvas| open(canvas, width, height, session)).unwrap_or(GPU_FAILED)
+}
+
+fn open(canvas: &mut Canvas, width: u32, height: u32, session: i32) -> i32 {
     if canvas.gpu.is_none() {
         canvas.gpu = gpu();
     }
@@ -252,9 +340,13 @@ impl<'a> Reader<'a> {
 struct Context<'a> {
     gpu: &'a mut Gpu,
     resources: &'a mut Resources,
-    shared: &'a Shared,
+    fonts: &'a [(FontData, Vec<i16>)],
+    frames: &'a Frames,
     images: &'a [ImageBrush],
 }
+
+/// Decoded footage frames by slot, as `Media` left them for one frame.
+type Frames = HashMap<i32, (u32, u32, Arc<Vec<u8>>)>;
 
 /// Builds `scene` from a frame's commands; returns its background. Renders
 /// into textures and dispatches run as they come, in order; the frame's
@@ -290,7 +382,7 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
                 let (transform, color) = (r.transform()?, r.color()?);
                 let (font, size, len) = (r.one()? as usize, r.one()?, r.one()? as usize);
                 let glyphs = r.take(len)?;
-                let (data, coords) = context.shared.fonts.get(font)?;
+                let (data, coords) = context.fonts.get(font)?;
                 scene
                     .draw_glyphs(data)
                     .font_size(size)
@@ -416,7 +508,7 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
                 // upload: `texture slot time`, the footage frame Media left in
                 // `slot`; the time only tells programs apart.
                 let t = r.take(3)?;
-                let (width, height, rgba) = context.shared.frames.get(&(t[1] as i32))?;
+                let (width, height, rgba) = context.frames.get(&(t[1] as i32))?;
                 let gpu = &mut *context.gpu;
                 context.resources.upload(&gpu.device, &gpu.queue, &mut gpu.renderer, t[0] as u32, *width, *height, &rgba[..])?;
             }
@@ -514,23 +606,28 @@ fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_draw(this: *mut c_void, list: *const f32, list_len: usize) -> i32 {
-    let started = Instant::now();
-    let canvas = &mut *(this as *mut Canvas);
-    let code = draw(canvas, list, list_len);
-    canvas.in_calls += started.elapsed().as_nanos() as f64;
-    code
+    let list = floats(list, list_len).to_vec();
+    // The footage frames this frame draws, as Media left them for it:
+    // Media fills the table for the next frame while this one draws.
+    let frames = shared().frames.clone();
+    worker(this).post(move |canvas| draw(canvas, &list, &frames))
 }
 
-unsafe fn draw(canvas: &mut Canvas, list: *const f32, list_len: usize) -> i32 {
+fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames) -> i32 {
+    {
+        let shared = shared();
+        if canvas.fonts.len() != shared.fonts.len() {
+            canvas.fonts = shared.fonts.clone();
+        }
+    }
     let (Some(gpu), Some(target)) = (canvas.gpu.as_mut(), canvas.target.as_mut()) else { return NOT_OPEN };
     let full = Rect::new(0.0, 0.0, target.width as f64, target.height as f64);
     // The whole frame, offscreen work included, goes to the GPU as one
     // submission.
     gpu.renderer.begin_batch();
     let background = {
-        let shared = shared();
-        let mut context = Context { gpu, resources: &mut canvas.resources, shared: &shared, images: &canvas.images };
-        match decode(&mut canvas.scene, floats(list, list_len), full, &mut context) {
+        let mut context = Context { gpu, resources: &mut canvas.resources, fonts: &canvas.fonts, frames, images: &canvas.images };
+        match decode(&mut canvas.scene, list, full, &mut context) {
             Some(background) => background,
             None => return BAD_INPUT,
         }
@@ -567,11 +664,7 @@ unsafe fn draw(canvas: &mut Canvas, list: *const f32, list_len: usize) -> i32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_repeat(this: *mut c_void) -> i32 {
-    let started = Instant::now();
-    let canvas = &mut *(this as *mut Canvas);
-    let code = repeat(canvas);
-    canvas.in_calls += started.elapsed().as_nanos() as f64;
-    code
+    worker(this).post(repeat)
 }
 
 fn repeat(canvas: &mut Canvas) -> i32 {
@@ -592,33 +685,39 @@ fn repeat(canvas: &mut Canvas) -> i32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_flush(this: *mut c_void) -> i32 {
-    let started = Instant::now();
-    let canvas = &mut *(this as *mut Canvas);
-    let code = match (canvas.gpu.as_ref(), canvas.target.as_mut()) {
-        (Some(gpu), Some(target)) => drain(gpu, target),
-        _ => NOT_OPEN,
-    };
-    canvas.in_calls += started.elapsed().as_nanos() as f64;
-    code
+    let w = worker(this);
+    let code = w
+        .call(|canvas| match (canvas.gpu.as_ref(), canvas.target.as_mut()) {
+            (Some(gpu), Some(target)) => drain(gpu, target),
+            _ => NOT_OPEN,
+        })
+        .unwrap_or(GPU_FAILED);
+    w.or_failed(code)
 }
 
-/// Writes nanoseconds spent inside draw/repeat/flush, waiting for the GPU,
-/// and waiting for the encoder, then resets them.
+/// Writes nanoseconds hd spent in canvas calls, and the canvas's thread
+/// spent waiting for the GPU and for the encoder, then resets them.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_timings(this: *mut c_void, out: *mut f64, out_len: usize) -> i32 {
-    let canvas = &mut *(this as *mut Canvas);
     if out.is_null() || out_len < 3 {
         return BAD_INPUT;
     }
+    let w = worker(this);
+    let waits = w.call(|canvas| match canvas.target.as_mut() {
+        Some(target) => {
+            let waits = (target.gpu_wait, target.encoder_wait);
+            target.gpu_wait = 0.0;
+            target.encoder_wait = 0.0;
+            waits
+        }
+        None => (0.0, 0.0),
+    });
     let out = std::slice::from_raw_parts_mut(out, out_len);
-    out[0] = canvas.in_calls;
-    canvas.in_calls = 0.0;
-    if let Some(target) = canvas.target.as_mut() {
-        out[1] = target.gpu_wait;
-        out[2] = target.encoder_wait;
-        target.gpu_wait = 0.0;
-        target.encoder_wait = 0.0;
-    }
+    out[0] = w.in_calls;
+    w.in_calls = 0.0;
+    let (gpu, encoder) = waits.unwrap_or((0.0, 0.0));
+    out[1] = gpu;
+    out[2] = encoder;
     OK
 }
 
@@ -626,11 +725,19 @@ pub unsafe extern "C" fn canvas_timings(this: *mut c_void, out: *mut f64, out_le
 /// returns its id.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_image(this: *mut c_void, data: *const u8, data_len: usize, size: *mut f32, size_len: usize) -> i32 {
-    let canvas = &mut *(this as *mut Canvas);
     if size.is_null() || size_len < 2 {
         return BAD_INPUT;
     }
-    let Ok(decoded) = image::load_from_memory(bytes(data, data_len)) else { return BAD_INPUT };
+    let data = bytes(data, data_len).to_vec();
+    let Some((id, width, height)) = worker(this).call(move |canvas| image(canvas, &data)).flatten() else { return BAD_INPUT };
+    let out = std::slice::from_raw_parts_mut(size, size_len);
+    out[0] = width as f32;
+    out[1] = height as f32;
+    id
+}
+
+fn image(canvas: &mut Canvas, data: &[u8]) -> Option<(i32, u32, u32)> {
+    let decoded = image::load_from_memory(data).ok()?;
     let pixels = decoded.to_rgba8();
     let (width, height) = pixels.dimensions();
     let image = ImageData {
@@ -640,26 +747,27 @@ pub unsafe extern "C" fn canvas_image(this: *mut c_void, data: *const u8, data_l
         width,
         height,
     };
-    let out = std::slice::from_raw_parts_mut(size, size_len);
-    out[0] = width as f32;
-    out[1] = height as f32;
     canvas.images.push(ImageBrush::new(image));
-    (canvas.images.len() - 1) as i32
+    Some(((canvas.images.len() - 1) as i32, width, height))
 }
 
 /// Compiles a compute shader from complete WGSL; its id, or `BAD_KERNEL`
 /// with the compiler's message in `message`, cut to fit and padded with zeros.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_compile(this: *mut c_void, wgsl: *const u8, wgsl_len: usize, message: *mut u8, message_len: usize) -> i32 {
-    let canvas = &mut *(this as *mut Canvas);
-    if canvas.gpu.is_none() {
-        canvas.gpu = gpu();
-    }
-    let Some(gpu) = canvas.gpu.as_ref() else { return NO_GPU };
-    let result = canvas.resources.compile(&gpu.device, text(wgsl, wgsl_len));
+    let source = text(wgsl, wgsl_len).to_string();
+    let result = worker(this).call(move |canvas| {
+        if canvas.gpu.is_none() {
+            canvas.gpu = gpu();
+        }
+        let Some(gpu) = canvas.gpu.as_ref() else { return Err(None) };
+        canvas.resources.compile(&gpu.device, &source).map_err(Some)
+    });
+    let Some(result) = result else { return GPU_FAILED };
     match result {
+        Err(None) => NO_GPU,
         Ok(id) => id as i32,
-        Err(error) => {
+        Err(Some(error)) => {
             if !message.is_null() && message_len > 0 {
                 let out = std::slice::from_raw_parts_mut(message, message_len);
                 out.fill(0);

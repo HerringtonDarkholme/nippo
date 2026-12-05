@@ -65,6 +65,15 @@ struct Dispatch {
     uniforms: [u8; RECORD],
 }
 
+impl Dispatch {
+    fn work_groups(&self) -> (u32, u32) {
+        match self.work {
+            Work::Dispatch { groups } => groups,
+            Work::Draw { .. } => (0, 0),
+        }
+    }
+}
+
 pub struct Resources {
     textures: HashMap<u32, Texture>,
     pipelines: Vec<Pipeline>,
@@ -129,6 +138,12 @@ impl Resources {
         })?;
         self.pipelines.push(built);
         self.by_source.insert(wgsl.to_string(), self.pipelines.len() - 1);
+        // Profiling: NIPPO_PASS_LABELS names a folder; each pipeline's source
+        // goes there as k<id>.wgsl, and each dispatch gets a pass labeled
+        // with its pipeline, so a GPU trace times every kernel.
+        if let Some(dir) = std::env::var_os("NIPPO_PASS_LABELS") {
+            let _ = std::fs::write(std::path::Path::new(&dir).join(format!("k{}.wgsl", self.pipelines.len() - 1)), wgsl);
+        }
         Ok(self.pipelines.len() - 1)
     }
 
@@ -397,9 +412,15 @@ impl Resources {
                 at += 1;
                 continue;
             }
-            let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hd dispatches"), timestamp_writes: None });
+            let labeled = std::env::var_os("NIPPO_PASS_LABELS").is_some();
+            let label = if labeled { format!("k{} {:?}", pending[at].pipeline, pending[at].work_groups()) } else { "hd dispatches".to_string() };
+            let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(&label), timestamp_writes: None });
+            let first = at;
             while at < pending.len() {
                 let Work::Dispatch { groups } = pending[at].work else { break };
+                if labeled && at > first {
+                    break;
+                }
                 if let Pipeline::Compute(p) = &self.pipelines[pending[at].pipeline] {
                     pass.set_pipeline(p);
                 }
