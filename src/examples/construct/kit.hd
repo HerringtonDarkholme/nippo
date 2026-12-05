@@ -8,7 +8,23 @@ use pkg.prelude.{Child, Color, Drawing, Point, hex}
 use pkg.node.{Build, Node, add, path, stroke}
 use pkg.geom.{Outline, Rect, rounded_rect}
 use pkg.style.{MONO, Paint, SANS, Stop, StrokeStyle}
+use pkg.prepare.{FontFace, FontSet}
 use pkg.time.{Ease, now}
+
+## The film's face, as the scene designs set it: Figtree, a geometric
+## sans, bundled under the SIL Open Font License (fonts/Figtree-LICENSE.txt).
+## Code stays in JetBrains Mono.
+pub let DISPLAY: string = "Figtree"
+
+## The film's fonts: the bundled set and Figtree.
+pub fn fonts() -> FontSet:
+    FontSet::bundled().with(
+        FontFace {
+            family: DISPLAY,
+            path: "fonts/FigtreeVariable.ttf",
+            hash: "26ad3db9b31ff7dde67a91ff515d022d2f495cd506590699cf264f0bfe6fb714",
+        },
+    )
 
 # ---------------------------------------------------------------- palette
 
@@ -68,18 +84,18 @@ pub struct Role:
     pub leading: f64
 
 pub fn display_role() -> Role:
-    Role { font: SANS, weight: 750.0, size: 184.0, tracking: -6.4, leading: 196.0 }
+    Role { font: DISPLAY, weight: 800.0, size: 184.0, tracking: -3.7, leading: 196.0 }
 
 pub fn headline() -> Role:
-    Role { font: SANS, weight: 720.0, size: 112.0, tracking: -3.9, leading: 122.0 }
+    Role { font: DISPLAY, weight: 800.0, size: 112.0, tracking: -1.7, leading: 122.0 }
 
 ## The film's sign-off line, "Motion, written.": heavier and larger than
 ## body copy, as the art direction sets it.
 pub fn tagline() -> Role:
-    Role { font: SANS, weight: 650.0, size: 76.0, tracking: -1.9, leading: 88.0 }
+    Role { font: DISPLAY, weight: 700.0, size: 84.0, tracking: -0.9, leading: 96.0 }
 
 pub fn body() -> Role:
-    Role { font: SANS, weight: 500.0, size: 40.0, tracking: -0.8, leading: 52.0 }
+    Role { font: DISPLAY, weight: 600.0, size: 40.0, tracking: 0.0, leading: 52.0 }
 
 pub fn label() -> Role:
     Role { font: MONO, weight: 400.0, size: 24.0, tracking: 0.0, leading: 32.0 }
@@ -89,7 +105,7 @@ pub fn code_role() -> Role:
 
 ## Scene 03's sentence.
 pub fn sentence_role() -> Role:
-    Role { font: SANS, weight: 600.0, size: 112.0, tracking: -4.48, leading: 128.0 }
+    Role { font: DISPLAY, weight: 800.0, size: 112.0, tracking: -1.7, leading: 128.0 }
 
 ## Scene 05's code and Scene 08's counters.
 pub fn data_code() -> Role:
