@@ -2,6 +2,7 @@
 ## the GPU and encodes it, with the audio mix. Also stills, contact sheets,
 ## short intervals for review, and a build-only benchmark.
 
+use std.console.{Console, eprintln}
 use std.time.{Clock, Instant, elapsed, monotonic}
 use pkg.check.Finding
 use pkg.delivery.{Leveling, leveling}
@@ -465,15 +466,26 @@ fn finish!(
     report.seconds_build = (report.seconds_total - report.seconds_native).max(0.0)
     .Ok(report)
 
+## Renders the whole video to `path`. With `progress`, says on standard
+## error how many frames are done every 10 (`frames 120`), and `encoding`
+## when the last frame is handed to the encoder: for timed logs.
 pub fn render!(
     video: Video,
     path: string,
     profile: ExportProfile,
-) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock:
+    progress: bool = false,
+) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock + Console:
     started := monotonic()
     let mut painter = start!(&video, profile, path)?
-    for index in 0..video.rate.frames_in(video.duration):
+    frames := video.rate.frames_in(video.duration)
+    if progress:
+        eprintln("frames 0")
+    for index in 0..frames:
         painter.paint(&video, index)?
+        if progress && ((index + 1) % 10 == 0 || index + 1 == frames):
+            eprintln("frames ${index + 1}")
+    if progress:
+        eprintln("encoding")
     finish!(painter, started)
 
 ## Where one stretch of a render went: frames `first` up to `last`, the

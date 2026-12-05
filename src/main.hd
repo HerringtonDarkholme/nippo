@@ -65,6 +65,8 @@ struct Options:
     crf: u32 = 18
     ## x264 speed preset
     preset: string = "veryfast"
+    ## for render: say on standard error how many frames are done
+    progress: bool = false
     ## where recorded speech is kept
     speech: string = "speech"
     ## draw effects at half resolution, for quick looks
@@ -145,7 +147,7 @@ fn run!(
                 print_finding(&finding)
             ExitCode(if errors == 0: 0 else: 1)
         "render" =>
-            match render!(video, out, profile):
+            match render!(video, out, profile, progress=options.progress):
                 .Ok(report) =>
                     print_report(&report)
                     ExitCode(0)

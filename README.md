@@ -1,0 +1,87 @@
+<p align="center">
+  <img src="docs/images/nippo-banner.jpg" alt="nippo, its letters built from particles in blue to lime" width="100%">
+</p>
+
+<p align="center"><b>Motion, written.</b><br>Videos as code in <a href="https://github.com/HerringtonDarkholme/hd-lang">hd</a>, drawn on the GPU.</p>
+
+---
+
+nippo is a code-first motion graphics library. A video is an hd program, and every frame is a pure
+function of time: `view(t)` describes what is on screen, and a native renderer (Vello and WebGPU)
+draws it and encodes the result. hd decides; native executes.
+
+- **Components are functions.** A title, a chart or a whole scene is an ordinary hd function of local
+  time that draws into a block. Compose with clips, series, overlaps and transitions.
+- **Looks are library code.** Glow, blur, glass, light rays, film finishes and transitions are hd
+  functions over one primitive: a WGSL shader over other nodes. Write your own the same way.
+- **Everything is sampleable.** Preparation (fonts, footage, meshes, a score) happens once; any frame
+  can be rendered on its own, in any order, with the same result.
+- **Batteries included.** Kinetic type and text morphs, particles, charts and counters, syntax-highlighted
+  code with token morphs, Typst math, SVG, footage with retiming, lathed and extruded 3D, and a
+  synthesizer for scores written in code.
+
+## A taste
+
+```hd
+## A title, word by word, with a rule that draws on.
+fn title() -> Child $ Drawing:
+    rule := progress(ms(600), ms(1400), ease=.EaseOut)
+    heading := column(gap=32.0, align=.Center):
+        text("First light for nippo", size=96.0, weight=800.0, color=Color::white())
+            .reveal_words(ms(100), ms(140), ms(360))
+            .style_words(.Last, color=.Some(hex("#67e8f9")))
+        rect(0.0, 0.0, 720.0 * rule, 6.0, hex("#67e8f9"), radius=3.0)
+    heading.center_in(1920.0, 1080.0)
+
+pub fn video() -> Video:
+    Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(3), hex("#0b1020"), FontSet::bundled())
+        .picture(Clip::from_view(sec(3), fn(): title()))
+```
+
+The full example is [`src/examples/first_light.hd`](src/examples/first_light.hd). Every project in
+[`src/examples/`](src/examples/) is a working reference for the API.
+
+## Running it
+
+nippo runs on macOS on Apple silicon. You need [hd](https://github.com/HerringtonDarkholme/hd-lang),
+a Rust toolchain (for the native renderer) and `ffmpeg` on the `PATH` (for footage).
+
+```sh
+# Build the native renderer once (and after changes under native/).
+(cd native/provider && cargo build --release)
+mkdir -p native/aarch64-apple-darwin
+cp native/provider/target/release/libhd_motion.dylib native/aarch64-apple-darwin/
+
+hd run --release -- list                                          # the projects
+hd run --release -- still showcase --at 12000 --out frame.png      # one frame, at 12 s
+hd run --release -- render showcase --out showcase.mp4             # the whole video
+hd run --release -- deliver showcase --crf 16 --preset slow --out showcase.mp4   # with delivery checks
+hd run --release -- job showcase --workers 4 --out showcase.mp4    # in parallel processes
+hd run --release -- profile showcase --every 2000                  # where the time goes
+```
+
+Projects worth starting with:
+
+| Project | What it shows |
+|---|---|
+| `showcase` | every feature in 58 s, cut to a score written in code |
+| `construct` | *Particle Construct*, the new film built to a full design spec (in progress) |
+| `first-light` | the smallest video through the whole path |
+| `effects`, `transitions`, `surfaces` | looks, transitions and glass |
+| `footage`, `formula`, `data-story` | video files, Typst math, charts |
+| `bench-showcase` | the showcase's 42 s first cut, which [`bench/remotion`](bench/remotion) rebuilds in Remotion |
+
+## Speed
+
+Speed comes first: an effect that costs too much gets a cheaper level or is cut. nippo renders in one
+process at roughly 80–90 frames per second for the 1080p showcase cut on an M3 Max. `bench/race.py`
+times nippo against the same film in Remotion with matching encoder settings. A clean, quiet-machine
+result is pending ([#17](https://github.com/HerringtonDarkholme/nippo/issues/17)), and the open speed
+work is tracked in issues [#13](https://github.com/HerringtonDarkholme/nippo/issues/13)–[#16](https://github.com/HerringtonDarkholme/nippo/issues/16).
+
+## Documentation
+
+- [Design](docs/design/README.md): goals, principles, and chapters on authoring, time, content,
+  rendering, the native boundary, verification and status.
+- [Background](docs/background.md): research, measurements and the reasoning behind decisions.
+- [Particle Construct](docs/design/showcase/particle-construct.md): the design spec for the new film.
