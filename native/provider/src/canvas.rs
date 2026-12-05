@@ -18,7 +18,7 @@ use vello::peniko::{Blob, BlendMode, Brush, Color, Compose, Fill, Gradient, Imag
 use vello::wgpu;
 use vello::{AaConfig, AaSupport, Glyph, RenderParams, Renderer, RendererOptions, Scene};
 
-use crate::resources::Resources;
+use crate::resources::{Resource, Resources};
 use crate::{text, BAD_KERNEL, bytes, floats, instance, release, shared, Shared, BAD_INPUT, ENCODER_FAILED, GPU_FAILED, NOT_OPEN, NO_GPU, OK};
 
 struct Gpu {
@@ -383,13 +383,38 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
                 context.resources.touched(&mut gpu.renderer, id);
             }
             23 => return Some(true),
-            24 => {
-                let head = r.take(4)?;
-                let (pipeline, groups, n) = (head[0] as usize, (head[1] as u32, head[2] as u32), head[3] as usize);
-                let textures: Vec<u32> = r.take(n)?.iter().map(|&id| id as u32).collect();
+            24 | 26 => {
+                // 24 dispatch: `pipeline groups_x groups_y`; 26 draw: `pipeline
+                // target clear vertices instances`. Then `n (kind id)(n) k uniforms(k)`.
+                let opcode = r.numbers[r.at - 1] as u32;
+                let pipeline = r.one()? as usize;
+                let (draw, groups) = if opcode == 26 {
+                    let d = r.take(4)?;
+                    (Some((d[0] as u32, d[1] != 0.0, d[2] as u32, d[3] as u32)), (0, 0))
+                } else {
+                    let g = r.take(2)?;
+                    (None, (g[0] as u32, g[1] as u32))
+                };
+                let n = r.one()? as usize;
+                let pairs = r.take(2 * n)?;
+                let mut resources = Vec::with_capacity(n);
+                for pair in pairs.chunks_exact(2) {
+                    resources.push(match pair[0] as u32 {
+                        0 => Resource::Texture(pair[1] as u32),
+                        1 => Resource::Buffer(pair[1] as u32),
+                        _ => return None,
+                    });
+                }
                 let count = r.one()? as usize;
                 let values = r.take(count)?;
-                context.resources.dispatch(pipeline, groups, textures, values)?;
+                context.resources.queue(pipeline, draw, groups, resources, values)?;
+            }
+            25 => {
+                let id = r.one()? as u32;
+                let count = r.one()? as usize;
+                let data = r.take(count)?;
+                let gpu = &mut *context.gpu;
+                context.resources.buffer(&gpu.device, &gpu.queue, id, data)?;
             }
             _ => return None,
         }

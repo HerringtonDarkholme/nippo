@@ -39,7 +39,9 @@ fn nippo_inside(id: vec3<u32>) -> bool {
 
 ## Atlas (binding 1) to premultiplied half floats (binding 2): input 0,
 ## or transparent when the scope has no inputs.
-pub let LOAD: string = UNIFORMS + """
+pub let LOAD: string = (
+    UNIFORMS
+    + """
 @group(0) @binding(1) var nippo_atlas: texture_2d<f32>;
 @group(0) @binding(2) var nippo_output: texture_storage_2d<rgba16float, write>;
 
@@ -51,10 +53,13 @@ fn nippo_load(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(nippo_output, vec2<i32>(id.xy), vec4<f32>(c.rgb * c.a, c.a));
 }
 """
+)
 
 ## Premultiplied half floats (binding 1) to the straight 8-bit texture
 ## Vello draws (binding 2).
-pub let STORE: string = UNIFORMS + """
+pub let STORE: string = (
+    UNIFORMS
+    + """
 @group(0) @binding(1) var nippo_input: texture_2d<f32>;
 @group(0) @binding(2) var nippo_output: texture_storage_2d<rgba8unorm, write>;
 
@@ -69,11 +74,14 @@ fn nippo_store(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(nippo_output, vec2<i32>(id.xy), out);
 }
 """
+)
 
 # The kernel frame: bindings 1 (the previous pass, half floats), 2 (the
 # atlas, for inputs 1 and up) and 3 (the output). The user's code goes
 # where the marker is.
-let FRAME_HEAD: string = UNIFORMS + """
+let FRAME_HEAD: string = (
+    UNIFORMS
+    + """
 @group(0) @binding(1) var nippo_source: texture_2d<f32>;
 @group(0) @binding(2) var nippo_atlas: texture_2d<f32>;
 @group(0) @binding(3) var nippo_output: texture_storage_2d<rgba16float, write>;
@@ -142,6 +150,7 @@ fn unit(p: vec2<f32>) -> vec2<f32> {
 }
 
 """
+)
 
 let FRAME_TAIL: string = """
 
@@ -168,3 +177,70 @@ fn nippo_main(@builtin(global_invocation_id) id: vec3<u32>) {
 ## A user kernel inside the frame: the complete WGSL native compiles.
 pub fn frame(kernel: string) -> string:
     FRAME_HEAD + kernel + FRAME_TAIL
+
+# The frame around geometry: binding 1 is the instance data. In the
+# record, `inputs` holds the stride and `region` the bounds.
+let GEOMETRY_HEAD: string = (
+    UNIFORMS
+    + """
+@group(0) @binding(1) var<storage, read> nippo_data: array<f32>;
+
+struct Corner {
+    position: vec2<f32>,
+    uv: vec2<f32>,
+    color: vec4<f32>,
+    extra: vec4<f32>,
+}
+
+struct NippoVarying {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) extra: vec4<f32>,
+}
+
+var<private> SCALE: f32;
+
+fn param(i: i32) -> f32 {
+    return nippo.params[i / 4][i % 4];
+}
+
+fn datum(instance: u32, k: u32) -> f32 {
+    return nippo_data[instance * u32(nippo.inputs) + k];
+}
+
+// Corner `vertex % 6` of a square of two triangles, from -1 to 1.
+fn quad(vertex: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    return corners[vertex % 6u];
+}
+
+"""
+)
+
+let GEOMETRY_TAIL: string = """
+
+@vertex
+fn nippo_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> NippoVarying {
+    SCALE = nippo.scale;
+    let c = vertex(v, i);
+    let px = (c.position - nippo.region.xy) * nippo.scale;
+    let ndc = vec2<f32>(px.x / nippo.size.x * 2.0 - 1.0, 1.0 - px.y / nippo.size.y * 2.0);
+    return NippoVarying(vec4<f32>(ndc, 0.0, 1.0), c.position, c.uv, c.color, c.extra);
+}
+
+@fragment
+fn nippo_fragment(v: NippoVarying) -> @location(0) vec4<f32> {
+    SCALE = nippo.scale;
+    return fragment(Corner(v.position, v.uv, v.color, v.extra));
+}
+"""
+
+## Geometry WGSL inside its frame: the complete WGSL native compiles into
+## a render pipeline.
+pub fn geometry_frame(code: string) -> string:
+    GEOMETRY_HEAD + code + GEOMETRY_TAIL

@@ -17,7 +17,8 @@ use pkg.looks.{
     shadow,
     wipe,
 }
-use pkg.node.{Node, column, path, rect, row, stack, stroke, text}
+use pkg.node.{Node, canvas, column, path, rect, row, stack, stroke, text}
+use pkg.particles.{Amount, ParticleEffect}
 use pkg.prelude.{Clip, Color, FontSet, Frame, Rate, Target, Video, hex, progress, sec}
 use pkg.geom.Outline
 use pkg.style.{Paint, Stop, StrokeStyle, linear}
@@ -147,7 +148,44 @@ fn lab() -> Node $ Frame:
         gap=60.0,
         align=.End,
     )
-    column([first, second, third], gap=80.0, align=.Center).center_in(1920.0, 1080.0)
+    fourth := row(
+        [panel("sparks", sparks()), panel("confetti", confetti()), panel("dust", dust())],
+        gap=90.0,
+        align=.End,
+    )
+    column([first, second, third, fourth], gap=60.0, align=.Center).center_in(1920.0, 1080.0)
+
+# Particles: geometry drawn by the library's own vertex and fragment
+# shaders, in a fixed box so the layout holds still while they move.
+fn sparks() -> Node $ Frame:
+    burst := ParticleEffect::sparks(
+        Time::zero(),
+        sec(1),
+        sec(2),
+        7,
+        .Normal,
+        Point { x: 160.0, y: 110.0 },
+        hex(AMBER),
+    )
+    canvas(320.0, 160.0, [card(320.0, 160.0), burst])
+        .clip_path(rounded_rect(0.0, 0.0, 320.0, 160.0, 18.0))
+
+fn confetti() -> Node $ Frame:
+    burst := ParticleEffect::confetti(
+        Time::zero(),
+        Time::zero(),
+        sec(3),
+        11,
+        .Normal,
+        Point { x: 160.0, y: 150.0 },
+    )
+    canvas(320.0, 160.0, [card(320.0, 160.0), burst])
+        .clip_path(rounded_rect(0.0, 0.0, 320.0, 160.0, 18.0))
+
+fn dust() -> Node $ Frame:
+    motes := ParticleEffect::dust(5, .Normal, 320.0, 160.0, hex(CYAN))
+    canvas(320.0, 160.0, [card(320.0, 160.0), motes])
+        .clip_path(rounded_rect(0.0, 0.0, 320.0, 160.0, 18.0))
 
 pub fn video() -> Video:
     Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(3), hex(INK), FontSet::bundled())
@@ -155,7 +193,8 @@ pub fn video() -> Video:
 
 ## A busy frame: a title, a moving row and a progress bar, with `level`
 ## effects: 0, 1 (title glow), 3 (title glow, row shadow, bar glow) or 4
-## (the 3, with the row's glow nested inside its shadow).
+## (the 3, with the row's glow nested inside its shadow). Level -1 is no
+## effects, with about 960 particles over the frame.
 fn busy(level: i64) -> Node $ Frame:
     u := progress(Time::zero(), sec(4))
     let mut title = text("Effects cost", size=120.0, weight=800.0, color=Color::white())
@@ -172,7 +211,32 @@ fn busy(level: i64) -> Node $ Frame:
     if level >= 3:
         moving = moving.look(shadow(Point { x: 0.0, y: 20.0 }, 30.0, Color::black().fade(0.7)))
         bar = bar.look(glow(12.0))
-    column([title, moving, bar], gap=90.0, align=.Center).center_in(1920.0, 1080.0)
+    frame := column([title, moving, bar], gap=90.0, align=.Center).center_in(1920.0, 1080.0)
+    if level >= 0:
+        return frame
+    stack(
+        [
+            ParticleEffect::dust(3, .Lavish, 1920.0, 1080.0, hex(CYAN)),
+            frame,
+            ParticleEffect::sparks(
+                Time::zero(),
+                sec(1),
+                sec(3),
+                9,
+                .Lavish,
+                Point { x: 960.0, y: 700.0 },
+                hex(AMBER),
+            ),
+            ParticleEffect::confetti(
+                Time::zero(),
+                sec(1),
+                sec(3),
+                4,
+                .Normal,
+                Point { x: 960.0, y: 900.0 },
+            ),
+        ],
+    )
 
 pub fn bench(level: i64) -> Video:
     view := fn() -> Node $ Frame: busy(level)

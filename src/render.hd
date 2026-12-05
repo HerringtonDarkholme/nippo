@@ -9,7 +9,7 @@ use pkg.geom.Affine
 use pkg.native.{BAD_KERNEL, Gpu, Output, Shaper, describe}
 use pkg.node.{Node, canvas, group, rect, text}
 use pkg.plan.{Pipelines, Planner}
-use pkg.shading.{LOAD, STORE, frame}
+use pkg.shading.{LOAD, STORE, frame, geometry_frame}
 use pkg.resolve.{ResolveError, Resolver}
 use pkg.style.{Color, hex}
 use pkg.time.{Frame, Rate, Span, Time}
@@ -170,6 +170,15 @@ pub fn encoder_args(video: &Video, profile: ExportProfile, inputs: List[i32] = [
             [input..., audio..., "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-f", "webm"]
         .Png => [input..., "-frames:v", "1", "-update", "1", "-c:v", "png", "-f", "image2"]
 
+## The geometry shaders a program draws, each once, in order of first use.
+fn geometry_sources(program: &Program) -> List[string]:
+    let mut out: List[string] = []
+    for op in program.ops:
+        match op:
+            .Draw(_, _, _, g) if !out.contains(&g.wgsl) => out.push(g.wgsl)
+            _ => pass
+    out
+
 ## Compiles complete WGSL; its pipeline id, or the compiler's message.
 fn compile_wgsl(wgsl: string) -> Result[u32, RenderError] $ Gpu:
     let mut message: List[u8] = [for _ in 0..8192 => 0u8]
@@ -178,7 +187,9 @@ fn compile_wgsl(wgsl: string) -> Result[u32, RenderError] $ Gpu:
         let end = 0
         while end < message.len() && message[end] != 0u8:
             end += 1
-        return .Err(.Kernel(string::from_utf8(message.slice(0, end)).unwrap_or("(unreadable message)")))
+        return .Err(
+            .Kernel(string::from_utf8(message.slice(0, end)).unwrap_or("(unreadable message)")),
+        )
     check(id, "compile a shader")?
     .Ok(u32(id))
 
@@ -215,7 +226,8 @@ impl Painter:
     ## that the GPU doesn't have yet.
     fn compile(&mut self, program: &Program) -> Result[void, RenderError] $ Gpu:
         sources := kernel_sources(program)
-        if sources.is_empty() && self.pipelines.is_none():
+        shapes := geometry_sources(program)
+        if sources.is_empty() && shapes.is_empty() && self.pipelines.is_none():
             return .Ok(())
         let mut pipelines = match self.pipelines:
             .Some(p) => p
@@ -223,6 +235,9 @@ impl Painter:
         for wgsl in sources:
             if !pipelines.kernels.contains_key(wgsl):
                 _ := pipelines.kernels.insert(wgsl, compile_wgsl(frame(wgsl))?)
+        for wgsl in shapes:
+            if !pipelines.geometry.contains_key(wgsl):
+                _ := pipelines.geometry.insert(wgsl, compile_wgsl(geometry_frame(wgsl))?)
         self.pipelines = .Some(pipelines)
         .Ok(())
 
@@ -384,6 +399,9 @@ pub fn build_only(video: &Video) -> Result[(i64, i64), RenderError] $ Shaper + C
         for wgsl in kernel_sources(&program):
             if !pipelines.kernels.contains_key(wgsl):
                 _ := pipelines.kernels.insert(wgsl, u32(pipelines.kernels.len() + 2))
+        for wgsl in geometry_sources(&program):
+            if !pipelines.geometry.contains_key(wgsl):
+                _ := pipelines.geometry.insert(wgsl, u32(1000 + pipelines.geometry.len()))
         painter.pipelines = .Some(pipelines)
         floats += i64(painter.commands(&program).len())
     .Ok((elapsed(started).as_milliseconds(), frames))

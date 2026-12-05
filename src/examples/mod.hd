@@ -44,6 +44,11 @@ pub fn projects() -> List[Project]:
             build: build_fx_nested,
         },
         Project {
+            name: "fx-particles",
+            about: "the busy frame with about 960 particles",
+            build: build_fx_particles,
+        },
+        Project {
             name: "explainer",
             about: "a narrated cache explainer, one clip per cue",
             build: build_explainer,
@@ -74,6 +79,9 @@ fn build_first_light_long!() -> Result[List[Video], PrepareError] $ Speaking + R
 
 fn build_effects!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
     .Ok([effects.video()])
+
+fn build_fx_particles!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    .Ok([effects.bench(-1)])
 
 fn build_fx_0!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
     .Ok([effects.bench(0)])

@@ -1,11 +1,11 @@
 ## Particles: analytic, seeded, and directly sampleable. Emitters assign
 ## births and lifetimes; assemblies gather points into a prepared shape.
 
-use pkg.geom.Point
+use pkg.geom.{Point, Rect}
 use pkg.style.Color
-use pkg.node.Node
+use pkg.node.{Node, geometry, group}
 use pkg.prepare.PrepareError
-use pkg.time.{Frame, Time}
+use pkg.time.{Frame, Time, now}
 
 ## One prepared point: where it starts, where it lands, and what it belongs to.
 @derive(Eq, Debug)
@@ -41,6 +41,79 @@ pub fn prepare_particle_assembly!(
 ) -> Result[ParticleAssembly, PrepareError]:
     panic("todo")
 
+# ---------------------------------------------------------------- drawing
+
+## Round dots with a one-pixel soft edge. Per instance: `x y radius r g b a`,
+## color straight (not premultiplied).
+pub let DOTS: string = """
+fn vertex(vertex: u32, instance: u32) -> Corner {
+    let center = vec2<f32>(datum(instance, 0u), datum(instance, 1u));
+    let r = datum(instance, 2u);
+    let pad = r + 1.0 / SCALE;
+    let q = quad(vertex);
+    let color = vec4<f32>(datum(instance, 3u), datum(instance, 4u), datum(instance, 5u), datum(instance, 6u));
+    return Corner(center + q * pad, q * pad, color, vec4<f32>(r, 0.0, 0.0, 0.0));
+}
+
+fn fragment(c: Corner) -> vec4<f32> {
+    let coverage = clamp((c.extra.x - length(c.uv)) * SCALE + 0.5, 0.0, 1.0);
+    let a = c.color.a * coverage;
+    return vec4<f32>(c.color.rgb * a, a);
+}
+"""
+
+## Rectangles turned by an angle, with a fake flip: per instance
+## `x y width height angle flip r g b a`. `flip` scales the height by its
+## cosine, as if the piece turned over in depth.
+pub let PIECES: string = """
+fn vertex(vertex: u32, instance: u32) -> Corner {
+    let center = vec2<f32>(datum(instance, 0u), datum(instance, 1u));
+    let half = vec2<f32>(datum(instance, 2u), datum(instance, 3u) * abs(cos(datum(instance, 5u)))) * 0.5;
+    let pad = half + vec2<f32>(1.0 / SCALE);
+    let q = quad(vertex) * pad;
+    let a = datum(instance, 4u);
+    let turned = vec2<f32>(q.x * cos(a) - q.y * sin(a), q.x * sin(a) + q.y * cos(a));
+    let color = vec4<f32>(datum(instance, 6u), datum(instance, 7u), datum(instance, 8u), datum(instance, 9u));
+    return Corner(center + turned, q, color, vec4<f32>(half, 0.0, 0.0));
+}
+
+fn fragment(c: Corner) -> vec4<f32> {
+    let edge = (c.extra.xy - abs(c.uv)) * SCALE + 0.5;
+    let a = c.color.a * clamp(min(edge.x, edge.y), 0.0, 1.0);
+    return vec4<f32>(c.color.rgb * a, a);
+}
+"""
+
+## Dots at `x y radius` with colors, in one draw; nothing when empty.
+pub fn dots(centers: List[Point], radii: List[f64], colors: List[Color]) -> Node:
+    let mut data: List[f32] = []
+    let mut bounds: Rect? = .None
+    for i in 0..centers.len():
+        p := centers[i]
+        r := radii[i]
+        c := colors[i]
+        data.extend([f32(p.x), f32(p.y), f32(r), f32(c.r), f32(c.g), f32(c.b), f32(c.a)])
+        reach := r + 1.0
+        area := Rect { x: p.x - reach, y: p.y - reach, width: reach * 2.0, height: reach * 2.0 }
+        bounds = match bounds:
+            .Some(b) => .Some(b.union(area))
+            .None => .Some(area)
+    match bounds:
+        .Some(b) => geometry(DOTS, data, 7, centers.len(), b)
+        .None => group([])
+
+## A deterministic number in [0, 1) for `seed`, `index` and `salt`.
+pub fn hash(seed: u64, index: u64, salt: u64) -> f64:
+    let z = (
+        seed.wrapping_mul(u64(0x9E3779B97F4A7C15))
+        ^ index.wrapping_mul(u64(0xBF58476D1CE4E5B9))
+        ^ salt.wrapping_mul(u64(0x94D049BB133111EB))
+    )
+    z = (z ^ (z >> 30)).wrapping_mul(u64(0xBF58476D1CE4E5B9))
+    z = (z ^ (z >> 27)).wrapping_mul(u64(0x94D049BB133111EB))
+    z = z ^ (z >> 31)
+    f64(z >> 11) / 9007199254740992.0
+
 ## Draws `points`, each placed by `position`, in one batch.
 pub fn particles(
     points: List[ParticlePoint],
@@ -48,7 +121,8 @@ pub fn particles(
     radius: f64,
     color: Color,
 ) -> Node $ Frame:
-    panic("todo")
+    centers := [for p in points => position(p)]
+    dots(centers, [for _ in points => radius], [for _ in points => color])
 
 @derive(Eq, Debug)
 pub enum Amount:
@@ -56,12 +130,19 @@ pub enum Amount:
     Normal
     Lavish
 
+fn count(amount: Amount) -> u64:
+    match amount:
+        .Subtle => 96
+        .Normal => 192
+        .Lavish => 384
+
 ## Finite emitters: everything is gone by `birth + emit_for + life`.
 pub struct ParticleEffect:
     pass
 
 impl ParticleEffect:
-    ## `.Subtle` is 96 sparks. Each exists only while `0 <= age < life`.
+    ## Sparks thrown up and out from `origin`, falling as they fade. `.Subtle`
+    ## is 96 sparks. Each exists only while `0 <= age < life`.
     pub fn sparks(
         birth: Time,
         emit_for: Time,
@@ -71,7 +152,37 @@ impl ParticleEffect:
         origin: Point,
         color: Color,
     ) -> Node $ Frame:
-        panic("todo")
+        t := now().seconds()
+        span := life.seconds()
+        let mut centers: List[Point] = []
+        let mut radii: List[f64] = []
+        let mut colors: List[Color] = []
+        for i in 0..count(amount):
+            age := t - birth.seconds() - emit_for.seconds() * hash(seed, i, 0)
+            if age < 0.0 || age >= span:
+                continue
+            u := age / span
+            angle := 6.283185307 * hash(seed, i, 1)
+            speed := 140.0 + 300.0 * hash(seed, i, 2)
+            vx := angle.cos() * speed
+            vy := angle.sin() * speed - 180.0
+            centers.push(
+                Point { x: origin.x + vx * age, y: origin.y + vy * age + 190.0 * age * age },
+            )
+            radii.push((1.2 + 2.2 * hash(seed, i, 3)) * (1.0 - 0.6 * u))
+            white := 0.5 * hash(seed, i, 4)
+            fade := (1.0 - u) * (1.0 - u)
+            colors.push(
+                Color {
+                    r: color.r + (1.0 - color.r) * white,
+                    g: color.g + (1.0 - color.g) * white,
+                    b: color.b + (1.0 - color.b) * white,
+                    a: color.a * fade,
+                },
+            )
+        dots(centers, radii, colors)
+
+    ## Paper pieces bursting up from `origin`, then fluttering down.
     pub fn confetti(
         birth: Time,
         emit_for: Time,
@@ -80,6 +191,79 @@ impl ParticleEffect:
         amount: Amount,
         origin: Point,
     ) -> Node $ Frame:
-        panic("todo")
+        palette := [
+            Color { r: 0.98, g: 0.75, b: 0.14 },
+            Color { r: 0.4, g: 0.91, b: 0.98 },
+            Color { r: 0.98, g: 0.45, b: 0.09 },
+            Color { r: 0.49, g: 0.23, b: 0.93 },
+            Color { r: 0.2, g: 0.83, b: 0.6 },
+        ]
+        t := now().seconds()
+        span := life.seconds()
+        let mut data: List[f32] = []
+        let mut bounds: Rect? = .None
+        let n = 0
+        for i in 0..count(amount):
+            age := t - birth.seconds() - emit_for.seconds() * hash(seed, i, 0)
+            if age < 0.0 || age >= span:
+                continue
+            u := age / span
+            angle := -1.5707963 + (hash(seed, i, 1) - 0.5) * 1.6
+            speed := 380.0 + 420.0 * hash(seed, i, 2)
+            # Air drag slows the burst; then the pieces fall and sway.
+            drag := (1.0 - (-2.2 * age).exp()) / 2.2
+            sway := 18.0 * (age * (3.0 + 3.0 * hash(seed, i, 3)) + 6.28 * hash(seed, i, 4)).sin()
+            x := origin.x + angle.cos() * speed * drag + sway
+            y := origin.y + angle.sin() * speed * drag + 120.0 * age * age
+            w := 8.0 + 8.0 * hash(seed, i, 5)
+            h := w * (0.4 + 0.3 * hash(seed, i, 6))
+            spin := (hash(seed, i, 7) - 0.5) * 12.0 * age
+            flip := (4.0 + 6.0 * hash(seed, i, 8)) * age
+            c := palette[usize(hash(seed, i, 9) * 5.0) % 5]
+            a := if u > 0.8: (1.0 - u) / 0.2 else: 1.0
+            data.extend(
+                [
+                    f32(x),
+                    f32(y),
+                    f32(w),
+                    f32(h),
+                    f32(spin),
+                    f32(flip),
+                    f32(c.r),
+                    f32(c.g),
+                    f32(c.b),
+                    f32(a),
+                ],
+            )
+            reach := w + 2.0
+            area := Rect { x: x - reach, y: y - reach, width: reach * 2.0, height: reach * 2.0 }
+            bounds = match bounds:
+                .Some(b) => .Some(b.union(area))
+                .None => .Some(area)
+            n += 1
+        match bounds:
+            .Some(b) => geometry(PIECES, data, 10, n, b)
+            .None => group([])
+
+    ## Motes drifting slowly across `width` by `height`, twinkling; endless.
     pub fn dust(seed: u64, amount: Amount, width: f64, height: f64, color: Color) -> Node $ Frame:
-        panic("todo")
+        t := now().seconds()
+        let mut centers: List[Point] = []
+        let mut radii: List[f64] = []
+        let mut colors: List[Color] = []
+        for i in 0..count(amount):
+            drift_x := (hash(seed, i, 0) - 0.5) * 24.0
+            drift_y := -6.0 - 14.0 * hash(seed, i, 1)
+            x := wrap(hash(seed, i, 2) * width + drift_x * t, width)
+            y := wrap(hash(seed, i, 3) * height + drift_y * t, height)
+            twinkle := (
+                0.5
+                + 0.5 * (t * (0.8 + 1.6 * hash(seed, i, 4)) + 6.28 * hash(seed, i, 5)).sin()
+            )
+            centers.push(Point { x, y })
+            radii.push(0.8 + 1.8 * hash(seed, i, 6))
+            colors.push(color.fade(color.a * (0.25 + 0.75 * twinkle)))
+        dots(centers, radii, colors)
+
+fn wrap(value: f64, size: f64) -> f64:
+    value - size * (value / size).floor()

@@ -192,7 +192,16 @@ impl Resolver:
                 self.walk(&*shape, transform, given, ops)?
                 ops.push(.PopLayer)
                 ops.push(.PopLayer)
-            .Particles(_) => return .Err(.Unsupported("particles", "#7"))
+            .Drawn(g) =>
+                if g.params.len() > MAX_PARAMS:
+                    return .Err(
+                        .Invalid(
+                            "geometry has ${g.params.len()} parameters",
+                            "pass at most $MAX_PARAMS, or put per-instance values in its data",
+                        ),
+                    )
+                if g.count > 0 && g.bounds.width > 0.0 && g.bounds.height > 0.0:
+                    ops.push(.Draw(g.bounds, pixel_scale(transform, g.bounds), transform, g))
             .Samples(layers) =>
                 for layer in layers:
                     if layer.weight <= 0.0:
@@ -218,7 +227,7 @@ impl Resolver:
     ) -> Result[void, ResolveError] $ Shaper:
         let mut passes: List[Pass] = [Pass { wgsl: shader.wgsl, params: shader.params }]
         let mut inputs = shader.inputs
-        let mut reach = 0.0
+        let reach = 0.0
         match shader.extent:
             .FromInputs(r) =>
                 reach = r
@@ -229,7 +238,10 @@ impl Resolver:
                         .Shaded(inner) if inner.inputs.len() == 1 =>
                             match inner.extent:
                                 .FromInputs(r) =>
-                                    passes.insert(0, Pass { wgsl: inner.wgsl, params: inner.params, reach: r })
+                                    passes.insert(
+                                        0,
+                                        Pass { wgsl: inner.wgsl, params: inner.params, reach: r },
+                                    )
                                     reach += r
                                     inputs[0] = inner.inputs[0]
                                 _ => break
@@ -318,7 +330,7 @@ impl Resolver:
             .ClipPath(child, _) => self.bounds(&*child, given)
             .Blended(child, _) => self.bounds(&*child, given)
             .Samples(layers) => self.union(&[for layer in layers => layer.node], given)
-            .Particles(_) => .Ok(Rect {})
+            .Drawn(g) => .Ok(g.bounds)
             .Invalid(_, _) => .Ok(Rect {})
 
     ## The box around all of `children` that show.
@@ -442,6 +454,7 @@ pub fn paint_bounds(ops: &List[Op]) -> Rect?:
                 depth += inputs
             .EndInput => depth -= 1
             _ if depth > 0 => pass
+            .Draw(region, _, transform, _) => found = joined(found, transformed(region, transform))
             .Fill(outline, _, transform) =>
                 found = joined(found, transformed(outline.bounds(), transform))
             .Stroke(outline, style, _, transform) =>
@@ -549,7 +562,10 @@ tests:
                 .Isolate(region, _, _, inputs, passes) =>
                     assert_equal(
                         passes,
-                        [Pass { wgsl: keep(), params: [1.0], reach: 6.0 }, Pass { wgsl: other(), reach: 2.0 }],
+                        [
+                            Pass { wgsl: keep(), params: [1.0], reach: 6.0 },
+                            Pass { wgsl: other(), reach: 2.0 },
+                        ],
                     )
                     assert_equal(inputs, 1)
                     # Reaches add up: 6 and 2.

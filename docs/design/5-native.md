@@ -7,7 +7,7 @@ The boundary is four `@host` traits in `src/native/mod.hd`: `Shaper`, `Gpu`, `Me
 | Capability | Native does | hd does |
 |---|---|---|
 | `Shaper` | Font parsing, shaping, glyph and source-cluster data | Font selection, fallback, line breaking, layout, text selection, morph correspondence |
-| `Gpu` / `Canvas` | Device and queue, textures, Vello drawing, compiling and dispatching supplied WGSL, readback | Shaders and their WGSL frame, pass planning and ordering, atlas packing, scope reuse, texture pooling, color policy, caching |
+| `Gpu` / `Canvas` | Device and queue, textures, storage buffers, Vello drawing, compiling supplied WGSL into compute or render pipelines, dispatches and draws, readback | Shaders, geometry and their WGSL frames, pass planning and ordering, atlas packing, scope reuse, texture pooling, color policy, caching |
 | `Media` | Probe, demux, seek, decode, PCM extraction, surface import or transfer, codec state | Clip time maps, requested timestamps, frame selection, look-ahead, proxies, audio analysis |
 | `Output` / `Encoder` | Encode and mux, bounded submissions, draining, granted file or stream sinks | Export profiles, audio mix and filter plans, timestamps, delivery policy, reporting |
 
@@ -20,14 +20,16 @@ hd sends each frame as one list of numbers, in one call. Native executes it in o
 | Command | Native does |
 |---|---|
 | vector ops | Fill, stroke, glyphs, image, layer, clip, mask, blend, push/pop transform, appended to the scene being built |
-| `texture id w h format` | Makes sure texture `id` exists at that size: `rgba8` (Vello target, drawable as an image) or `rgba16f` |
+| `texture id w h format` | Makes sure texture `id` exists at that size: straight `rgba8` (a Vello target), premultiplied `rgba16f`, or premultiplied `rgba8` (a render target). Vello draws both 8-bit kinds as images |
 | `free id` | Drops texture `id` |
+| `buffer id floats...` | Makes sure storage buffer `id` holds the floats |
 | `render id` ... `end` | Draws the vector ops between them into texture `id` with Vello |
-| `dispatch pipeline gx gy textures... uniforms` | Runs a compiled compute pipeline: binding 0 is the uniforms, then the textures in order |
+| `dispatch pipeline gx gy resources... uniforms` | Runs a compiled compute pipeline: binding 0 is the uniforms, then the textures and buffers in order |
+| `draw pipeline target clear vertices instances resources... uniforms` | Runs a compiled render pipeline into texture `target`, premultiplied over, with the same bindings |
 | `draw texture id transform` | Draws texture `id` as an image in the scene being built |
 | end of list | Renders the frame's own scene to the output and reads it back |
 
-`compile(wgsl)` builds a pipeline from complete WGSL, with the layout taken from the shader, and returns its id or the compiler's message. The WGSL frame around user kernels (`input`, `source`, `param`, `unit`, `SIZE`...), the load and store passes, blur and every look are hd strings.
+`compile(wgsl)` builds a pipeline from complete WGSL, with the layout taken from the shader, and returns its id or the compiler's message. WGSL with a `@vertex` entry becomes a render pipeline, built once more for each texture format it draws into; anything else becomes a compute pipeline. The WGSL frames around user kernels and geometry, the load and store passes, blur, particles and every look are hd strings.
 
 hd plans a frame's shaders: it orders scopes by height (leaves first; a scope's height is one more than the tallest scope inside it), reuses identical scopes, packs each height's inputs into shared atlases drawn by one Vello render, assigns pooled textures, and emits the dispatches. Native batches consecutive dispatches into one compute pass; that is execution, not policy.
 
@@ -35,9 +37,17 @@ Scenes without shaders skip all of this: one Vello render, as before.
 
 ## Vello
 
+Vello stays the 2D rasterizer. Its exact-coverage antialiasing suits text, which explainer videos are mostly made of. nippo uses nearly all of its vector model. Custom pixels and geometry go around it as textures; they don't need to run inside it. 3D renders into textures and is composited the same way, as compositors such as After Effects and Nuke do.
+
+Reopen this decision when one of these is shown in a real video:
+
+- HDR or linear-light delivery becomes a product requirement. Vello composites in 8-bit sRGB.
+- Text composited onto 3D at its projected pixel density looks wrong.
+- The offscreen-and-copy path dominates frame time in a realistic effect-heavy video.
+
 Vello and the shader passes share one host-owned GPU context and queue.
 
-Vello 0.12's `Renderer::render_to_texture` takes a device, queue, scene and texture view; its documented target is `Rgba8Unorm` with `STORAGE_BINDING`. It does not accept an arbitrary FP16 render target. `register_texture` uses the image-atlas path, requires RGBA8/`COPY_SRC` and assumes straight alpha; it is not a general zero-copy bridge for processed images. Changed overrides require `mark_override_image_dirty`. Queue ordering is feasible, but the public API does not promise embedding every Vello draw and custom pass in one caller-owned command buffer. [Vello Renderer API](https://docs.rs/vello/0.12.0/vello/struct.Renderer.html).
+Vello 0.12's `Renderer::render_to_texture` takes a device, queue, scene and texture view; its documented target is `Rgba8Unorm` with `STORAGE_BINDING`. It does not accept an arbitrary FP16 render target. `register_texture` uses the image-atlas path, requires RGBA8/`COPY_SRC` and assumes straight alpha unless the image says it is premultiplied (its `fine` shader handles both); it copies, so it is not a zero-copy bridge for processed images. Changed overrides require `mark_override_image_dirty`. Queue ordering is feasible, but the public API does not promise embedding every Vello draw and custom pass in one caller-owned command buffer. [Vello Renderer API](https://docs.rs/vello/0.12.0/vello/struct.Renderer.html).
 
 So hd's load pass converts Vello's straight 8-bit output to premultiplied half floats, and its store pass converts back for drawing. FP16 intermediates can improve subsequent glow accumulation; they cannot restore precision or range already lost upstream. Establish the selected path's transfer/alpha behavior with small color-ramp and blend fixtures: `Unorm` alone does not specify image meaning. Preserve the fast vector-only route for scenes that do not need extra passes.
 

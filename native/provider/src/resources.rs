@@ -1,6 +1,10 @@
-//! GPU resources hd asks for by number: textures, and compute pipelines
-//! built from WGSL that hd supplies whole. This file decides nothing about
-//! effects; hd plans every texture, render and dispatch (see `pkg.plan`).
+//! GPU resources hd asks for by number: textures, storage buffers, and
+//! pipelines built from WGSL that hd supplies whole. WGSL with a `@vertex`
+//! entry builds a render pipeline (premultiplied over, one target, built
+//! again for each target format it draws into); otherwise a compute
+//! pipeline. Texture formats: 0 straight 8-bit, 1 premultiplied half
+//! floats, 2 premultiplied 8-bit; Vello draws 0 and 2 as images. This file decides nothing: hd plans
+//! every texture, buffer, render, dispatch and draw (see `pkg.plan`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,24 +26,52 @@ struct Texture {
     image: Option<ImageData>,
 }
 
-/// A dispatch waiting to be submitted with the ones after it.
+enum Pipeline {
+    Compute(wgpu::ComputePipeline),
+    /// The module, and its pipeline for each target format drawn into.
+    Render(wgpu::ShaderModule, HashMap<u32, wgpu::RenderPipeline>),
+}
+
+fn wgpu_format(format: u32) -> Option<wgpu::TextureFormat> {
+    match format {
+        0 | 2 => Some(wgpu::TextureFormat::Rgba8Unorm),
+        1 => Some(wgpu::TextureFormat::Rgba16Float),
+        _ => None,
+    }
+}
+
+/// What a binding after the uniforms names: a texture or a buffer, by id.
+#[derive(Clone, Copy)]
+pub enum Resource {
+    Texture(u32),
+    Buffer(u32),
+}
+
+enum Work {
+    Dispatch { groups: (u32, u32) },
+    /// Draws `vertices` per instance into `target`, cleared first when `clear`.
+    Draw { target: u32, clear: bool, vertices: u32, instances: u32 },
+}
+
+/// A dispatch or draw waiting to be submitted with the ones after it.
 struct Dispatch {
     pipeline: usize,
-    groups: (u32, u32),
-    textures: Vec<u32>,
+    work: Work,
+    resources: Vec<Resource>,
     uniforms: [u8; RECORD],
 }
 
 pub struct Resources {
     textures: HashMap<u32, Texture>,
-    pipelines: Vec<wgpu::ComputePipeline>,
+    pipelines: Vec<Pipeline>,
+    buffers: HashMap<u32, wgpu::Buffer>,
     by_source: HashMap<String, usize>,
     pending: Vec<Dispatch>,
     uniforms: Option<wgpu::Buffer>,
     uniform_records: usize,
     /// Pipelines and texture formats whose bindings validated once; after
     /// that, bind groups for them skip the (blocking) validation scope.
-    validated: HashSet<(usize, Vec<u32>)>,
+    validated: HashSet<(usize, Vec<i64>)>,
 }
 
 /// Runs `build` in a validation scope: its value, or the device's message.
@@ -54,7 +86,7 @@ fn checked<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T, Str
 
 impl Resources {
     pub fn new() -> Resources {
-        Resources { textures: HashMap::new(), pipelines: Vec::new(), by_source: HashMap::new(), pending: Vec::new(), uniforms: None, uniform_records: 0, validated: HashSet::new() }
+        Resources { textures: HashMap::new(), pipelines: Vec::new(), buffers: HashMap::new(), by_source: HashMap::new(), pending: Vec::new(), uniforms: None, uniform_records: 0, validated: HashSet::new() }
     }
 
     /// Builds a compute pipeline from complete WGSL with one entry point,
@@ -63,16 +95,22 @@ impl Resources {
         if let Some(&id) = self.by_source.get(wgsl) {
             return Ok(id);
         }
+        let render = wgsl.contains("@vertex");
         let built = checked(device, || {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hd shader"), source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("hd shader"),
-                layout: None,
-                module: &module,
-                entry_point: None,
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            if !render {
+                return Pipeline::Compute(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("hd shader"),
+                    layout: None,
+                    module: &module,
+                    entry_point: None,
+                    compilation_options: Default::default(),
+                    cache: None,
+                }));
+            }
+            // Built now for half floats, so compile errors surface here.
+            let first = render_pipeline(device, &module, 1);
+            Pipeline::Render(module, HashMap::from([(1, first)]))
         })?;
         self.pipelines.push(built);
         self.by_source.insert(wgsl.to_string(), self.pipelines.len() - 1);
@@ -91,7 +129,8 @@ impl Resources {
         use wgpu::TextureUsages as U;
         let (wgpu_format, usage) = match format {
             0 => (wgpu::TextureFormat::Rgba8Unorm, U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC),
-            1 => (wgpu::TextureFormat::Rgba16Float, U::STORAGE_BINDING | U::TEXTURE_BINDING),
+            1 => (wgpu::TextureFormat::Rgba16Float, U::STORAGE_BINDING | U::TEXTURE_BINDING | U::RENDER_ATTACHMENT),
+            2 => (wgpu::TextureFormat::Rgba8Unorm, U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC | U::RENDER_ATTACHMENT),
             _ => return None,
         };
         if width == 0 || height == 0 || width > device.limits().max_texture_dimension_2d || height > device.limits().max_texture_dimension_2d {
@@ -125,14 +164,38 @@ impl Resources {
         (t.format == 0).then_some((&t.view, t.width, t.height))
     }
 
+    /// Makes sure storage buffer `id` holds at least `data`, and writes it
+    /// there before the next submission.
+    pub fn buffer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: u32, data: &[f32]) -> Option<()> {
+        let bytes = (data.len() * 4).max(16) as u64;
+        if self.buffers.get(&id).is_none_or(|b| b.size() < bytes) {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("hd buffer"),
+                size: bytes.next_power_of_two(),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.buffers.insert(id, buffer);
+        }
+        let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
+        if !bytes.is_empty() {
+            queue.write_buffer(self.buffers.get(&id)?, 0, &bytes);
+        }
+        Some(())
+    }
+
     /// The texture as an image Vello can draw; 8-bit textures only.
     pub fn image(&mut self, renderer: &mut Renderer, id: u32) -> Option<ImageBrush> {
         let t = self.textures.get_mut(&id)?;
-        if t.format != 0 {
+        if t.format == 1 {
             return None;
         }
         if t.image.is_none() {
-            t.image = Some(renderer.register_texture(t.texture.clone()));
+            let mut image = renderer.register_texture(t.texture.clone());
+            if t.format == 2 {
+                image.alpha_type = vello::peniko::ImageAlphaType::AlphaPremultiplied;
+            }
+            t.image = Some(image);
         }
         Some(ImageBrush::new(t.image.clone()?))
     }
@@ -144,26 +207,50 @@ impl Resources {
         }
     }
 
-    /// Queues a dispatch; `flush` submits the queue. Binding 0 is the
-    /// uniforms, then `textures` in order.
-    pub fn dispatch(&mut self, pipeline: usize, groups: (u32, u32), textures: Vec<u32>, values: &[f32]) -> Option<()> {
-        if pipeline >= self.pipelines.len() || values.len() * 4 > RECORD || textures.iter().any(|id| !self.textures.contains_key(id)) {
+    fn has(&self, r: &Resource) -> bool {
+        match *r {
+            Resource::Texture(id) => self.textures.contains_key(&id),
+            Resource::Buffer(id) => self.buffers.contains_key(&id),
+        }
+    }
+
+    /// Queues a dispatch or draw; `flush` submits the queue. Binding 0 is
+    /// the uniforms, then `resources` in order.
+    pub fn queue(&mut self, pipeline: usize, draw: Option<(u32, bool, u32, u32)>, groups: (u32, u32), resources: Vec<Resource>, values: &[f32]) -> Option<()> {
+        let render = matches!(self.pipelines.get(pipeline)?, Pipeline::Render(..));
+        if render != draw.is_some() || values.len() * 4 > RECORD || !resources.iter().all(|r| self.has(r)) {
             return None;
         }
+        let work = match draw {
+            Some((target, clear, vertices, instances)) => {
+                Work::Draw { target, clear, vertices, instances }
+            }
+            None => Work::Dispatch { groups },
+        };
         let mut uniforms = [0u8; RECORD];
         for (k, v) in values.iter().enumerate() {
             uniforms[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
         }
-        self.pending.push(Dispatch { pipeline, groups, textures, uniforms });
+        self.pending.push(Dispatch { pipeline, work, resources, uniforms });
         Some(())
     }
 
-    /// Submits the queued dispatches, in order, in one compute pass.
+    /// Submits the queued work in order: runs of dispatches share a compute
+    /// pass, and each draw gets a render pass.
     pub fn flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut Renderer) -> Option<()> {
         if self.pending.is_empty() {
             return Some(());
         }
         let pending = std::mem::take(&mut self.pending);
+        for d in &pending {
+            if let (Pipeline::Render(module, built), Work::Draw { target, .. }) = (&mut self.pipelines[d.pipeline], &d.work) {
+                let format = self.textures[target].format;
+                if !built.contains_key(&format) {
+                    let pipeline = checked(device, || render_pipeline(device, module, format)).ok()?;
+                    built.insert(format, pipeline);
+                }
+            }
+        }
         if self.uniform_records < pending.len() || self.uniforms.is_none() {
             self.uniform_records = pending.len().next_power_of_two().max(16);
             self.uniforms = Some(device.create_buffer(&wgpu::BufferDescriptor {
@@ -182,15 +269,28 @@ impl Resources {
                 binding: 0,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &uniforms, offset: (i * RECORD) as u64, size: wgpu::BufferSize::new(RECORD as u64) }),
             }];
-            for (k, id) in d.textures.iter().enumerate() {
-                entries.push(wgpu::BindGroupEntry { binding: k as u32 + 1, resource: wgpu::BindingResource::TextureView(&self.textures[id].view) });
+            for (k, r) in d.resources.iter().enumerate() {
+                let resource = match *r {
+                    Resource::Texture(id) => wgpu::BindingResource::TextureView(&self.textures[&id].view),
+                    Resource::Buffer(id) => self.buffers[&id].as_entire_binding(),
+                };
+                entries.push(wgpu::BindGroupEntry { binding: k as u32 + 1, resource });
             }
-            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hd dispatch"), layout: &self.pipelines[d.pipeline].get_bind_group_layout(0), entries: &entries })
+            let layout = match (&self.pipelines[d.pipeline], &d.work) {
+                (Pipeline::Compute(p), _) => p.get_bind_group_layout(0),
+                (Pipeline::Render(_, built), Work::Draw { target, .. }) => built[&self.textures[target].format].get_bind_group_layout(0),
+                (Pipeline::Render(..), _) => unreachable!("queue pairs render pipelines with draws"),
+            };
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hd work"), layout: &layout, entries: &entries })
         };
         let mut binds = Vec::with_capacity(pending.len());
         let mut fresh = Vec::new();
         for (i, d) in pending.iter().enumerate() {
-            let signature = (d.pipeline, d.textures.iter().map(|id| self.textures[id].format).collect::<Vec<u32>>());
+            let kinds = d.resources.iter().map(|r| match *r {
+                Resource::Texture(id) => self.textures[&id].format as i64,
+                Resource::Buffer(_) => -1,
+            });
+            let signature = (d.pipeline, kinds.collect::<Vec<i64>>());
             if self.validated.contains(&signature) {
                 binds.push(bind(i, d));
             } else {
@@ -200,21 +300,72 @@ impl Resources {
             }
         }
         self.validated.extend(fresh);
-        let mut commands = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hd dispatches") });
-        {
+        let mut commands = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hd work") });
+        let mut at = 0;
+        while at < pending.len() {
+            if let Work::Draw { target, clear, vertices, instances } = pending[at].work {
+                let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
+                let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hd draw"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.textures[&target].view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if let Pipeline::Render(_, built) = &self.pipelines[pending[at].pipeline] {
+                    pass.set_pipeline(&built[&self.textures[&target].format]);
+                }
+                pass.set_bind_group(0, &binds[at], &[]);
+                pass.draw(0..vertices, 0..instances);
+                at += 1;
+                continue;
+            }
             let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hd dispatches"), timestamp_writes: None });
-            for (d, bind) in pending.iter().zip(&binds) {
-                pass.set_pipeline(&self.pipelines[d.pipeline]);
-                pass.set_bind_group(0, bind, &[]);
-                pass.dispatch_workgroups(d.groups.0, d.groups.1, 1);
+            while at < pending.len() {
+                let Work::Dispatch { groups } = pending[at].work else { break };
+                if let Pipeline::Compute(p) = &self.pipelines[pending[at].pipeline] {
+                    pass.set_pipeline(p);
+                }
+                pass.set_bind_group(0, &binds[at], &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+                at += 1;
             }
         }
         queue.submit([commands.finish()]);
         for d in &pending {
-            for &id in &d.textures {
-                self.touched(renderer, id);
+            for r in &d.resources {
+                if let Resource::Texture(id) = *r {
+                    self.touched(renderer, id);
+                }
             }
         }
         Some(())
     }
+}
+
+/// A render pipeline over `module` drawing premultiplied over a target of
+/// texture `format`.
+fn render_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, format: u32) -> wgpu::RenderPipeline {
+    let target = wgpu::ColorTargetState {
+        format: wgpu_format(format).unwrap_or(wgpu::TextureFormat::Rgba16Float),
+        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        write_mask: wgpu::ColorWrites::ALL,
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("hd shader"),
+        layout: None,
+        vertex: wgpu::VertexState { module, entry_point: None, compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState { module, entry_point: None, compilation_options: Default::default(), targets: &[Some(target)] }),
+        multiview_mask: None,
+        cache: None,
+    })
 }

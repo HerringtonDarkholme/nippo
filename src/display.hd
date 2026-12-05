@@ -10,7 +10,7 @@
 
 use pkg.geom.{Affine, Outline, Rect}
 use pkg.style.{Cap, Color, Join, Paint, Stop, StrokeStyle}
-use pkg.node.Blend
+use pkg.node.{Blend, Geometry}
 
 @derive(Eq, Debug)
 pub enum Op:
@@ -19,8 +19,6 @@ pub enum Op:
     ## `[glyph, x, y]` triples of shaped font `font`.
     Glyphs(font: u32, size: f64, glyphs: List[f32], color: Color, transform: Affine)
     Image(id: u32, width: f64, height: f64, transform: Affine)
-    ## `x y radius r g b a` per particle.
-    Particles(data: List[f32], transform: Affine)
     PushLayer(opacity: f64)
     PushClip(outline: Outline, transform: Affine)
     PopLayer
@@ -35,6 +33,9 @@ pub enum Op:
     ## every pass also reads inputs 1 and up.
     Isolate(region: Rect, scale: f64, transform: Affine, inputs: usize, passes: List[Pass])
     EndInput
+    ## Geometry drawn offscreen over `region` (its bounds, in its units) at
+    ## `scale` pixels per unit, then drawn back under `transform`.
+    Draw(region: Rect, scale: f64, transform: Affine, geometry: Geometry)
 
 ## One shader pass: WGSL source, its parameters, and how far it grows
 ## the region (in the scope's units) past the pass before it.
@@ -56,6 +57,7 @@ impl Program:
         for op in self.ops:
             match op:
                 .Isolate(_, _, _, _, _) => return false
+                .Draw(_, _, _, _) => return false
                 _ => pass
         true
 
@@ -78,6 +80,8 @@ pub let FREE: f32 = 21.0
 pub let RENDER: f32 = 22.0
 pub let END_RENDER: f32 = 23.0
 pub let DISPATCH: f32 = 24.0
+pub let BUFFER: f32 = 25.0
+pub let DRAW: f32 = 26.0
 
 # Paint kinds.
 SOLID := 0.0f32
@@ -133,7 +137,16 @@ fn push_style(out: &mut List[f32], style: StrokeStyle) -> void:
         .Miter => 0.0f32
         .Round => 1.0
         .Bevel => 2.0
-    out.extend([f32(style.width), cap, join, f32(style.miter), f32(style.dash_offset), f32(style.dashes.len())])
+    out.extend(
+        [
+            f32(style.width),
+            cap,
+            join,
+            f32(style.miter),
+            f32(style.dash_offset),
+            f32(style.dashes.len()),
+        ],
+    )
     for dash in style.dashes:
         out.push(f32(dash))
 
@@ -161,7 +174,11 @@ pub fn push_transform(out: &mut List[f32], t: Affine) -> void:
 ##   - `20` texture: `id width height format`, format 0 8-bit RGBA, 1 half floats
 ##   - `21` free: `id`
 ##   - `22` render: `id`, then operations drawn into that texture, until `23`
-##   - `24` dispatch: `pipeline groups_x groups_y n textures(n) k uniforms(k)`
+##   - `24` dispatch: `pipeline groups_x groups_y n resources(n) k uniforms(k)`,
+##     a resource being `kind id`: kind 0 a texture, 1 a buffer
+##   - `25` buffer: `id n floats(n)`, a storage buffer holding those floats
+##   - `26` draw: `pipeline target clear vertices instances n resources(n) k
+##     uniforms(k)`, into half-float texture `target`, cleared first if `clear`
 ##
 ## A transform is `a b c d e f`; a path is as `Outline.encode` writes it. A
 ## paint is a kind, then: `0` solid `color(4)`; `1` linear `x1 y1 x2 y2`
@@ -210,7 +227,8 @@ pub fn encode_op(out: &mut List[f32], op: Op) -> void:
             out.extend([rule(&outline), f32(path.len())])
             out.extend(path)
         .PopLayer => out.push(POP_LAYER)
-        .PushMask(invert) => out.extend([PUSH_MASK, if invert: 1.0 else: 0.0])
+        .PushMask(invert) =>
+            out.extend([PUSH_MASK, if invert: 1.0 else: 0.0])
         .PushBlend(blend) => out.extend([PUSH_BLEND, blend_code(blend)])
         other => panic("todo(#7): encode ${debug(other)}")
 

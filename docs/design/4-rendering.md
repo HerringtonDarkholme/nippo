@@ -20,8 +20,9 @@ Everything visual is built from these. The bundled `pkg.looks` and a project's o
 | `.clip_path(outline)` | Cuts the node to any outline |
 | `.mask(shape, invert)` | Keeps the node where `shape` is opaque, or where it isn't |
 | `shader(wgsl, inputs, params, extent)` | Pixels computed by WGSL from other nodes' pixels: the one pixel operation |
+| `geometry(wgsl, data, stride, count, bounds)` | Triangles placed and colored by WGSL vertex and fragment shaders over per-instance data: particles, sprites, later meshes |
 
-All but `shader` are vector operations that Vello draws within the frame's own render. Only `shader` needs an offscreen scope.
+All but `shader` and `geometry` are vector operations that Vello draws within the frame's own render. Those two draw offscreen and come back as an image.
 
 `Outline` holds segments and a fill rule; `.and(other)` joins outlines into one path, `.with_even_odd()` switches the rule. `StrokeStyle { width, cap, join, miter, dashes, dash_offset }` defaults to round caps and joins.
 
@@ -103,7 +104,7 @@ art := assembly.sample(start=ms(200), duration=ms(1100), color=hex("#67e8f9"), r
     .look(glow(12.0, 0.35))
 ```
 
-The recipe behind `sample` is ordinary hd over `particles(points, position, radius, color)`, so a variation such as per-word stagger stays local to the project. Particle data crosses the native boundary in one batch, never per particle; drawing it is the geometry node's job.
+The recipe behind `sample` is ordinary hd over `particles(points, position, radius, color)`, so a variation such as per-word stagger stays local to the project. Particles are geometry: their data crosses the native boundary in one buffer, never per particle.
 
 ## Liquid text, glass and depth
 
@@ -113,6 +114,19 @@ A glass panel takes an explicit same-time background value and region. Reuse the
 
 Depth is introduced as bounded shot capability: `ProductShot::turntable(model, duration=sec(5), turn=Angle::degrees(60), lighting=.Softbox)` rotates the subject with fixed framing; camera orbit is a separately named operation. Document model normalization, supported materials and alpha. Product shots remain ordinary timed visuals that can be captioned, masked and retimed.
 
-## Geometry (planned)
+## Geometry
 
-Per-pixel shaders cannot draw thousands of instanced sprites, meshes or 3D efficiently. A geometry node will run user vertex and fragment WGSL over a buffer into a region. Particles are its first user.
+```hd
+geometry(wgsl, data, stride, count, bounds, vertices=6, params=[])
+```
+
+Geometry draws `count` instances of `vertices` corners each. The WGSL defines:
+
+- `fn vertex(vertex: u32, instance: u32) -> Corner`, where a `Corner` is `position` (in the node's units), `uv`, `color` and `extra`, interpolated across each triangle
+- `fn fragment(c: Corner) -> vec4<f32>`, the premultiplied color
+
+and may call `datum(instance, k)` (float `k` of the instance, from `data[instance * stride + k]`), `param(i)` and `quad(vertex)` (corner `vertex % 6` of a two-triangle square from -1 to 1), and read `SCALE`. Instances draw in order, each over the ones before. `bounds`, in the node's units, is where it may paint and its layout box: the GPU places the triangles, so hd can't measure them.
+
+Like a shader, geometry is drawn at the pixel density of its final transform and drawn back under it. Its data crosses to the GPU once a frame, as one buffer.
+
+`pkg.particles` is library code over geometry: `dots` (round, antialiased), confetti pieces turned and flipped in the vertex shader, and the `sparks`, `confetti` and `dust` emitters, which compute each particle's state analytically from time and a seeded hash. Meshes and product shots will use the same node, with depth added when they need it.

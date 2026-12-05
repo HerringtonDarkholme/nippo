@@ -105,7 +105,9 @@ pub fn glow(radius: f64, strength: f64 = 1.0, color: Color? = .None) -> Look:
 ## A soft shadow under the source, moved by `offset`.
 pub fn shadow(offset: Point, radius: f64, color: Color) -> Look:
     fn(node: Node) -> Node:
-        group([node.look(blur(radius)).look(tint(.Some(color))).translate(offset.x, offset.y), node])
+        group(
+            [node.look(blur(radius)).look(tint(.Some(color))).translate(offset.x, offset.y), node],
+        )
 
 # ---------------------------------------------------------------- light
 
@@ -263,7 +265,8 @@ fn kernel(p: vec2<f32>) -> vec4<f32> {
 
 ## The source kept where `shape` is bright (or, inverted, dark).
 pub fn luma_mask(shape: Node, invert: bool = false) -> Look:
-    fn(node: Node) -> Node: shader(LUMA_MASK, [node, shape], params=[if invert: 1.0 else: 0.0])
+    fn(node: Node) -> Node:
+        shader(LUMA_MASK, [node, shape], params=[if invert: 1.0 else: 0.0])
 
 # ---------------------------------------------------------------- finishing
 
