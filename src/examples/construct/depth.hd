@@ -1,49 +1,109 @@
-## Scene 07, Depth (design spec §4, "07"). Times are milliseconds
-## from the scene's start.
+## Scene 08, Depth (design spec §4, "07"). Times are milliseconds from
+## the scene's start.
 ##
-## A lathed bottle turns once on an orthographic turntable. Its Paper
-## label is not painted into the mesh: the fragment shader finds each
-## pixel's place on the body (angle and height in the bottle's own frame),
-## and reads the label artwork from a signed-distance grid prepared from
-## the outlined `nippo`. So the label's edges and letters stay crisp at
-## any turn, wrap with the yaw, and are hidden with the far side of the
-## body by the depth test.
+## A lathed bottle on ink, seen by a perspective camera that circles it
+## once. Its Paper band is not painted into the mesh: the fragment shader
+## finds each pixel's place on the body (angle and height in the bottle's
+## own frame) and reads the artwork from a signed-distance grid prepared
+## from the film's own wordmark, `logo.lower()`, twice around. So the
+## letters stay crisp at any turn, wrap with the body, and hide with its
+## far side by the depth test. The same mesh mirrored under the floor is
+## its reflection, added as light.
+##
+## Everything else in the frame goes through the same camera, computed in
+## hd: a ring of light on the floor, comets orbiting the body (behind it,
+## then in front), and dust whose parallax shows the orbit. Then the
+## proof: the headline lifts away and a card shows the camera, a function
+## of `t`; the camera cranes up as its pitch line lights, and a key light
+## sweeps across the bottle as its key line lights.
 
-use pkg.prelude.{Child, Color, Drawing, Point, PrepareError}
-use pkg.geom.{Affine, Outline, Rect, ellipse}
-use pkg.node.{Build, Node, add, group, path, stroke}
+use pkg.prelude.{Child, Color, Drawing, Point, PrepareError, Rect}
+use pkg.geom.{Affine, Outline, ellipse}
+use pkg.node.{Build, Node, add, group, node, path}
 use pkg.prepare.Preparing
-use pkg.resolve.Resolver
 use pkg.solid.{contours, lathe}
-use pkg.style.{MONO, Paint, Stop, StrokeStyle}
+use pkg.style.{Paint, Stop}
 use pkg.examples.construct.kit
+use pkg.examples.construct.card
+use pkg.examples.construct.light
+use pkg.examples.construct.light.{Ribbon}
+use pkg.examples.construct.logo
 
-# Where the model's base projects, and pixels per world unit (a vertical
-# span of 1.45 units).
-let BASE_X: f64 = 1386.0
-let BASE_Y: f64 = 916.0
-let SCALE: f64 = 744.8275862068966
+TAU := 6.283185307179586
 
-# The label artwork: a 320×160 canvas, `nippo` fitted to 220×64 in its
-# middle. The grid holds a signed distance per canvas pixel (negative
-# inside a letter), clamped to `REACH`.
-let LABEL_W: usize = 320
-let LABEL_H: usize = 160
+# The camera: the pivot (half the bottle's height up) projects to
+# (`CX`, `CY`), `SCALE` pixels per unit there; the camera stands
+# `DISTANCE` units from it.
+let CX: f64 = 1390.0
+let CY: f64 = 520.0
+let SCALE: f64 = 640.0
+let DISTANCE: f64 = 4.6
+let PIVOT: f64 = -0.48
+
+# The orbit: radians per ms, from a front-biased start, so one turn and a
+# little ends front-biased again.
+let START_YAW: f64 = -0.6
+let SPIN: f64 = 0.000762
+
+# The proof beat: the card, its typing, the crane and the sweep.
+PROOF := 3400.0
+TYPED := 3900.0
+CRANE := 5000.0
+SWEEP := 6500.0
+# Which lines of the card the crane and the sweep light.
+PITCH_LINE := 2
+KEY_LINE := 3
+
+CARD := Rect { x: 120.0, y: 300.0, width: 860.0, height: 436.0 }
+
+# The label artwork: a 384×128 canvas for each half turn of the body,
+# the wordmark fitted to 250×78 in its middle. The grid holds a signed
+# distance per canvas pixel (negative inside a letter), clamped to
+# `REACH`.
+let LABEL_W: usize = 384
+let LABEL_H: usize = 128
 let REACH: f64 = 6.0
 
-## What this scene prepares once: the lathed mesh's corners followed by
-## the label's distance grid, and where the grid starts.
+## What this scene prepares once.
 pub struct Assets:
+    ## The lathed mesh's corners followed by the label's distance grid.
     pub data: List[f32]
+    ## Corners in the mesh: the grid starts at `corners × 9`.
     pub corners: usize
+    ## The card's code, as this file writes it.
+    pub shot: string
+    ## Dust around the bottle, in the bottle's world.
+    pub dust: List[Mote]
+
+## A point in the bottle's world: y down, the floor at y = 0.
+pub struct P3:
+    pub x: f64
+    pub y: f64
+    pub z: f64
+
+## A mote of dust: where it floats, its size, hue and light.
+pub struct Mote:
+    pub at: P3
+    pub radius: f64
+    pub hue: f64
+    pub opacity: f64
+    pub phase: f64
+
+## Where the scene is seen from: turned `yaw` about the bottle's axis,
+## raised `pitch` above its middle, the key light `key` radians around
+## from the front (negative: from the left).
+pub struct Camera:
+    pub yaw: f64
+    pub pitch: f64
+    pub key: f64
+    pub distance: f64 = DISTANCE
 
 pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
     mesh := lathe(profile(), segments=96, crease=0.7)
-    grid := label_grid!()?
     let mut data = mesh.corners
     corners := data.len() / 9
-    data.extend(grid)
-    .Ok(Assets { data, corners })
+    data.extend(label_grid(logo.lower()))
+    .Ok(Assets { data, corners, shot: card.excerpt!("depth.hd", "shot")?, dust: dust() })
 
 # ---------------------------------------------------------------- the mesh
 
@@ -109,38 +169,25 @@ fn unit(x: f64, y: f64) -> Point:
 
 # ---------------------------------------------------------------- the label
 
-## The label's signed-distance grid, row by row from the top left, in
-## label pixels.
-fn label_grid!() -> Result[List[f32], PrepareError] $ Preparing:
-    word := Node::text("nippo", size=200.0, weight=800.0, font=kit.DISPLAY, tracking=4.0)
-    let mut resolver = Resolver::new()
-    shapes := match resolver.shapes(&word):
-        .Ok(s) => s
-        .Err(error) => return .Err(.Invalid("the bottle label: $error"))
+## The label's signed-distance grid for `marks` (the wordmark's
+## outlines), row by row from the top left, in label pixels.
+fn label_grid(marks: List[Outline]) -> List[f32]:
     let mut polygons: List[List[Point]] = []
-    for shape in shapes:
-        polygons.extend(contours(&shape, 0.3))
-    if polygons.is_empty():
-        return .Err(.Invalid("the bottle label has no glyphs"))
-    # Fit the ink bounds to 220×64, centered in the canvas.
-    let (x0, y0, x1, y1) = (1e300, 1e300, -1e300, -1e300)
-    for poly in &polygons:
-        for p in poly:
-            x0 = x0.min(p.x)
-            y0 = y0.min(p.y)
-            x1 = x1.max(p.x)
-            y1 = y1.max(p.y)
-    s := (220.0 / (x1 - x0)).min(64.0 / (y1 - y0))
-    ox := f64(LABEL_W) / 2.0 - s * (x0 + x1) / 2.0
-    oy := f64(LABEL_H) / 2.0 - s * (y0 + y1) / 2.0
+    for mark in &marks:
+        polygons.extend(contours(mark, 0.5))
+    # Fit the ink bounds to 250×78, centered in the canvas.
+    b := logo.bounds(&marks)
+    s := (250.0 / b.width).min(78.0 / b.height)
+    ox := f64(LABEL_W) / 2.0 - s * (b.x + b.width / 2.0)
+    oy := f64(LABEL_H) / 2.0 - s * (b.y + b.height / 2.0)
     fitted := [for poly in polygons => [for p in poly => Point {
         x: ox + s * p.x,
         y: oy + s * p.y,
     }]]
-    gx0 := ox + s * x0 - REACH
-    gx1 := ox + s * x1 + REACH
-    gy0 := oy + s * y0 - REACH
-    gy1 := oy + s * y1 + REACH
+    gx0 := ox + s * b.x - REACH
+    gx1 := ox + s * (b.x + b.width) + REACH
+    gy0 := oy + s * b.y - REACH
+    gy1 := oy + s * (b.y + b.height) + REACH
     let mut grid: List[f32] = []
     for iy in 0..LABEL_H:
         for ix in 0..LABEL_W:
@@ -150,7 +197,7 @@ fn label_grid!() -> Result[List[f32], PrepareError] $ Preparing:
                 continue
             d := nearest(&fitted, q).min(REACH)
             grid.push(f32(if winding(&fitted, q) != 0: -d else: d))
-    .Ok(grid)
+    grid
 
 ## The distance from `q` to the nearest edge of `polygons`.
 fn nearest(polygons: &List[List[Point]], q: Point) -> f64:
@@ -190,24 +237,38 @@ fn cross(a: Point, b: Point, q: Point) -> f64:
 
 # ---------------------------------------------------------------- the shader
 
-# The bottle, orthographic. Model: y down, the camera at -z. Params: 0
-# yaw; 1 screen x offset; 2 sweep x; 3 sweep intensity; 4 where the label
-# grid starts in the data; 5 pixels per unit; 6–7 the base's screen
-# point.
+# The bottle in perspective. Model: y down, the floor at y = 0, the camera
+# at -z. Params: 0 yaw; 1 pitch; 2 distance; 3 key light; 4 where the
+# label grid starts in the data; 5 pixels per unit at the pivot; 6–7 the
+# pivot's screen point; 8 mirrored (1: the reflection, added as light);
+# 9 the pivot's height. `project` in hd is the same camera.
 let BOTTLE: string = """
-fn vertex(vertex: u32, instance: u32) -> Corner {
-    let p = vec3<f32>(datum(vertex, 0u), datum(vertex, 1u), datum(vertex, 2u));
-    let n = vec3<f32>(datum(vertex, 3u), datum(vertex, 4u), datum(vertex, 5u));
-    // Yaw turns the surface's angle from the camera, atan2(x, -z), by +yaw.
-    let a = param(0);
-    let ca = cos(a);
-    let sa = sin(a);
+fn turn(p: vec3<f32>) -> vec3<f32> {
+    let ca = cos(param(0));
+    let sa = sin(param(0));
+    let cb = cos(param(1));
+    let sb = sin(param(1));
     let x = p.x * ca - p.z * sa;
     let z = p.z * ca + p.x * sa;
-    let nr = vec3<f32>(n.x * ca - n.z * sa, n.y, n.z * ca + n.x * sa);
-    let at = vec2<f32>(param(6) + param(1) + x * param(5), param(7) + p.y * param(5));
-    DEPTH = clamp(0.5 + z, 0.0, 1.0);
-    return Corner(at, vec2<f32>(0.0), vec4<f32>(nr, 0.0), vec4<f32>(p, 0.0));
+    return vec3<f32>(x, p.y * cb - z * sb, p.y * sb + z * cb);
+}
+
+fn vertex(vertex: u32, instance: u32) -> Corner {
+    let raw = vec3<f32>(datum(vertex, 0u), datum(vertex, 1u), datum(vertex, 2u));
+    var p = raw;
+    var n = vec3<f32>(datum(vertex, 3u), datum(vertex, 4u), datum(vertex, 5u));
+    if param(8) > 0.5 {
+        p.y = -p.y;
+        n.y = -n.y;
+    }
+    let q = turn(p - vec3<f32>(0.0, param(9), 0.0));
+    let d = param(2);
+    let z = q.z + d;
+    let s = param(5) * d / z;
+    let at = vec2<f32>(param(6), param(7)) + q.xy * s;
+    DEPTH = clamp((z - d + 1.5) / 3.0, 0.0, 1.0);
+    W = z;
+    return Corner(at, vec2<f32>(0.0), vec4<f32>(turn(n), 0.0), vec4<f32>(raw, 0.0));
 }
 
 fn lin(c: vec3<f32>) -> vec3<f32> {
@@ -222,16 +283,16 @@ fn enc(c: vec3<f32>) -> vec3<f32> {
 fn label_at(x: f32, y: f32) -> f32 {
     let fx = x - 0.5;
     let fy = y - 0.5;
-    if fx < 0.0 || fy < 0.0 || fx > 318.0 || fy > 158.0 {
+    if fx < 0.0 || fy < 0.0 || fx > 382.0 || fy > 126.0 {
         return 6.0;
     }
     let ix = u32(floor(fx));
     let iy = u32(floor(fy));
     let tx = fx - floor(fx);
     let ty = fy - floor(fy);
-    let base = u32(param(4)) + iy * 320u + ix;
+    let base = u32(param(4)) + iy * 384u + ix;
     let top = mix(nippo_data[base], nippo_data[base + 1u], tx);
-    let bottom = mix(nippo_data[base + 320u], nippo_data[base + 321u], tx);
+    let bottom = mix(nippo_data[base + 384u], nippo_data[base + 385u], tx);
     return mix(top, bottom, ty);
 }
 
@@ -239,112 +300,362 @@ fn fragment(c: Corner) -> vec4<f32> {
     let m = c.extra.xyz;
     let height = -m.y;
     let angle = atan2(m.x, -m.z);
-    // Label canvas pixels: 110° of the body across, heights 0.57 to 0.33 down.
-    let lx = (angle / 1.9198622 + 0.5) * 320.0;
-    let ly = (0.57 - height) / 0.24 * 160.0;
-    // Antialiasing widths, in label pixels per screen pixel, taken where
-    // every pixel runs them.
-    let wx = max(fwidth(lx), 0.02);
+    // A canvas each half turn, the wordmark centered at 0 and 180°;
+    // heights 0.57 down to 0.33.
+    let lx = fract(angle / 3.14159265 + 0.5) * 384.0;
+    let ly = (0.57 - height) / 0.24 * 128.0;
     let wy = max(fwidth(ly), 0.02);
     let d = label_at(lx, ly);
     let wd = max(fwidth(d), 0.02);
-    let radius = length(m.xz);
     var on_label = 0.0;
     var ink = 0.0;
-    if radius > 0.236 && height > 0.3 && height < 0.6 && abs(angle) < 1.4 {
-        let across = clamp(0.5 - (abs(lx - 160.0) - 160.0) / wx, 0.0, 1.0);
-        let down = clamp(0.5 - (abs(ly - 80.0) - 80.0) / wy, 0.0, 1.0);
-        on_label = across * down;
+    if length(m.xz) > 0.236 && height > 0.3 && height < 0.6 {
+        on_label = clamp(0.5 - (abs(ly - 64.0) - 64.0) / wy, 0.0, 1.0);
         ink = clamp(0.5 - d / wd, 0.0, 1.0) * on_label;
     }
     let blue = lin(vec3<f32>(0.48235, 0.58039, 0.93725));
     let paper = lin(vec3<f32>(0.92549, 0.93333, 0.90588));
     let ink_c = lin(vec3<f32>(0.04314, 0.06275, 0.09020));
-    let lime = lin(vec3<f32>(0.77255, 0.95686, 0.40392));
+    let lime = vec3<f32>(0.62, 1.0, 0.22);
+    let cyan = vec3<f32>(0.22, 0.78, 0.95);
     let base = mix(mix(blue, paper, on_label), ink_c, ink);
-    // Lighting in the spec's frame: x right, y up, z toward the camera.
+    // Lighting in the camera's frame: x right, y up, z toward the camera.
     var n = normalize(c.color.xyz);
     n = vec3<f32>(n.x, -n.y, -n.z);
+    let k = param(3);
+    let key = normalize(vec3<f32>(sin(k), 0.55, cos(k)));
     let v = vec3<f32>(0.0, 0.0, 1.0);
-    let key = normalize(vec3<f32>(-0.5, 0.7, 0.6));
-    let fill = normalize(vec3<f32>(0.7, 0.1, 0.7));
-    let rim = normalize(vec3<f32>(0.9, 0.15, -0.4));
-    let diffuse = 0.14 + 0.65 * max(dot(n, key), 0.0) + 0.18 * max(dot(n, fill), 0.0);
+    let diffuse = 0.05 + 0.8 * max(dot(n, key), 0.0) + 0.08 * max(n.y, 0.0);
+    // Satin: a broad sheen under a tighter highlight.
     let h = normalize(key + v);
-    let shine = 0.35 * pow(max(dot(n, h), 0.0), 48.0);
-    let rim_light = 0.5 * max(dot(n, rim), 0.0);
-    let sweep = param(3) * exp(-pow((c.position.x - param(2)) / 36.0, 2.0));
-    let light = base * diffuse + vec3<f32>(shine + sweep) + lime * rim_light;
+    let facing = max(dot(n, h), 0.0);
+    let shine = (0.12 * pow(facing, 10.0) + 0.55 * pow(facing, 90.0)) * (1.0 - 0.5 * on_label);
+    // The edges catch the scene's light: cyan on the left, lime on the right.
+    let edge = pow(1.0 - clamp(n.z, 0.0, 1.0), 2.2);
+    let rim = mix(cyan, lime, clamp(0.5 + 0.8 * n.x, 0.0, 1.0)) * edge * 1.1;
+    let light = base * diffuse + vec3<f32>(shine) + rim;
     let shown = enc(clamp(light, vec3<f32>(0.0), vec3<f32>(1.0)));
+    if param(8) > 0.5 {
+        // The reflection: added as light, fading away from the floor.
+        let fade = 0.22 * exp(-height / 0.07);
+        return vec4<f32>(shown * fade, 0.0);
+    }
     return vec4<f32>(shown, 1.0);
 }
 """
+
+# ---------------------------------------------------------------- the camera
+
+## `p` seen by `camera`: its screen point, and how far it is behind the
+## pivot along the view (negative: nearer). The shader's `vertex` is the
+## same camera.
+fn project(camera: Camera, p: P3) -> (Point, f64):
+    ca := camera.yaw.cos()
+    sa := camera.yaw.sin()
+    cb := camera.pitch.cos()
+    sb := camera.pitch.sin()
+    qy := p.y - PIVOT
+    x := p.x * ca - p.z * sa
+    z := p.z * ca + p.x * sa
+    y := qy * cb - z * sb
+    depth := qy * sb + z * cb
+    s := SCALE * camera.distance / (depth + camera.distance)
+    (Point { x: CX + x * s, y: CY + y * s }, depth)
+
+## How much nearer than the pivot `depth` is, as a size factor.
+fn nearness(camera: Camera, depth: f64) -> f64:
+    camera.distance / (depth + camera.distance)
+
+## `ease` of the 1.6 s move starting at `start`.
+fn eased(t: f64, start: f64) -> f64:
+    kit.progress(t, start, 1600.0, kit.move())
+
+## The bottle, or its reflection, as `camera` sees it.
+fn bottle(a: Assets, camera: Camera, mirrored: bool = false) -> void $ Build:
+    _ := add(
+        Node::geometry(
+            BOTTLE,
+            a.data,
+            9,
+            1,
+            Rect { x: 1000.0, y: 60.0, width: 780.0, height: 1020.0 },
+            vertices=a.corners,
+            params=[
+                camera.yaw,
+                camera.pitch,
+                camera.distance,
+                camera.key,
+                f64(a.corners * 9),
+                SCALE,
+                CX,
+                CY,
+                if mirrored: 1.0 else: 0.0,
+                PIVOT,
+            ],
+            depth=true,
+            smooth=true,
+        )
+    )
+
+## The whole shot at `t`: one camera for the bottle, its reflection and
+## the world around it.
+fn shot(a: Assets, t: f64) -> void $ Build:
+    # show: shot
+    camera := Camera {
+        yaw: START_YAW + SPIN * t,
+        pitch: 0.06 + 0.34 * eased(t, CRANE),
+        key: -1.4 + 2.6 * eased(t, SWEEP),
+    }
+    world(a, camera, t, behind=true)
+    bottle(a, camera, mirrored=true)
+    bottle(a, camera)
+    world(a, camera, t, behind=false)
+    # end: shot
+
+# ---------------------------------------------------------------- light
+
+# The floor ring and the comets: how many sparks, and the comets' path.
+RING := 180
+COMETS := 3
+TAIL := 26
+let RING_RADIUS: f64 = 0.62
+let ORBIT_RADIUS: f64 = 0.5
+let ORBIT_TILT: f64 = 0.38
+
+## What surrounds the bottle, through its camera: the half behind the
+## pivot (`behind`: the floor's pool of light, far dust) or the half in
+## front of it (near dust, out of focus); in each, that half of the ring
+## of light on the floor and of the comets circling the body.
+fn world(a: Assets, camera: Camera, t: f64, behind: bool) -> void $ Build:
+    if behind:
+        _ := floor(camera)
+    _ := dust_light(a.dust, camera, t, !behind)
+    tau := t / 1000.0
+    let mut data: List[f32] = []
+    # The floor ring turns slowly on its own, a bead every two degrees,
+    # brighter in three soft runs.
+    for i in 0..RING:
+        u := f64(i) / f64(RING)
+        a := TAU * u + 0.12 * tau
+        let (p, depth) = project(
+            camera,
+            P3 { x: RING_RADIUS * a.cos(), y: 0.0, z: RING_RADIUS * a.sin() },
+        )
+        if (depth > 0.0) != behind:
+            continue
+        runs := 0.35 + 0.65 * (0.5 + 0.5 * (3.0 * a - 0.9 * tau).sin()).powf(3.0)
+        light.spark(&mut data, p, 1.3 * nearness(camera, depth), light.ramp(u), runs)
+    # Comets on a tilted orbit, each with a fading tail.
+    for c in 0..COMETS:
+        for k in 0..TAIL:
+            a := 1.9 * tau + TAU * f64(c) / f64(COMETS) - 0.035 * f64(k)
+            y := PIVOT - 0.12 + ORBIT_TILT * ORBIT_RADIUS * a.sin()
+            let (p, depth) = project(
+                camera,
+                P3 { x: ORBIT_RADIUS * a.cos(), y, z: ORBIT_RADIUS * a.sin() },
+            )
+            if (depth > 0.0) != behind:
+                continue
+            w := 1.0 - f64(k) / f64(TAIL)
+            color := kit.mixed(light.ramp(0.3 + 0.7 * w), kit.white(), 0.3 * w * w)
+            light.spark(&mut data, p, (0.8 + 2.4 * w * w) * nearness(camera, depth), color, w)
+    _ := light.sparks(data, glow=7.0, strength=1.4)
+
+## Dust floating around the bottle, in its world.
+fn dust() -> List[Mote]:
+    seed := kit.seed(7)
+    let mut motes: List[Mote] = []
+    for i in 0..520:
+        n := u64(i)
+        h := fn(c: u64) -> f64: kit.h(seed, n, c)
+        a := TAU * h(0)
+        r := 0.9 + 2.6 * h(1)
+        motes.push(
+            Mote {
+                at: P3 { x: r * a.cos(), y: 0.4 - 2.4 * h(2), z: r * a.sin() },
+                radius: 0.0022 + 0.004 * h(3) * h(3),
+                hue: h(4),
+                opacity: 0.2 + 0.45 * h(5),
+                phase: TAU * h(6),
+            },
+        )
+    motes
+
+## The dust as `camera` sees it: the motes behind the pivot sharp and
+## small, those in front larger and soft, as out of focus.
+fn dust_light(motes: List[Mote], camera: Camera, t: f64, near: bool) -> Child $ Build:
+    tau := t / 1000.0
+    let mut data: List[f32] = []
+    for m in motes:
+        bob := 0.03 * (0.6 * tau + m.phase).sin()
+        let (p, depth) = project(camera, P3 { x: m.at.x, y: m.at.y + bob, z: m.at.z })
+        if (depth < -0.4) != near || depth < -camera.distance + 1.2:
+            continue
+        s := nearness(camera, depth)
+        radius := m.radius * SCALE * s
+        twinkle := 0.75 + 0.25 * (1.2 * tau + 3.0 * m.phase).sin()
+        soft := if near: 0.22 else: 1.0
+        light.spark(&mut data, p, radius, light.ramp(m.hue), soft * m.opacity * twinkle)
+    light.sparks(data, glow=if near: 9.0 else: 2.5, strength=if near: 1.6 else: 0.8)
+
+## A soft pool of light on the floor, and the bottle's contact shadow in
+## it, both flattened by the camera's pitch.
+fn floor(camera: Camera) -> Child $ Build:
+    let (centre, _) = project(camera, P3 { x: 0.0, y: 0.0, z: 0.0 })
+    squash := camera.pitch.sin().max(0.04)
+    pool := 1.15 * SCALE
+    shade := 0.3 * SCALE
+    clear := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    glow := light.ramp(0.35)
+    group:
+        path(
+            ellipse(centre.x, centre.y, pool, pool),
+            Paint.Radial(
+                centre,
+                pool,
+                [
+                    Stop { offset: 0.0, color: glow.fade(0.16) },
+                    Stop { offset: 1.0, color: glow.fade(0.0) },
+                ],
+            ),
+        )
+            .transform(Affine::about(Affine::scale(1.0, squash), centre))
+        path(
+            ellipse(centre.x, centre.y, shade, shade),
+            Paint.Radial(
+                centre,
+                shade,
+                [
+                    Stop { offset: 0.0, color: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 } },
+                    Stop { offset: 1.0, color: clear },
+                ],
+            ),
+        )
+            .transform(Affine::about(Affine::scale(1.0, squash), centre))
+
+## The ribbons behind: a horizon of light low across the frame, swaying.
+fn ribbons(t: f64, shown: f64) -> Child $ Build:
+    sway := 30.0 * (t / 2900.0).sin()
+    rise := 22.0 * (t / 3700.0 + 1.0).cos()
+    light.ribbons(
+        [
+            Ribbon {
+                a: Point { x: -60.0, y: 930.0 + rise },
+                b: Point { x: 640.0, y: 760.0 - sway },
+                c: Point { x: 1320.0, y: 690.0 + sway },
+                d: Point { x: 2000.0, y: 790.0 - rise },
+                width: -260.0,
+                core: 1.1,
+                halo: 26.0,
+                body: 0.16,
+                grain: 0.7,
+                opacity: 0.8 * shown,
+            },
+            Ribbon {
+                a: Point { x: -60.0, y: 1010.0 - rise },
+                b: Point { x: 700.0, y: 880.0 + sway },
+                c: Point { x: 1400.0, y: 820.0 },
+                d: Point { x: 2000.0, y: 900.0 + sway },
+                width: 200.0,
+                core: 0.6,
+                halo: 16.0,
+                body: 0.1,
+                grain: 0.85,
+                hue_from: 0.2,
+                opacity: 0.6 * shown,
+            },
+        ],
+    )
 
 # ---------------------------------------------------------------- the view
 
 pub fn view(a: Assets) -> Child $ Drawing:
     t := kit.ms_now()
     shown := kit.progress(t, 0.0, 800.0, kit.enter())
-    shift := 96.0 * (1.0 - shown)
-    yaw_u := kit.progress(t, 400.0, 5000.0, kit.move())
-    yaw := (-28.0 + 360.0 * yaw_u) * 3.141592653589793 / 180.0
-    # The light sweep crosses the bottle's bounds; its strength peaks halfway.
-    sweep_u := ((t - 3000.0) / 400.0).max(0.0).min(1.0)
-    sweep_x := 1207.0 + 358.0 * sweep_u
-    sweep := if t >= 3000.0 && t <= 3400.0: 0.2 * (1.0 - (2.0 * sweep_u - 1.0).abs()) else: 0.0
-    thread := kit.progress(t, 600.0, 600.0, kit.enter())
+    proof := kit.progress(t, PROOF, 500.0, kit.enter())
+    crane := eased(t, CRANE) * (1.0 - eased(t, SWEEP - 300.0))
+    sweep := eased(t, SWEEP - 300.0)
     group:
         kit.ink_ground()
-        # The turntable thread.
-        stroke(
-            ellipse(BASE_X, BASE_Y, 310.0, 44.0),
-            StrokeStyle::new(1.5),
-            .Solid(kit.blue().fade(0.35 * thread)),
-        )
-        object := group:
-            ground_shadow().translate(shift, 0.0)
-            add(
-                Node::geometry(
-                    BOTTLE,
-                    a.data,
-                    9,
-                    1,
-                    Rect { x: 1180.0, y: 150.0, width: 520.0, height: 790.0 },
-                    vertices=a.corners,
-                    params=[yaw, shift, sweep_x, sweep, f64(a.corners * 9), SCALE, BASE_X, BASE_Y],
-                    depth=true,
-                    smooth=true,
-                ),
-            )
-        object.opacity(shown)
+        ribbons(t, shown)
+        add(node(fn(): shot(a, t)).translate(96.0 * (1.0 - shown), 0.0).opacity(shown))
         # Two lines, each placed in its own line box.
         headline := group:
             kit.words("Give ideas", kit.headline(), kit.white(), 144.0, 288.0)
             kit.words("dimension.", kit.headline(), kit.white(), 144.0, 392.0)
-        kit.show(headline, t, 0.0, duration=500.0)
+        kit.show(headline, t, 0.0, duration=500.0, leave=PROOF - 300.0, leave_for=400.0)
         kit.show(
             kit.words("3D, on the same timeline.", kit.body(), kit.white(), 144.0, 552.0),
             t,
             500.0,
+            leave=PROOF - 300.0,
+            leave_for=400.0,
+        )
+        add(
+            node(fn():
+                card.card(
+                    a.shot,
+                    "depth.hd",
+                    CARD,
+                    t,
+                    TYPED,
+                    1000.0,
+                    1.0,
+                    size=24.0,
+                    lit=[if t < SWEEP - 300.0: PITCH_LINE else: KEY_LINE],
+                    lit_amount=if t < SWEEP - 300.0: crane else: sweep
+                )
+            )
+                .translate(0.0, 24.0 * (1.0 - proof))
+                .opacity(proof)
         )
 
-## The soft contact shadow: a 432×44 ellipse of Black at 0.35, its edge
-## spread as a sigma-18 blur would, drawn as a radial gradient.
-fn ground_shadow() -> Child $ Build:
-    r := 216.0 + 36.0
-    dark := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.35 }
-    soft := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.17 }
-    clear := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
-    paint := Paint.Radial(
-        Point { x: BASE_X, y: BASE_Y },
-        r,
-        [
-            Stop { offset: 0.0, color: dark },
-            Stop { offset: 0.72, color: dark },
-            Stop { offset: 0.86, color: soft },
-            Stop { offset: 1.0, color: clear },
-        ],
-    )
-    centre := Point { x: BASE_X, y: BASE_Y }
-    path(ellipse(BASE_X, BASE_Y, r, r), paint)
-        .transform(Affine::about(Affine::scale(1.0, (22.0 + 36.0) / r), centre))
+## What the corner label names, by scene time.
+pub fn features(a: Assets) -> List[kit.Feature]:
+    triangles := a.corners / 3
+    grid := LABEL_W * LABEL_H
+    [
+        kit.Feature {
+            from: 0.0,
+            to: PROOF,
+            name: "3D",
+            call: "lathe(profile(), segments=96, crease=0.7)",
+            fact: "$triangles triangles, one draw, depth-tested",
+        },
+        kit.Feature {
+            from: 0.0,
+            to: PROOF,
+            name: "label",
+            call: "label_grid(logo.lower())",
+            fact: "$grid distances, read per pixel as it turns",
+        },
+        kit.Feature {
+            from: PROOF,
+            to: SWEEP,
+            name: "camera",
+            call: "world(a, camera, t, behind=true)",
+            fact: "${a.dust.len()} motes and ${RING + COMETS * TAIL} sparks through the bottle's camera",
+        },
+        kit.Feature {
+            from: SWEEP,
+            to: SWEEP + 2100.0,
+            name: "reflection",
+            call: "bottle(a, camera, mirrored=true)",
+            fact: "the same mesh mirrored, added as light",
+        },
+    ]
+
+tests:
+    it("projects the pivot to its screen point at any turn"):
+        let (p, depth) = project(
+            Camera { yaw: 1.0, pitch: 0.3, key: 0.0 },
+            P3 { x: 0.0, y: PIVOT, z: 0.0 },
+        )
+        assert_equal((p.x, p.y, depth), (CX, CY, 0.0))
+
+    it("sees the floor's front edge below its back edge from above"):
+        camera := Camera { yaw: 0.0, pitch: 0.3, key: 0.0 }
+        let (front, near) = project(camera, P3 { x: 0.0, y: 0.0, z: -0.6 })
+        let (back, far) = project(camera, P3 { x: 0.0, y: 0.0, z: 0.6 })
+        assert(front.y > back.y)
+        assert(near < 0.0 && far > 0.0)

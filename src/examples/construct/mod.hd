@@ -107,8 +107,8 @@ pub fn video(p: Prepared) -> Video:
         [],
         surfaces.features(p.surfaces),
         data.features(p.data),
-        [],
-        [],
+        footage.features(p.footage),
+        depth.features(p.depth),
         speed.features(p.speed),
         finale.features(p.finale),
     ]
