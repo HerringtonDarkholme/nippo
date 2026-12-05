@@ -11,6 +11,7 @@
 //! then commands, each an opcode and its numbers.
 
 use std::ffi::c_void;
+use std::sync::Arc;
 use std::time::Instant;
 
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
@@ -39,8 +40,8 @@ struct Target {
     /// A frame submitted but not yet read back: its buffer and submission.
     pending: Option<(usize, wgpu::SubmissionIndex)>,
     padded_row: u32,
-    /// The last frame's pixels, kept for `repeat`.
-    pixels: Vec<u8>,
+    /// The last frame's pixels, kept for `repeat`; the writer shares them.
+    pixels: Arc<Vec<u8>>,
     /// The encoder session frames go to.
     session: i32,
     /// Nanoseconds waiting for the GPU to finish frames, and for the encoder to take them.
@@ -116,7 +117,7 @@ pub unsafe extern "C" fn canvas_open(this: *mut c_void, width: u32, height: u32,
         })
     };
     let readback = [buffer(), buffer()];
-    let pixels = Vec::with_capacity((width * height * 4) as usize);
+    let pixels = Arc::new(Vec::new());
     canvas.target = Some(Target {
         width,
         height,
@@ -422,24 +423,36 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
     Some(false)
 }
 
+/// A buffer the writer of `session` is done with and nothing else holds,
+/// or a new one.
+fn spare(session: i32) -> Vec<u8> {
+    let shared = shared();
+    let Some(pipe) = shared.sessions.get(&session) else { return Vec::new() };
+    while let Ok(buffer) = pipe.spare.try_recv() {
+        if let Ok(buffer) = Arc::try_unwrap(buffer) {
+            return buffer;
+        }
+    }
+    Vec::new()
+}
+
 /// Queues one frame of pixels for the writer thread of encoder `session`.
 /// The shared lock is released before the send, which may wait for ffmpeg.
-fn send(session: i32, pixels: &[u8], waited: &mut f64) -> i32 {
-    let (frames, mut buffer) = {
+fn send(session: i32, pixels: Arc<Vec<u8>>, waited: &mut f64) -> i32 {
+    let frames = {
         let shared = shared();
         let Some(pipe) = shared.sessions.get(&session) else { return NOT_OPEN };
         let Some(frames) = pipe.frames.as_ref() else { return NOT_OPEN };
-        (frames.clone(), pipe.spare.try_recv().unwrap_or_default())
+        frames.clone()
     };
-    buffer.clear();
-    buffer.extend_from_slice(pixels);
     let started = Instant::now();
-    let sent = frames.send(buffer);
+    let sent = frames.send(pixels);
     *waited += started.elapsed().as_nanos() as f64;
     if sent.is_err() { ENCODER_FAILED } else { OK }
 }
 
-/// Waits for the pending frame, if any, copies its pixels out, and hands
+/// Waits for the pending frame, if any, copies its pixels out of the
+/// padded rows into a spare buffer (the frame's only copy), and hands
 /// them to the encoder.
 fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
     let Some((slot, submission)) = target.pending.take() else { return OK };
@@ -453,14 +466,18 @@ fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
     let buffer = &target.readback[slot];
     {
         let Ok(data) = buffer.slice(..).get_mapped_range() else { return GPU_FAILED };
-        target.pixels.clear();
+        // Let go of the last frame first, so its buffer can come back.
+        target.pixels = Arc::new(Vec::new());
+        let mut pixels = spare(target.session);
+        pixels.clear();
         for row in data.chunks(target.padded_row as usize).take(target.height as usize) {
-            target.pixels.extend_from_slice(&row[..(target.width * 4) as usize]);
+            pixels.extend_from_slice(&row[..(target.width * 4) as usize]);
         }
+        target.pixels = Arc::new(pixels);
     }
     buffer.unmap();
     let mut waited = 0.0;
-    let code = send(target.session, &target.pixels, &mut waited);
+    let code = send(target.session, target.pixels.clone(), &mut waited);
     target.encoder_wait += waited;
     code
 }
@@ -528,7 +545,7 @@ fn repeat(canvas: &mut Canvas) -> i32 {
         return NOT_OPEN;
     }
     let mut waited = 0.0;
-    let code = send(target.session, &target.pixels, &mut waited);
+    let code = send(target.session, target.pixels.clone(), &mut waited);
     target.encoder_wait += waited;
     code
 }

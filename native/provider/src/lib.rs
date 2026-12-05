@@ -17,7 +17,7 @@ use std::ffi::c_void;
 use std::process::Child;
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::thread::JoinHandle;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use vello::peniko::FontData;
 
@@ -47,10 +47,11 @@ pub(crate) struct Shared {
 /// on drawing the next while ffmpeg encodes.
 pub(crate) struct Pipe {
     pub child: Child,
-    /// Frames for the writer thread; dropping it ends ffmpeg's input.
-    pub frames: Option<SyncSender<Vec<u8>>>,
-    /// Buffers the writer is done with, to reuse.
-    pub spare: Receiver<Vec<u8>>,
+    /// Frames for the writer thread; dropping it ends ffmpeg's input. A
+    /// repeated frame is the same buffer sent again.
+    pub frames: Option<SyncSender<Arc<Vec<u8>>>>,
+    /// Buffers the writer is done with, to reuse once nothing else holds them.
+    pub spare: Receiver<Arc<Vec<u8>>>,
     /// The writer thread: false if ffmpeg stopped taking frames.
     pub writer: Option<JoinHandle<bool>>,
     pub file: std::path::PathBuf,

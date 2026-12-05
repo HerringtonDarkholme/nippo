@@ -7,6 +7,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, sync_channel};
+use std::sync::Arc;
 
 use crate::{bytes, instance, release, shared, text, Pipe, ENCODER_FAILED, NOT_OPEN};
 
@@ -82,8 +83,8 @@ pub unsafe extern "C" fn encoder_start(this: *mut c_void, args: *const u8, args_
     };
     let Some(mut stdin) = child.stdin.take() else { return ENCODER_FAILED };
     // A few frames may wait for ffmpeg; past that, drawing waits for it.
-    let (frames, queue) = sync_channel::<Vec<u8>>(3);
-    let (done, spare) = channel::<Vec<u8>>();
+    let (frames, queue) = sync_channel::<Arc<Vec<u8>>>(3);
+    let (done, spare) = channel::<Arc<Vec<u8>>>();
     let writer = std::thread::spawn(move || {
         for frame in queue {
             if stdin.write_all(&frame).is_err() {

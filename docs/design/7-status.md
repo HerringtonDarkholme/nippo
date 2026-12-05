@@ -46,7 +46,6 @@ Scenes without effects stay within 5% of the vector-only path. Measure preparati
 - Pinned bundled fonts: `FontSet::bundled()` still uses the system's fonts.
 - `social` is GPU-bound at about 150 fps: its film finish takes the whole portrait frame, aurora included.
 - Depth for geometry, then meshes and product shots.
-- Native copies and locks: raw pixels are copied twice, a shared lock can be held during a blocking send, and finalization round-trips the whole movie through Wasm.
 
 ## Milestones
 
