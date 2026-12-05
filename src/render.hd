@@ -11,7 +11,7 @@ use pkg.geom.{Affine, Size}
 use pkg.native.{BAD_KERNEL, Gpu, Media, Output, Shaper, describe}
 use pkg.node.{Drawing, Node, add}
 use pkg.plan.{Pipelines, Planner}
-use pkg.shading.{LOAD, STORE, frame, geometry_frame, last_frame}
+use pkg.shading.{LOAD, STORE, YUV420, frame, geometry_frame, last_frame}
 use pkg.resolve.{Picture, ResolveError, Resolver}
 use pkg.style.{Color, hex}
 use pkg.time.{Frame, Rate, Span, Time}
@@ -105,13 +105,30 @@ pub fn audio_graph(video: &Video, level: Leveling? = .None) -> string:
     parts.push("$inputs${mix}${leveled}apad,atrim=end=${total.to_fixed(3)}[aout]")
     parts.join(";")
 
+## Whether frames reach the encoder as 4:2:0 YUV converted on the GPU
+## (`YUV420`) rather than RGBA for ffmpeg to convert: for the 4:2:0
+## profiles, at sizes the converter's 8×2 blocks tile. A third of the
+## bytes through the pipe, and no conversion on the CPU.
+pub fn gpu_yuv(video: &Video, profile: ExportProfile) -> bool:
+    width := u32(video.target.width)
+    height := u32(video.target.height)
+    tiles := width % 8 == 0 && height % 2 == 0 && width > 0 && height > 0
+    match profile:
+        .H264(_, _) => tiles
+        .Hevc(_) => tiles
+        .H264Hardware(_) => tiles
+        .HevcHardware(_) => tiles
+        _ => false
+
 ## The ffmpeg arguments that read raw frames and encode `profile`.
 ## `inputs` are the output's numbers for the audio files, in order.
+## `yuv`: frames arrive as `YUV420` writes them (see `gpu_yuv`).
 pub fn encoder_args(
     video: &Video,
     profile: ExportProfile,
     inputs: List[i32] = [],
     level: Leveling? = .None,
+    yuv: bool = false,
 ) -> List[string]:
     input := [
         "-y",
@@ -120,7 +137,7 @@ pub fn encoder_args(
         "-f",
         "rawvideo",
         "-pix_fmt",
-        "rgba",
+        if yuv: "yuv420p" else: "rgba",
         "-s",
         "${u32(video.target.width)}x${u32(video.target.height)}",
         "-r",
@@ -147,10 +164,12 @@ pub fn encoder_args(
             ],
         )
     # Rec. 709, limited range: the matrix the pixels are converted with
-    # and the tags players read, so they decode the colors drawn.
+    # and the tags players read, so they decode the colors drawn. YUV from
+    # the GPU is converted already.
+    tags := "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
     color := [
         "-vf",
-        "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+        if yuv: tags else: "scale=out_color_matrix=bt709:out_range=tv,$tags",
         "-color_primaries",
         "bt709",
         "-color_trc",
@@ -422,15 +441,24 @@ fn start!(
             number := $.use(Output).input(&track.bytes)
             check(number, "add an audio track")?
             inputs.push(number)
+    yuv := gpu_yuv(video, profile)
     session := $.use(Output).start(
-        encoder_args(video, profile, inputs=inputs, level=level).join("\u{1f}"),
+        encoder_args(video, profile, inputs=inputs, level=level, yuv=yuv).join("\u{1f}"),
         path,
     )
     check(session, "start the encoder")?
-    check(
-        $.use(Gpu).open(u32(video.target.width), u32(video.target.height), session),
-        "open the GPU",
-    )?
+    width := u32(video.target.width)
+    height := u32(video.target.height)
+    check($.use(Gpu).open(width, height, session), "open the GPU")?
+    if yuv:
+        converter := compile_wgsl(YUV420)?
+        # One invocation per 8×2 block, 16×8 invocations a group.
+        groups_x := (width / 8 + 15) / 16
+        groups_y := (height / 2 + 7) / 8
+        check(
+            $.use(Gpu).output(i32(converter), width * height * 3 / 2, groups_x, groups_y),
+            "convert frames to YUV on the GPU",
+        )?
     # Still images go to the GPU once; the resolver draws them by id.
     let mut pictures = video.pictures()
     for still in video.images:

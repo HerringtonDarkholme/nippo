@@ -103,7 +103,7 @@ fn variant(format: u32, depth: bool, smooth: bool) -> u32 {
 }
 
 /// Runs `build` in a validation scope: its value, or the device's message.
-fn checked<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T, String> {
+pub(crate) fn checked<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T, String> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let value = build();
     match pollster::block_on(scope.pop()) {
@@ -119,6 +119,14 @@ impl Resources {
 
     /// Builds a compute pipeline from complete WGSL with one entry point,
     /// its layout taken from the shader; its id, or the compiler's message.
+    /// The compute pipeline `id` names, if it is one.
+    pub fn compute(&self, id: usize) -> Option<&wgpu::ComputePipeline> {
+        match self.pipelines.get(id)? {
+            Pipeline::Compute(p) => Some(p),
+            Pipeline::Render(..) => None,
+        }
+    }
+
     pub fn compile(&mut self, device: &wgpu::Device, wgsl: &str) -> Result<usize, String> {
         if let Some(&id) = self.by_source.get(wgsl) {
             return Ok(id);

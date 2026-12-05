@@ -51,6 +51,18 @@ struct Target {
     /// Nanoseconds waiting for the GPU to finish frames, and for the encoder to take them.
     gpu_wait: f64,
     encoder_wait: f64,
+    /// The conversion every frame goes through before readback, if hd set one.
+    convert: Option<Convert>,
+}
+
+/// A compute pipeline of hd's that turns the finished frame (binding 0)
+/// into the bytes the encoder takes (binding 1, a storage buffer).
+struct Convert {
+    pipeline: wgpu::ComputePipeline,
+    bind: wgpu::BindGroup,
+    output: wgpu::Buffer,
+    bytes: u32,
+    groups: (u32, u32),
 }
 
 struct Canvas {
@@ -192,20 +204,12 @@ fn open(canvas: &mut Canvas, width: u32, height: u32, session: i32) -> i32 {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let padded_row = (width * 4).div_ceil(256) * 256;
-    let buffer = || {
-        gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: (padded_row * height) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        })
-    };
-    let readback = (0..in_flight()).map(|_| buffer()).collect();
+    let readback = readback_ring(&gpu.device, (padded_row * height) as u64);
     let pixels = Arc::new(Vec::new());
     canvas.target = Some(Target {
         width,
@@ -220,7 +224,70 @@ fn open(canvas: &mut Canvas, width: u32, height: u32, session: i32) -> i32 {
         session,
         gpu_wait: 0.0,
         encoder_wait: 0.0,
+        convert: None,
     });
+    OK
+}
+
+/// One readback buffer of `size` bytes for each frame in flight.
+fn readback_ring(device: &wgpu::Device, size: u64) -> Vec<wgpu::Buffer> {
+    (0..in_flight())
+        .map(|_| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        })
+        .collect()
+}
+
+/// From now on, frames go through compute pipeline `pipeline`, dispatched
+/// `groups_x` × `groups_y`, into `bytes` bytes that are read back and sent
+/// as they are. A negative `pipeline` sends the frame's RGBA again.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_output(this: *mut c_void, pipeline: i32, bytes: u32, groups_x: u32, groups_y: u32) -> i32 {
+    worker(this).call(move |canvas| output(canvas, pipeline, bytes, groups_x, groups_y)).unwrap_or(GPU_FAILED)
+}
+
+fn output(canvas: &mut Canvas, pipeline: i32, bytes: u32, groups_x: u32, groups_y: u32) -> i32 {
+    let (Some(gpu), Some(target)) = (canvas.gpu.as_ref(), canvas.target.as_mut()) else { return NOT_OPEN };
+    let code = drain(gpu, target);
+    if code != OK {
+        return code;
+    }
+    if pipeline < 0 {
+        target.convert = None;
+        target.readback = readback_ring(&gpu.device, (target.padded_row * target.height) as u64);
+        target.next = 0;
+        return OK;
+    }
+    let Some(compute) = canvas.resources.compute(pipeline as usize) else { return BAD_INPUT };
+    if bytes == 0 || bytes % 4 != 0 {
+        return BAD_INPUT;
+    }
+    let device = &gpu.device;
+    let out = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("converted frame"),
+        size: bytes as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let bound = crate::resources::checked(device, || {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("convert"),
+            layout: &compute.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&target.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: out.as_entire_binding() },
+            ],
+        })
+    });
+    let Ok(bind) = bound else { return BAD_INPUT };
+    target.readback = readback_ring(device, bytes as u64);
+    target.next = 0;
+    target.convert = Some(Convert { pipeline: compute.clone(), bind, output: out, bytes, groups: (groups_x, groups_y) });
     OK
 }
 
@@ -592,8 +659,13 @@ fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
         target.pixels = Arc::new(Vec::new());
         let mut pixels = spare(target.session);
         pixels.clear();
-        for row in data.chunks(target.padded_row as usize).take(target.height as usize) {
-            pixels.extend_from_slice(&row[..(target.width * 4) as usize]);
+        match &target.convert {
+            Some(convert) => pixels.extend_from_slice(&data[..convert.bytes as usize]),
+            None => {
+                for row in data.chunks(target.padded_row as usize).take(target.height as usize) {
+                    pixels.extend_from_slice(&row[..(target.width * 4) as usize]);
+                }
+            }
         }
         target.pixels = Arc::new(pixels);
     }
@@ -642,14 +714,24 @@ fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames) -> i32 {
     let t2 = Instant::now();
     let slot = target.next;
     let mut commands = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
-    commands.copy_texture_to_buffer(
-        target.texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &target.readback[slot],
-            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(target.padded_row), rows_per_image: None },
-        },
-        wgpu::Extent3d { width: target.width, height: target.height, depth_or_array_layers: 1 },
-    );
+    if let Some(convert) = &target.convert {
+        {
+            let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("convert"), timestamp_writes: None });
+            pass.set_pipeline(&convert.pipeline);
+            pass.set_bind_group(0, &convert.bind, &[]);
+            pass.dispatch_workgroups(convert.groups.0, convert.groups.1, 1);
+        }
+        commands.copy_buffer_to_buffer(&convert.output, 0, &target.readback[slot], 0, convert.bytes as u64);
+    } else {
+        commands.copy_texture_to_buffer(
+            target.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &target.readback[slot],
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(target.padded_row), rows_per_image: None },
+            },
+            wgpu::Extent3d { width: target.width, height: target.height, depth_or_array_layers: 1 },
+        );
+    }
     gpu.renderer.record(&gpu.queue, commands.finish());
     let Some(submission) = gpu.renderer.submit_batch(&gpu.queue) else { return GPU_FAILED };
     let t3 = Instant::now();

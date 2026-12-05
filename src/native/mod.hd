@@ -45,6 +45,11 @@ pub trait Gpu:
     ## On a compile error, returns `BAD_KERNEL` and writes the compiler's
     ## message into `message` as UTF-8, padded with zeros.
     fn compile(&mut self, wgsl: string, message: &mut List[u8]) -> i32
+    ## From now on, each finished frame goes through compute pipeline
+    ## `pipeline` (from `compile`), dispatched `groups_x` × `groups_y`:
+    ## binding 0 is the frame, binding 1 a storage buffer of `bytes` bytes,
+    ## which is what reaches the encoder. A negative `pipeline` sends RGBA.
+    fn output(&mut self, pipeline: i32, bytes: u32, groups_x: u32, groups_y: u32) -> i32
 
 ## Decodes footage: probe once, then frames at presentation times.
 @host

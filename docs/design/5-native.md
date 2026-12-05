@@ -25,6 +25,7 @@ hd sends each frame as one list of numbers, in one call. Native executes it in o
 | `buffer id floats...` | Makes sure storage buffer `id` holds the floats |
 | `render id` ... `end` | Draws the vector ops between them into texture `id` with Vello |
 | `dispatch pipeline gx gy resources... uniforms` | Runs a compiled compute pipeline: binding 0 is the uniforms, then the textures, buffers and the shared bilinear sampler in order |
+| `output pipeline bytes gx gy` | From now on, each finished frame goes through a compiled compute pipeline (binding 0 the frame, binding 1 a storage buffer of `bytes` bytes) and that buffer is what reaches the encoder; hd uses it to send 4:2:0 YUV |
 | `draw pipeline target clear vertices instances resources... uniforms` | Runs a compiled render pipeline into texture `target`, premultiplied over, with the same bindings |
 | `draw texture id transform` | Draws texture `id` as an image in the scene being built |
 | end of list | Renders the frame's own scene to the output and reads it back |

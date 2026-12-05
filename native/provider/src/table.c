@@ -20,6 +20,7 @@ int32_t canvas_flush(void *self);
 int32_t canvas_image(void *self, const uint8_t *bytes, size_t bytes_len, float *size, size_t size_len);
 int32_t canvas_timings(void *self, double *out, size_t out_len);
 int32_t canvas_compile(void *self, const uint8_t *wgsl, size_t wgsl_len, uint8_t *message, size_t message_len);
+int32_t canvas_output(void *self, int32_t pipeline, uint32_t bytes, uint32_t groups_x, uint32_t groups_y);
 
 void *media_create(void);
 void media_destroy(void *self);
@@ -58,6 +59,7 @@ static const hd_Gpu GPU = {
     .image = canvas_image,
     .timings = canvas_timings,
     .compile = canvas_compile,
+    .output = canvas_output,
 };
 
 static const hd_Media MEDIA = {
