@@ -2,9 +2,11 @@
 ## rendering. Findings name the source, the id, the time, what was expected
 ## and what to change.
 
+use pkg.geom.Rect
 use pkg.native.Shaper
+use pkg.resolve.{Inspection, Placed, Resolver}
 use pkg.time.Time
-use pkg.video.Video
+use pkg.video.{Check, Video}
 
 @derive(Eq, Debug)
 pub enum Severity:
@@ -26,14 +28,329 @@ pub struct Finding:
 pub struct Coverage:
     pub times: List[Time]
 
-## Static checks: ids, ranges, durations, invalid nodes at key times.
+# How far a box may poke past a limit, in pixels, before it counts.
+SLACK := 0.5
+
+## Static checks: the video's shape, and every key time resolving without
+## an invalid node or a name used twice.
 pub fn preflight(video: &Video) -> List[Finding] $ Shaper:
-    panic("todo")
+    let mut findings: List[Finding] = []
+    if video.duration.flicks <= 0:
+        findings.push(
+            Finding {
+                severity: .Error,
+                check: "duration",
+                time: .None,
+                expected: "a duration above zero",
+                actual: "${video.duration.seconds()} s",
+                fix: "give Video::new a positive duration",
+            },
+        )
+    if video.picture.duration.flicks > video.duration.flicks:
+        findings.push(
+            Finding {
+                severity: .Warning,
+                check: "duration",
+                time: .None,
+                expected: "the picture to fit the video's ${video.duration.seconds()} s",
+                actual: "${video.picture.duration.seconds()} s of picture",
+                fix: "lengthen the video or trim the clip; the end is cut off",
+            },
+        )
+    let mut resolver = Resolver::new()
+    for t in key_times(video):
+        match inspect(&mut resolver, video, t):
+            .Ok(seen) =>
+                for name in seen.repeated:
+                    findings.push(
+                        Finding {
+                            severity: .Error,
+                            check: "unique ids",
+                            id: name,
+                            time: .Some(t),
+                            expected: "one node called \"$name\"",
+                            actual: "more than one",
+                            fix: "give each node its own id; checks find nodes by id",
+                        },
+                    )
+            .Err(message) =>
+                findings.push(
+                    Finding {
+                        severity: .Error,
+                        check: "resolves",
+                        time: .Some(t),
+                        expected: "a frame that can be drawn",
+                        actual: message,
+                        fix: "fix the node the message names",
+                    },
+                )
+    findings
 
-## The video's declared checks at the times that matter for each.
+## The video's declared checks at the times that matter for each, after
+## preflight's.
 pub fn verify(video: &Video) -> (List[Finding], Coverage) $ Shaper:
-    panic("todo")
+    let mut findings = preflight(video)
+    times := key_times(video)
+    let mut resolver = Resolver::new()
+    let mut seen: List[Inspection] = []
+    for t in times:
+        match inspect(&mut resolver, video, t):
+            .Ok(found) => seen.push(found)
+            .Err(_) => pass
+    for check in video.checks:
+        findings.extend(run(check, video, &seen))
+    (findings, Coverage { times })
 
-## Times worth inspecting: cuts, cue edges, first and last samples, morph ends.
+## Times worth inspecting: the first and last frames, and every quarter
+## second between them, so moving content is caught mid-motion.
 pub fn key_times(video: &Video) -> List[Time]:
-    panic("todo")
+    frames := video.rate.frames_in(video.duration)
+    if frames <= 0:
+        return []
+    let mut times: List[Time] = []
+    step := video.rate.frames_in(Time { flicks: 705600000 / 4 })
+    let i = 0
+    while i < frames:
+        times.push(video.rate.at(i))
+        i += if step > 0: step else: 1
+    last := video.rate.at(frames - 1)
+    if !times.contains(&last):
+        times.push(last)
+    times
+
+fn inspect(resolver: &mut Resolver, video: &Video, t: Time) -> Result[Inspection, string] $ Shaper:
+    index := video.rate.frames_in(t)
+    node := video.picture.sample(t, .Some(video.rate), index)
+    match resolver.inspect(&node, t):
+        .Ok(found) => .Ok(found)
+        .Err(error) => .Err("$error")
+
+fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding]:
+    let mut out: List[Finding] = []
+    canvas := Rect { width: video.target.width, height: video.target.height }
+    match check:
+        .NoMissingGlyphs =>
+            for s in seen:
+                for missing in s.missing_glyphs:
+                    out.push(
+                        Finding {
+                            severity: .Error,
+                            check: "no missing glyphs",
+                            time: .Some(s.time),
+                            expected: "a glyph for every character",
+                            actual: "no font has \"$missing\"",
+                            fix: "add a font that covers it to the video's FontSet, or change the text",
+                        },
+                    )
+                    break
+        .TextInsideCanvas => out.extend(texts_inside(seen, canvas, "text inside canvas"))
+        .TextInsideSafeArea =>
+            out.extend(texts_inside(seen, video.target.safe(), "text inside safe area"))
+        .NoOverlap(a, b) =>
+            for s in seen:
+                match (s.named.get(a), s.named.get(b)):
+                    (.Some(x), .Some(y)) if overlap(x.paint, y.paint) =>
+                        out.push(
+                            Finding {
+                                severity: .Error,
+                                check: "no overlap",
+                                id: "$a, $b",
+                                time: .Some(s.time),
+                                expected: "\"$a\" and \"$b\" apart",
+                                actual: "they overlap at ${describe(intersection(x.paint, y.paint))}",
+                                fix: "move or shrink one of them",
+                            },
+                        )
+                        break
+                    _ => pass
+        .StableLayout(id) =>
+            let first: Placed? = .None
+            for s in seen:
+                match s.named.get(id):
+                    .Some(p) =>
+                        match first:
+                            .None => first = .Some(p)
+                            .Some(f) if !same_size(f.layout, p.layout) =>
+                                out.push(
+                                    Finding {
+                                        severity: .Error,
+                                        check: "stable layout",
+                                        id,
+                                        time: .Some(s.time),
+                                        expected: "the box ${describe(f.layout)} throughout",
+                                        actual: describe(p.layout),
+                                        fix: "animate paint (translate, scale, opacity), not layout sizes",
+                                    },
+                                )
+                                break
+                            _ => pass
+                    .None => pass
+        .ChartLabelsDoNotOverlap(id) =>
+            for s in seen:
+                let mut names: List[string] = []
+                let mut boxes: List[Rect] = []
+                for (name, p) in s.named:
+                    if is_label(*name, id):
+                        names.push(*name)
+                        boxes.push(p.paint)
+                let clash: string? = .None
+                for i in 0..boxes.len():
+                    for j in (i + 1)..boxes.len():
+                        if clash.is_none() && overlap(boxes[i], boxes[j]):
+                            clash = .Some("${names[i]} and ${names[j]}")
+                match clash:
+                    .Some(pair) =>
+                        out.push(
+                            Finding {
+                                severity: .Error,
+                                check: "chart labels do not overlap",
+                                id,
+                                time: .Some(s.time),
+                                expected: "every label clear of the others",
+                                actual: "$pair overlap",
+                                fix: "widen the chart, shorten the labels, or use fewer categories",
+                            },
+                        )
+                        break
+                    .None => pass
+        .ChartDomainContainsData(id) =>
+            for s in seen:
+                let .Some(plot) = s.named.get("$id/plot") else:
+                    continue
+                let outside: string? = .None
+                for (name, p) in s.named:
+                    if (
+                        outside.is_none()
+                        && name.starts_with("$id/bar:")
+                        && !inside(p.paint, plot.paint)
+                    ):
+                        outside = .Some(*name)
+                match outside:
+                    .Some(bar) =>
+                        out.push(
+                            Finding {
+                                severity: .Error,
+                                check: "chart domain contains data",
+                                id: bar,
+                                time: .Some(s.time),
+                                expected: "every bar inside the plot area",
+                                actual: "it reaches past the domain",
+                                fix: "raise the chart's domain to cover the data",
+                            },
+                        )
+                        break
+                    .None => pass
+        other =>
+            out.push(
+                Finding {
+                    severity: .Warning,
+                    check: debug(other),
+                    time: .None,
+                    expected: "this check to run",
+                    actual: "it isn't implemented yet",
+                    fix: "nothing to change in the video; the check is skipped",
+                },
+            )
+    out
+
+## Each text box outside `area`, once per text.
+fn texts_inside(seen: &List[Inspection], area: Rect, name: string) -> List[Finding]:
+    let mut out: List[Finding] = []
+    let mut reported: List[string] = []
+    for s in seen:
+        for text in s.texts:
+            if inside(text.paint, area) || reported.contains(&text.content):
+                continue
+            reported.push(text.content)
+            out.push(
+                Finding {
+                    severity: .Error,
+                    check: name,
+                    id: text.path,
+                    time: .Some(s.time),
+                    expected: "\"${text.content}\" inside ${describe(area)}",
+                    actual: "its box is ${describe(text.paint)}",
+                    fix: "move it in, give it a max_width, or make it smaller",
+                },
+            )
+    out
+
+fn is_label(name: string, chart: string) -> bool:
+    name.starts_with("$chart/label:") || name.starts_with("$chart/value:")
+
+fn inside(inner: Rect, outer: Rect) -> bool:
+    (
+        inner.x >= outer.x - SLACK
+        && inner.y >= outer.y - SLACK
+        && inner.x + inner.width <= outer.x + outer.width + SLACK
+        && inner.y + inner.height <= outer.y + outer.height + SLACK
+    )
+
+fn overlap(a: Rect, b: Rect) -> bool:
+    (
+        a.x < b.x + b.width - SLACK
+        && b.x < a.x + a.width - SLACK
+        && a.y < b.y + b.height - SLACK
+        && b.y < a.y + a.height - SLACK
+    )
+
+fn intersection(a: Rect, b: Rect) -> Rect:
+    x := a.x.max(b.x)
+    y := a.y.max(b.y)
+    Rect {
+        x,
+        y,
+        width: (a.x + a.width).min(b.x + b.width) - x,
+        height: (a.y + a.height).min(b.y + b.height) - y,
+    }
+
+fn same_size(a: Rect, b: Rect) -> bool:
+    (a.width - b.width).abs() <= SLACK && (a.height - b.height).abs() <= SLACK
+
+fn describe(r: Rect) -> string:
+    "(${r.x.to_fixed(0)}, ${r.y.to_fixed(0)}) ${r.width.to_fixed(0)}×${r.height.to_fixed(0)}"
+
+tests:
+    use pkg.node.{Node, canvas, rect}
+    use pkg.prelude.{Color, FontSet, Rate, Target}
+    use pkg.time.{Frame, sec}
+
+    fn boxes() -> Node $ Frame:
+        canvas(
+            100.0,
+            100.0,
+            [
+                rect(0.0, 0.0, 50.0, 50.0, Color::white()).id("a"),
+                rect(40.0, 40.0, 50.0, 50.0, Color::white()).id("b"),
+            ],
+        )
+
+    fn overlapping() -> Video:
+        Video::new(
+            Target::sized(200.0, 200.0),
+            Rate::new(30, 1),
+            sec(1),
+            Color::black(),
+            FontSet::bundled(),
+        )
+            .scene(boxes)
+            .verify([Check::no_overlap("a", "b")])
+
+    it("samples the first and last frames and every quarter second"):
+        times := key_times(&overlapping())
+        assert_equal(times.len(), 5)
+        assert_equal(times[0], Time::zero())
+
+    it("tells overlapping boxes apart from touching ones"):
+        assert(
+            overlap(
+                Rect { width: 10.0, height: 10.0 },
+                Rect { x: 5.0, y: 5.0, width: 10.0, height: 10.0 },
+            ),
+        )
+        assert(
+            !overlap(
+                Rect { width: 10.0, height: 10.0 },
+                Rect { x: 10.0, width: 10.0, height: 10.0 },
+            ),
+        )

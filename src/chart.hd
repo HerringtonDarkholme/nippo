@@ -1,8 +1,9 @@
 ## Data: typed tables, scales and charts. Values stay apart from the
 ## coordinates they animate to, and keep their source for checks.
 
+use pkg.geom.Point
 use pkg.style.Color
-use pkg.node.{Node, NumberFormat}
+use pkg.node.{Node, NumberFormat, canvas, number, rect, text}
 
 @derive(Eq, Debug)
 pub enum Column:
@@ -25,7 +26,25 @@ impl Table:
         # Equal lengths are checked here; preparation validates first.
         Table { columns }
     pub fn rows(&self) -> usize:
-        panic("todo")
+        if self.columns.is_empty():
+            return 0
+        match self.columns[0]:
+            .Text(_, values) => values.len()
+            .Numbers(_, values) => values.len()
+    ## The text column named `name`, or nothing.
+    pub fn texts(&self, name: string) -> List[string]?:
+        for c in self.columns:
+            match c:
+                .Text(n, values) if n == name => return .Some(values)
+                _ => pass
+        .None
+    ## The number column named `name`, or nothing.
+    pub fn numbers(&self, name: string) -> List[f64]?:
+        for c in self.columns:
+            match c:
+                .Numbers(n, values) if n == name => return .Some(values)
+                _ => pass
+        .None
 
 ## A bar chart keyed by a column of unique categories.
 @derive(Eq, Debug)
@@ -63,5 +82,140 @@ impl BarChart:
     pub fn reveal(self, progress: f64) -> BarChart:
         BarChart { ...self, reveal: progress }
     ## The chart as content: keyed marks, axes and labels.
+    ## The plot area is named `plot`, each bar `bar:KEY`, its value label `value:KEY` and its
+    ## category label `label:KEY`, so checks can find them.
     pub fn node(&self) -> Node:
-        panic("todo")
+        categories := self.table.texts(self.category).unwrap_or([])
+        values := self.table.numbers(self.value).unwrap_or([])
+        keys := match self.table.texts(self.key):
+            .Some(k) => k
+            .None => categories
+        n := if categories.len() < values.len(): categories.len() else: values.len()
+        let high = self.high
+        if high <= self.low:
+            for v in values:
+                high = high.max(v)
+            if high <= self.low:
+                high = self.low + 1.0
+        # The plot area, inside room for labels and titles.
+        left := 140.0
+        top := 50.0
+        bottom := if self.x_title.is_empty(): 50.0 else: 100.0
+        plot_w := (self.width - left - 20.0).max(1.0)
+        plot_h := (self.height - top - bottom).max(1.0)
+        scale := Scale { low: self.low, high, top, height: plot_h }
+        muted := Color { r: 0.58, g: 0.64, b: 0.72 }
+        faint := Color { r: 1.0, g: 1.0, b: 1.0, a: 0.1 }
+        # The plot area, named so checks can hold the bars to it.
+        let mut marks: List[Node] = [
+            rect(left, top, plot_w, plot_h, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }).id("plot"),
+        ]
+        # Gridlines and tick labels at round steps.
+        step := nice_step((high - self.low) / 5.0)
+        let tick = (self.low / step).ceil() * step
+        while tick <= high + step * 0.001:
+            y := scale.y(tick)
+            marks.push(rect(left, y - 1.0, plot_w, 2.0, faint))
+            marks.push(
+                number(tick, format=NumberFormat::integer(), size=24.0, color=muted)
+                    .center_in(70.0, 30.0)
+                    .translate(left - 84.0, y - 15.0),
+            )
+            tick += step
+        # The baseline.
+        base := scale.y(self.low.max(0.0).min(high))
+        marks.push(rect(left, base - 1.5, plot_w, 3.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.35 }))
+        slot := plot_w / f64(if n > 1: n else: 1)
+        bar_w := slot * 0.62
+        grown := clamp(self.reveal, 0.0, 1.0)
+        shown := clamp((self.reveal - 0.75) / 0.25, 0.0, 1.0)
+        for i in 0..n:
+            # Not clamped: a value past the domain shows, and checks catch it.
+            v := values[i].max(self.low)
+            x := left + slot * f64(i) + (slot - bar_w) / 2.0
+            full := base - scale.y(v)
+            h := full * grown
+            if h > 0.5:
+                marks.push(
+                    rect(x, base - h, bar_w, h, self.color, radius=(bar_w * 0.12).min(h / 2.0))
+                        .id("bar:${keys[i]}"),
+                )
+            match self.labels:
+                .Some(format) =>
+                    marks.push(
+                        number(
+                            values[i],
+                            format=format,
+                            size=28.0,
+                            weight=700.0,
+                            color=Color::white(),
+                        )
+                            .center_in(slot, 36.0)
+                            .translate(left + slot * f64(i), base - full - 44.0)
+                            .opacity(shown)
+                            .id("value:${keys[i]}"),
+                    )
+                .None => pass
+            marks.push(
+                text(categories[i], size=26.0, color=muted)
+                    .center_in(slot, 36.0)
+                    .translate(left + slot * f64(i), base + 10.0)
+                    .id("label:${keys[i]}"),
+            )
+        if !self.x_title.is_empty():
+            marks.push(
+                text(self.x_title, size=26.0, weight=600.0, color=muted)
+                    .center_in(plot_w, 36.0)
+                    .translate(left, self.height - 44.0),
+            )
+        if !self.y_title.is_empty():
+            marks.push(
+                text(self.y_title, size=26.0, weight=600.0, color=muted)
+                    .center_in(plot_h, 36.0)
+                    .rotate(-1.5707963267948966, about=.Some(Point { x: plot_h / 2.0, y: 18.0 }))
+                    .translate(-plot_h / 2.0 + 18.0, top + plot_h / 2.0 - 18.0),
+            )
+        canvas(self.width, self.height, marks)
+
+## Values to heights in the plot area.
+struct Scale:
+    low: f64
+    high: f64
+    top: f64
+    height: f64
+
+impl Scale:
+    fn y(&self, v: f64) -> f64:
+        self.top + self.height * (1.0 - (v - self.low) / (self.high - self.low))
+
+fn clamp(v: f64, low: f64, high: f64) -> f64:
+    if v < low: low else if v > high: high else: v
+
+## A round step near `raw`: 1, 2 or 5 times a power of ten.
+fn nice_step(raw: f64) -> f64:
+    if raw <= 0.0:
+        return 1.0
+    magnitude := 10.0.powf(raw.log10().floor())
+    unit := raw / magnitude
+    if unit <= 1.0:
+        magnitude
+    else if unit <= 2.0:
+        2.0 * magnitude
+    else if unit <= 5.0:
+        5.0 * magnitude
+    else:
+        10.0 * magnitude
+
+tests:
+    it("counts rows and finds columns by name"):
+        t := Table::columns(
+            [Column::text("day", ["Mon", "Tue"]), Column::numbers("jobs", [1.0, 2.0])],
+        )
+        assert_equal(t.rows(), 2)
+        assert_equal(t.numbers("jobs"), .Some([1.0, 2.0]))
+        assert_equal(t.texts("jobs"), .None)
+
+    it("picks round tick steps"):
+        assert_equal(nice_step(28.0), 50.0)
+        assert_equal(nice_step(19.0), 20.0)
+        assert_equal(nice_step(0.3), 0.5)

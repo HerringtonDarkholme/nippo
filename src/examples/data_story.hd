@@ -78,6 +78,7 @@ fn scene(p: Props, a: Prepared, target: Target) -> Node $ Frame:
                 weight=700.0,
                 color=Color::white(),
                 max_width=safe.width,
+                align=.Center,
             ),
             plot,
             number(

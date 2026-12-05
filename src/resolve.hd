@@ -37,6 +37,18 @@ pub struct Inspection:
     pub missing_glyphs: List[string] = []
     ## Text whose lines exceed its `max_lines`.
     pub overflowing: List[string] = []
+    ## Every text node that showed, with where it painted.
+    pub texts: List[Shown] = []
+    ## Names given to more than one node in this sample.
+    pub repeated: List[string] = []
+
+## A text node as an inspection saw it.
+@derive(Eq, Debug)
+pub struct Shown:
+    pub content: string
+    pub paint: Rect
+    ## The names of the named nodes around it, outermost first.
+    pub path: string
 
 @derive(Eq, Debug)
 pub struct Placed:
@@ -69,6 +81,10 @@ impl Picture:
 pub struct Resolver:
     shaped: Map[string, Shaped] = {}
     pictures: Map[string, Picture] = {}
+    ## Set while inspecting: what the walk records, and the names around
+    ## the node being walked.
+    found: Inspection? = .None
+    path: List[string] = []
 
 impl Resolver:
     pub fn new() -> Resolver:
@@ -86,8 +102,34 @@ impl Resolver:
         self.walk(node, Affine::identity(), Size {}, &mut ops)?
         .Ok(Program { background, ops })
 
+    ## Walks `node` as drawing would and records named nodes, text and
+    ## missing glyphs. Named nodes inside named nodes are recorded by
+    ## path: `chart/label:Mon`.
     pub fn inspect(&mut self, node: &Node, time: Time) -> Result[Inspection, ResolveError] $ Shaper:
-        panic("todo: inspection for checks")
+        self.found = .Some(Inspection { time })
+        self.path = []
+        let mut ops: List[Op] = []
+        walked := self.walk(node, Affine::identity(), Size {}, &mut ops)
+        found := self.found.unwrap_or(Inspection { time })
+        self.found = .None
+        walked?
+        .Ok(found)
+
+    ## Records a text node an inspection walked past: where it painted, and
+    ## the characters no font had a glyph for.
+    fn note_text(&mut self, text: &TextNode, shaped: &Shaped, transform: Affine):
+        let mut found = self.found.unwrap_or(Inspection { time: Time::zero() })
+        paint := transformed(extent(shaped, text), transform)
+        found.texts.push(Shown { content: text.content, paint, path: self.path.join("/") })
+        for g in shaped.glyphs:
+            if g.id == 0:
+                rest := text.content.slice(g.offset, text.content.len())
+                first := rest.chars().next().unwrap_or(' ')
+                if !first.is_whitespace():
+                    missing := "$first"
+                    if !found.missing_glyphs.contains(&missing):
+                        found.missing_glyphs.push(missing)
+        self.found = .Some(found)
 
     fn picture(&self, name: string) -> Result[Picture, ResolveError]:
         match self.pictures.get(name):
@@ -118,6 +160,8 @@ impl Resolver:
                             transform.then(run.transform),
                         ),
                     )
+                if self.found.is_some():
+                    self.note_text(&text, &shaped, transform)
             .Code(_) => return .Err(.Unsupported("code", "#3"))
             .Image(name, width, height, _) =>
                 size := self.picture(name)?.fit(width, height)
@@ -175,7 +219,23 @@ impl Resolver:
                 ops.push(.PushClip(rounded_rect(0.0, 0.0, size.width, size.height), transform))
                 self.walk(&*child, transform, size, ops)?
                 ops.push(.PopLayer)
-            .Named(child, _) => self.walk(&*child, transform, given, ops)?
+            .Named(child, id) =>
+                if self.found.is_none():
+                    self.walk(&*child, transform, given, ops)?
+                else:
+                    start := ops.len()
+                    self.path.push(id.name)
+                    self.walk(&*child, transform, given, ops)?
+                    name := self.path.join("/")
+                    _ := self.path.pop()
+                    layout := transformed(self.bounds(&*child, given)?, transform)
+                    paint := paint_bounds(&ops.slice(start, ops.len()))
+                        .unwrap_or(Rect { x: layout.x, y: layout.y })
+                    let mut found = self.found.unwrap_or(Inspection { time: Time::zero() })
+                    if found.named.contains_key(name) && !found.repeated.contains(&name):
+                        found.repeated.push(name)
+                    found.named[name] = Placed { layout, paint }
+                    self.found = .Some(found)
             .Shaded(shader) => self.shade(&shader, transform, given, ops)?
             .Blended(child, blend) =>
                 ops.push(.PushBlend(blend))
