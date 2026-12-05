@@ -391,7 +391,16 @@ The skeleton in `src/` type-checks these signatures, and `src/examples/` holds t
 
     The plain vector path did not slow down.
   - **What it costs:** skipping the compute pass leaves the nested case at 266 fps. So about 1.6 ms a frame is the extra Vello render per scope, and 0.9 ms is the blur. Precomputing weights instead of calling `exp` per tap changed nothing measurable.
-  - **Next speedups:** batch every scope at one nesting depth into a single Vello render (#8), then downsample for large radii.
+  - **Batching (#8):** decoding now collects scopes instead of drawing each at once. Every scope at one nesting depth is packed into a shared atlas, drawn by one Vello render, and blurred in one compute submission, deepest depth first. Results match the unbatched stills within 4/255. Before and after:
+
+    | Effects a frame | Before | After |
+    |---|---|---|
+    | 0 | 342–353 fps | 342–354 fps |
+    | 1 glow | 324–341 fps | 332–349 fps |
+    | 3 | 287–294 fps | 326–339 fps (encoder-bound again) |
+    | 4, one nested | 212–216 fps | 281–289 fps |
+
+    The nested case still waits 2.4 s on the GPU, because each depth costs one render. Downsampling large radii is the next lever if a scene needs it.
 - **`Time` counts flicks** (1/705,600,000 s) as an `i64`. Every common video and audio rate, NTSC rates included, lands on whole flicks. Boundaries are exact without a general rational type, and times order, add and hash as integers.
 - **No implicit conversion.** hd has no implicit `TextNode → Node`. `text(...)` returns a `Node` with a `Text` variant. `reveal_words`, `style_words` and `focus_source` are `Node` methods that reach text or code through layout and paint wrappers. Past an image operation they give an `Invalid` node, which preflight reports with a fix. This check happens at preflight, not in the type checker.
 - **Echo is a `Clip` method** (`clip.echo(count, spacing, decay, tail)`), not `Fx::echo`. The signature alone shows that echo needs a clip. `clip.fx(effect)` lifts an image effect over every sample.

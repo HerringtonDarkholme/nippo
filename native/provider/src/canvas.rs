@@ -219,8 +219,8 @@ struct Context<'a> {
 }
 
 /// Builds `scene` from an encoded display program; returns its background.
-/// Effect scopes are drawn and processed on the GPU as they're met, so their
-/// passes are queued before the frame that draws them.
+/// Effect scopes are collected while decoding and drawn at the end, a
+/// nesting depth at a time, so their passes are queued before the frame.
 fn decode(scene: &mut Scene, list: &[f32], full: Rect, context: &mut Context) -> Option<Color> {
     let mut r = Reader { numbers: list, at: 0 };
     let background = r.color()?;
@@ -228,15 +228,21 @@ fn decode(scene: &mut Scene, list: &[f32], full: Rect, context: &mut Context) ->
     if let Some(effects) = context.effects.as_mut() {
         effects.reset();
     }
-    if ops(scene, &mut r, Affine::IDENTITY, full, context)? {
+    if ops(scene, &mut r, Affine::IDENTITY, full, 0, context)? {
         return None; // an end of scope with no scope open
+    }
+    // Draw the scopes the frame collected, before the frame that shows them.
+    if let Some(effects) = context.effects.as_mut() {
+        let gpu = &mut *context.gpu;
+        effects.run(&gpu.device, &gpu.queue, &mut gpu.renderer)?;
     }
     Some(background)
 }
 
 /// Decodes operations into `scene`, each transform after `base`, until the
-/// list ends (false) or an end-of-scope op (true).
-fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, context: &mut Context) -> Option<bool> {
+/// list ends (false) or an end-of-scope op (true). `depth` counts the
+/// effect scopes around these operations.
+fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, depth: u32, context: &mut Context) -> Option<bool> {
     while r.at < r.numbers.len() {
         match r.one()? as u32 {
             1 => {
@@ -293,7 +299,7 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, context: &mu
                 let inner = Affine::scale(scale) * Affine::translate((-x, -y));
                 let mut sub = Scene::new();
                 let own = Rect::new(0.0, 0.0, width as f64, height as f64);
-                if !ops(&mut sub, r, inner, own, context)? {
+                if !ops(&mut sub, r, inner, own, depth + 1, context)? {
                     return None; // the scope never ended
                 }
                 let px = scale as f32;
@@ -309,7 +315,7 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, context: &mu
                     *context.effects = Some(Effects::new(&gpu.device)?);
                 }
                 let effects = context.effects.as_mut()?;
-                let image = effects.apply(&gpu.device, &gpu.queue, &mut gpu.renderer, &sub, width, height, effect)?;
+                let image = effects.scope(&gpu.device, &mut gpu.renderer, depth, sub, width, height, effect);
                 let place = base * transform * Affine::translate((x, y)) * Affine::scale(1.0 / scale);
                 scene.draw_image(&image, place);
             }

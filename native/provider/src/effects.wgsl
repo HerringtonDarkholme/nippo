@@ -1,5 +1,6 @@
 // Image effects on an isolated scope: a separable gaussian, then a
-// composite of the blurred halo with the source. Vello writes straight
+// composite of the blurred halo with the source. Sources of one nesting
+// depth share an atlas; each scope reads its own rectangle of it. Vello writes straight
 // alpha; blurring happens premultiplied, and the result goes back to
 // straight alpha for Vello to draw.
 
@@ -14,6 +15,9 @@ struct Params {
     strength: f32,
     has_tint: u32,
     tint: vec4<f32>,
+    // Where the scope's source sits in the shared atlas.
+    origin: vec2<i32>,
+    _pad: vec2<i32>,
     // Weight of tap k is weights[k / 4][k % 4], for k from 0 to taps,
     // already divided by the sum of all taps.
     weights: array<vec4<f32>, 48>,
@@ -44,7 +48,7 @@ fn horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
         let x = p.x - params.offset.x + k;
         if x >= 0 && x < width {
             let i = abs(k);
-            sum += params.weights[i / 4][i % 4] * premultiplied(textureLoad(source, vec2<i32>(x, p.y), 0));
+            sum += params.weights[i / 4][i % 4] * premultiplied(textureLoad(source, params.origin + vec2<i32>(x, p.y), 0));
         }
     }
     textureStore(across, p, sum);
@@ -65,7 +69,7 @@ fn vertical(@builtin(global_invocation_id) id: vec3<u32>) {
             halo += params_v.weights[i / 4][i % 4] * textureLoad(across_v, vec2<i32>(p.x, y), 0);
         }
     }
-    let src = premultiplied(textureLoad(source_v, p, 0));
+    let src = premultiplied(textureLoad(source_v, params_v.origin + p, 0));
     let tint = vec4<f32>(params_v.tint.rgb * params_v.tint.a, params_v.tint.a);
     var out = halo;
     if params_v.mode == 1u {
