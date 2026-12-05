@@ -1,0 +1,127 @@
+## Surfaces, patterns and sound (design §4): a glass card over an aurora,
+## a ring of ticks that steps on every onset, dots that ripple in from a
+## seeded scatter, beads along a path, and a level meter, all driven by
+## the sound of `assets/footage.mp4`, which plays underneath.
+
+use pkg.prelude.{
+    Check,
+    Color,
+    FontSet,
+    Frame,
+    Node,
+    PrepareError,
+    Rate,
+    Target,
+    Video,
+    canvas,
+    circle,
+    hex,
+    ms,
+    now,
+    rect,
+    sec,
+    text,
+}
+use pkg.footage.{Footage, analyze_footage, prepare_footage}
+use pkg.geom.{Point, Size, polyline, rounded_rect}
+use pkg.looks.{Background, glow}
+use pkg.native.Media
+use pkg.node.group
+use pkg.patterns.{along, ring, scatter, spread}
+use pkg.prepare.Reading
+use pkg.reactive.{Reactive, reactive}
+use pkg.surface.glass
+
+pub struct Prepared:
+    pub clip: Footage
+    pub drive: Reactive
+    pub dots: List[Point]
+    pub reach: List[f64]
+
+pub fn prepare!() -> Result[Prepared, PrepareError] $ Reading + Media:
+    clip := prepare_footage!("assets/footage.mp4")?
+    analysis := analyze_footage!(&clip)?
+    dots := scatter(60, 800.0, 200.0, 34.0, seed=5)
+    reach := spread(&dots, Point { x: 400.0, y: 100.0 })
+    .Ok(Prepared { clip, drive: reactive(&analysis), dots, reach })
+
+fn ease(t: f64) -> f64:
+    u := t.max(0.0).min(1.0)
+    1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
+
+fn tick(lit: bool, kick: f64) -> Node:
+    color := if lit: hex("#fde68a") else: hex("#67e8f9").fade(0.55)
+    rect(-7.0, -34.0, 14.0, 68.0, color, radius=7.0).scale(if lit: 1.0 + 0.5 * kick else: 1.0)
+
+fn backdrop(a: &Prepared, t: f64) -> Node $ Frame:
+    beat := a.drive.beats(now())
+    kick := a.drive.pulse(now())
+    ticks := ring(24, 190.0, fn(i): tick(i == beat % 24, kick))
+    dots := a.dots
+    reach := a.reach
+    field := group(
+        [for (i, p) in dots.iter().enumerate() => circle(p.x, p.y, 9.0, hex("#a78bfa"))
+            .opacity(ease((t - 0.3 - reach[i] * 1.2) / 0.4))],
+    )
+    wave := polyline(
+        [for k in 0..41 => Point { x: f64(k) * 40.0, y: 60.0 * (f64(k) * 0.35 + t * 1.5).sin() }],
+    )
+    beads := along(&wave, 28, fn(i): rect(-10.0, -4.0, 20.0, 8.0, hex("#34d399"), radius=4.0))
+    group(
+        [
+            Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 3),
+            ticks.rotate(t * 0.15).translate(1460.0, 600.0).look(glow(10.0, 0.4 + 0.6 * kick)),
+            field.translate(1060.0, 90.0),
+            beads.translate(160.0, 930.0),
+        ],
+    )
+
+fn scene(a: &Prepared) -> Node $ Frame:
+    t := now().seconds()
+    back := backdrop(a, t)
+    card := rounded_rect(150.0, 250.0, 780.0, 500.0, 44.0)
+    level := a.drive.level(now())
+    canvas(
+        1920.0,
+        1080.0,
+        [
+            back,
+            glass(back, card),
+            text(
+                "Glass over an explicit backdrop",
+                size=58.0,
+                weight=750.0,
+                color=Color::white(),
+                max_width=640.0,
+            )
+                .translate(220.0, 320.0),
+            text(
+                "The ring steps on each onset of the footage's sound.",
+                size=30.0,
+                color=Color::white().fade(0.85),
+                max_width=640.0,
+            )
+                .translate(222.0, 500.0),
+            rect(222.0, 640.0, 636.0, 18.0, Color::white().fade(0.15), radius=9.0),
+            rect(222.0, 640.0, 18.0 + 618.0 * level, 18.0, hex("#fde68a"), radius=9.0),
+        ],
+    )
+
+pub fn video(a: Prepared) -> Video:
+    sound := a.clip.sound().gain_db(-12.0)
+    Video::new(
+        Target::landscape_1080p(),
+        Rate::new(30, 1),
+        sec(6),
+        hex("#020617"),
+        FontSet::bundled(),
+    )
+        .scene(fn(): scene(&a))
+        .audio(sound)
+        .verify(
+            [
+                Check::no_missing_glyphs(),
+                Check::text_inside_safe_area(),
+                Check::same_result_for_shuffled_frames(),
+            ],
+        )

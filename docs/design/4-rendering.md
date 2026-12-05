@@ -123,6 +123,14 @@ The recipe behind `sample` is ordinary hd over `dots`, so a variation such as pe
 
 A liquid neon reveal composes shaped words, staggered progress, an organic mask, a bright boundary rim, glow and settling motion. Changing selection, mask or treatment should produce a new look without another native effect implementation. These are image/motion recipes, not promises of fluid simulation.
 
+**Glass (built):** `glass(backdrop, shape: Outline, frost, refraction, bevel, shine, sheen, tint, light_x, light_y)` in `pkg.surface`. It clips the backdrop to the panel's bounds grown by 1.5 × frost + refraction, blurs that, and bends it along the slope of the panel's softened edge. The rim catches light from one side and shades on the other. Draw the backdrop, then the glass, then the label (`surfaces`).
+
+**Patterns (built):** `pkg.patterns` has `grid`, `ring` and `along(outline)`, which place `item(i)` copies. Items take any requirement row, so they can animate. `scatter(count, w, h, gap, seed)` gives stable seeded points; `spread(points, origin)` gives distance fractions for outward cascades. `Outline.point_at(fraction)` gives position and heading by length.
+
+**Audio-reactive drivers (built):** `reactive(analysis, attack, release)` in `pkg.reactive` smooths the loudness envelope in preparation and scales it to a peak of 1. `level(t)`, `beats(t)` (onsets so far) and `pulse(t, decay)` are pure functions of time.
+
+**Clips bound paint:** a subtree under `clip_path` paints only inside the clip's bounds. A scope's region honors this, so clipping a large input before an expensive shader shrinks the work.
+
 A glass panel takes an explicit same-time background value and region. Reuse the same backdrop branch in the scene, then composite the panel label afterward to keep it sharp. Reject cycles; never read whichever pixels happened to be drawn earlier. The supplied prism/page-curl examples are references for these kinds of treatments. [Prism demo source](https://github.com/GoogleChromeLabs/css-web-ui-demos/blob/main/html-in-canvas/public/demos/fluid-prism-text.html), [deformation source](https://github.com/GoogleChromeLabs/css-web-ui-demos/blob/main/html-in-canvas/public/js/webgl-deformable-page.js).
 
 Depth is introduced as bounded shot capability: `ProductShot::turntable(model, duration=sec(5), turn=Angle::degrees(60), lighting=.Softbox)` rotates the subject with fixed framing; camera orbit is a separately named operation. Document model normalization, supported materials and alpha. Product shots remain ordinary timed visuals that can be captioned, masked and retimed.

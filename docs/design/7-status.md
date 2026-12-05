@@ -4,6 +4,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 ## Built
 
+- Glass, patterns and audio-reactive drivers (`surfaces`: glass over an aurora, a ring stepping on onsets, a seeded scatter rippling in, beads along a path, a level meter; 110–146 fps). Scope regions honor clips.
 - Transitions (`transitions`): whip pan over a directional `smear`, film burn, prism split and page curl, each a `Transition.With` in `pkg.transitions` (202 fps over the lab).
 - Linear light for effects: with `ColorPipeline::LinearToSdr`, load decodes sRGB, effects (blur, glow, masks, shaders) work in linear light, and store encodes it again; `working(c)` converts color parameters and `display(c)` grades as displayed (the film finish). Vello's own vector blending stays sRGB. fx-1 309–321 fps.
 - Text morphs: matched words glide, the rest fade, exact ends (`sentence`); `shift_words` moves words after layout.
@@ -24,7 +25,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 - The integration gate (`gate`): chapter 1's `headline` and chapter 3's `emphasized_headline`, reused with other props and clocks, retimed by a speed ramp and echoed, glow and mask in both orders, a particle assembly from the title's fill, a film finish under captions that stay sharp. Shuffled-order sampling gives identical programs.
 
-All thirteen projects render and pass their checks.
+All fourteen projects render and pass their checks.
 
 ## In progress
 
@@ -55,6 +56,7 @@ Scenes without effects stay within 5% of the vector-only path. Measure preparati
 - `style_words(scale=...)` scales a word about its center without reflow, so a long emphasized word can close the space before it. A spacing-aware emphasis is a recipe to add, not a change to the primitive.
 - `social` is GPU-bound at about 150 fps: its film finish takes the whole portrait frame, aurora included.
 - Depth for geometry, then meshes and product shots.
+- `check` doesn't compile WGSL: a kernel that fails to compile (a reserved word, say) passes `check` and fails at the first render. Compile every distinct kernel during preflight.
 
 ## Milestones
 

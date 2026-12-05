@@ -1,0 +1,72 @@
+## Surfaces (design §4 "Liquid text, glass and depth"): glass over an
+## explicit backdrop. The panel never reads whatever happened to be drawn
+## before it: the scene passes the same backdrop node it draws, the panel
+## blurs and bends that, and the label goes on top afterward, sharp.
+
+use pkg.geom.{Outline, rounded_rect}
+use pkg.looks.blur
+use pkg.node.{Node, path, shader}
+use pkg.style.{Color, Paint}
+
+## Inputs: 0 the frosted backdrop, 1 the panel's shape, 2 the shape
+## softened by the bevel. The softened edge's slope is the lens normal:
+## the backdrop bends along it by `param(0)` units, light catches the rim
+## facing `param(4..5)`, and the glass is tinted `param(6..9)`.
+pub let GLASS: string = """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let cover = input(1, p).a;
+    if cover <= 0.0 { return vec4<f32>(0.0); }
+    let h = 1.5;
+    let gx = input(2, p + vec2<f32>(h, 0.0)).a - input(2, p - vec2<f32>(h, 0.0)).a;
+    let gy = input(2, p + vec2<f32>(0.0, h)).a - input(2, p - vec2<f32>(0.0, h)).a;
+    // The slope, per bevel width: about 1 across the rim, 0 inside.
+    let n = vec2<f32>(gx, gy) / (2.0 * h) * param(1) * SCALE;
+    let bent = input(0, p + n * param(0) * SCALE);
+    let light = normalize(vec2<f32>(param(4), param(5)));
+    let lit = clamp(dot(n, -light), 0.0, 1.0);
+    let shade = clamp(dot(n, light), 0.0, 1.0);
+    let tint = vec4<f32>(working(vec3<f32>(param(6), param(7), param(8))), 1.0) * param(9);
+    var c = bent * (1.0 - param(9)) + tint * bent.a;
+    c = vec4<f32>(c.rgb * (1.0 - 0.25 * shade) + vec3<f32>(1.0) * lit * param(2), c.a);
+    c = vec4<f32>(c.rgb + vec3<f32>(param(3)), c.a);
+    return clamp(c, vec4<f32>(0.0), vec4<f32>(1.0)) * cover;
+}
+"""
+
+## A glass panel the shape of `shape` over `backdrop`. Only the part of
+## the backdrop the panel can see, its bounds grown by the blur and the
+## bend, is frosted, so a small panel over a full frame stays cheap: frosted by `frost`
+## units of blur, bent by up to `refraction` units across a `bevel`-wide
+## rim, a highlight of `shine` where light from `light_x, light_y` meets
+## the rim, a `sheen` lift, and `tint` laid over at its alpha. Draw the
+## backdrop first, then this, then the panel's content.
+pub fn glass(
+    backdrop: Node,
+    shape: Outline,
+    frost: f64 = 24.0,
+    refraction: f64 = 18.0,
+    bevel: f64 = 16.0,
+    shine: f64 = 0.55,
+    sheen: f64 = 0.04,
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.08 },
+    light_x: f64 = -1.0,
+    light_y: f64 = -1.0,
+) -> Node:
+    area := shape.bounds()
+    margin := frost * 1.5 + refraction
+    seen := backdrop.clip_path(
+        rounded_rect(
+            area.x - margin,
+            area.y - margin,
+            area.width + 2.0 * margin,
+            area.height + 2.0 * margin,
+        ),
+    )
+    frosted := if frost > 0.0: seen.look(blur(frost)) else: seen
+    panel := path(shape, Paint.Solid(Color::white()))
+    soft := panel.look(blur(bevel / 2.0))
+    shader(
+        GLASS,
+        [frosted, panel, soft],
+        params=[refraction, bevel, shine, sheen, light_x, light_y, tint.r, tint.g, tint.b, tint.a],
+    )

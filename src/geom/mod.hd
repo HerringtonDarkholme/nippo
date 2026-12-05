@@ -247,6 +247,39 @@ impl Outline:
             break
         Outline { segments: out, even_odd: self.even_odd }
 
+    ## Where the outline is after `fraction` of its length, and its heading
+    ## there in radians (0 points right, positive turns toward +y).
+    pub fn point_at(&self, fraction: f64) -> (Point, f64):
+        let left = self.length() * fraction.max(0.0).min(1.0)
+        let last = (Point { x: 0.0, y: 0.0 }, 0.0)
+        for piece in pieces(self):
+            if piece.length <= 0.0:
+                continue
+            t := if piece.length < left: 1.0 else: piece.parameter(left)
+            last = match piece.segment:
+                .Cubic(c1, c2, to) =>
+                    v := 1.0 - t
+                    dx := (
+                        3.0 * v * v * (c1.x - piece.from.x)
+                        + 6.0 * v * t * (c2.x - c1.x)
+                        + 3.0 * t * t * (to.x - c2.x)
+                    )
+                    dy := (
+                        3.0 * v * v * (c1.y - piece.from.y)
+                        + 6.0 * v * t * (c2.y - c1.y)
+                        + 3.0 * t * t * (to.y - c2.y)
+                    )
+                    (cubic_at(piece.from, c1, c2, to, t), dy.atan2(dx))
+                _ =>
+                    (
+                        lerp(piece.from, piece.to, t),
+                        (piece.to.y - piece.from.y).atan2(piece.to.x - piece.from.x),
+                    )
+            if piece.length >= left:
+                return last
+            left -= piece.length
+        last
+
     ## A box around every point and control point: the outline lies inside it.
     pub fn bounds(&self) -> Rect:
         let mut xs: List[f64] = []
@@ -498,3 +531,11 @@ tests:
         ring := ellipse(0.0, 0.0, 10.0, 10.0).and(ellipse(0.0, 0.0, 5.0, 5.0)).with_even_odd()
         assert(ring.contains(Point { x: 7.5, y: 0.0 }))
         assert(!ring.contains(Point { x: 0.0, y: 0.0 }))
+
+    it("finds points and headings along an outline"):
+        square := polyline(
+            [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 10.0, y: 10.0 }],
+        )
+        let (p, heading) = square.point_at(0.75)
+        assert_equal(p, Point { x: 10.0, y: 5.0 })
+        assert(heading > 1.57 && heading < 1.58)

@@ -619,40 +619,66 @@ fn joined(so_far: Rect?, more: Rect) -> Rect?:
 pub fn paint_bounds(ops: &List[Op]) -> Rect?:
     let found: Rect? = .None
     let depth = 0
+    # The clip in force for each open layer: paint can't land outside it.
+    let mut clips: List[Rect?] = []
+    let clip: Rect? = .None
     for op in ops:
+        let seen: Rect? = .None
         match op:
             .Isolate(region, _, transform, inputs, _) =>
                 if depth == 0:
-                    found = joined(found, transformed(region, transform))
+                    seen = .Some(transformed(region, transform))
                 depth += inputs
             .EndInput => depth -= 1
             _ if depth > 0 => pass
-            .Draw(region, _, transform, _) => found = joined(found, transformed(region, transform))
-            .Fill(outline, _, transform) =>
-                found = joined(found, transformed(outline.bounds(), transform))
+            .PushClip(outline, transform) =>
+                clips.push(clip)
+                area := transformed(outline.bounds(), transform)
+                clip = match clip:
+                    .Some(outer) => .Some(overlap(outer, area))
+                    .None => .Some(area)
+            .PushLayer(_) => clips.push(clip)
+            .PushBlend(_) => clips.push(clip)
+            .PopLayer =>
+                clip = match clips.pop():
+                    .Some(outer) => outer
+                    .None => .None
+            .Draw(region, _, transform, _) => seen = .Some(transformed(region, transform))
+            .Fill(outline, _, transform) => seen = .Some(transformed(outline.bounds(), transform))
             .Stroke(outline, style, _, transform) =>
                 half := style.width / 2.0
-                found = joined(
-                    found,
-                    transformed(outline.bounds().grow(half, half, half, half), transform),
-                )
+                seen = .Some(transformed(outline.bounds().grow(half, half, half, half), transform))
             .Glyphs(_, size, glyphs, _, transform) =>
                 let k = 0
                 while k + 2 < glyphs.len():
                     x := f64(glyphs[k + 1])
                     y := f64(glyphs[k + 2])
                     cell := Rect { x, y: y - size, width: size, height: size * 1.5 }
-                    found = joined(found, transformed(cell, transform))
+                    seen = joined(seen, transformed(cell, transform))
                     k += 3
             .Image(_, width, height, transform) =>
-                found = joined(found, transformed(Rect { width, height }, transform))
+                seen = .Some(transformed(Rect { width, height }, transform))
             .Footage(_, _, _, _, size, transform) =>
-                found = joined(
-                    found,
+                seen = .Some(
                     transformed(Rect { width: size.width, height: size.height }, transform),
                 )
             _ => pass
+        match (seen, clip):
+            (.Some(area), .Some(limit)) =>
+                cut := overlap(area, limit)
+                if cut.width > 0.0 && cut.height > 0.0:
+                    found = joined(found, cut)
+            (.Some(area), .None) => found = joined(found, area)
+            _ => pass
     found
+
+## Where `a` and `b` overlap; empty (zero size) when they don't.
+fn overlap(a: Rect, b: Rect) -> Rect:
+    x := a.x.max(b.x)
+    y := a.y.max(b.y)
+    right := (a.x + a.width).min(b.x + b.width)
+    bottom := (a.y + a.height).min(b.y + b.height)
+    Rect { x, y, width: (right - x).max(0.0), height: (bottom - y).max(0.0) }
 
 ## Pixels per unit for a scope drawn under `t`: the transform's area scale,
 ## kept to textures no larger than 4096 pixels a side.
