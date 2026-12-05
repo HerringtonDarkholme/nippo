@@ -162,6 +162,11 @@ fn cubic(a: f64, b: f64, s: f64) -> f64:
 
 ## y where x is `x`, found by bisection on the curve's parameter.
 fn bezier_at(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64:
+    # The ends are exact: bisection alone stops a hair inside them.
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
     let low = 0.0
     let high = 1.0
     for _ in 0..40:
@@ -337,6 +342,12 @@ impl TimeMap:
         .Then(box(self), box(next))
 
 tests:
+    it("eases a Bézier exactly from 0 to 1"):
+        curve := Ease::bezier(0.16, 1.0, 0.30, 1.0)
+        assert_equal(curve.apply(0.0), 0.0)
+        assert_equal(curve.apply(-0.5), 0.0)
+        assert_equal(curve.apply(1.0), 1.0)
+
     it("puts every 30 fps frame on a whole flick"):
         rate := Rate::new(30, 1)
         assert_equal(rate.frame(), Time { flicks: 23520000 })

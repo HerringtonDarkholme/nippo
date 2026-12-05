@@ -1,0 +1,189 @@
+## Scene 04, Surfaces and sound (design spec §4, "04"). Times are milliseconds
+## from the scene's start.
+##
+## A blue-to-lime ribbon moves across the Ink; a glass panel over it
+## frosts and bends it at its rim; twelve bars inside count the kicks. The
+## kick's analytic envelope (`score.pulse`) drives the panel's scale, blur,
+## bend and rim, and the bars. A Paper burn from the right hands over to
+## Scene 05.
+
+use pkg.prelude.{Child, Color, Drawing, Point, PrepareError}
+use pkg.geom.ellipse
+use pkg.looks.blur
+use pkg.node.{Build, Node, add, group, path, rect}
+use pkg.prepare.Preparing
+use pkg.style.{Paint, Stop}
+use pkg.examples.construct.kit
+use pkg.examples.construct.score
+
+## What this scene prepares once: each beat bar's reach, `30 + 42 h(j, 0)`.
+pub struct Assets:
+    pub reach: List[f64]
+
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    .Ok(Assets { reach: [for j in 0..12 => 30.0 + 42.0 * kit.h(kit.seed(4), u64(j), 0)] })
+
+# The ground and the ribbon, one opaque kernel: Ink with its vignette, the
+# ribbon over it (centre `700 − 260q + 90 sin(2πq − 0.8τ)`, half-width
+# `110 + 70 sin²(πq)`, a gaussian cross-section of 0.55 times
+# `param(3)`), and a fixed faint grain. `param(0..1)` place the node's
+# origin on the canvas, `param(2)` is τ in seconds.
+let RIBBON: string = """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let at = unit(p) + vec2<f32>(param(0), param(1));
+    let q = at.x / 1920.0;
+    let center = 700.0 - 260.0 * q + 90.0 * sin(6.2831853 * q - 0.8 * param(2));
+    let s = sin(3.1415927 * q);
+    let k = (at.y - center) / (110.0 + 70.0 * s * s);
+    let a = clamp(0.55 * exp(-k * k) * param(3), 0.0, 1.0);
+    let blue = vec3<f32>(0.4824, 0.5804, 0.9373);
+    let white = vec3<f32>(0.9569, 0.9647, 0.9373);
+    let lime = vec3<f32>(0.7725, 0.9569, 0.4039);
+    var paint = mix(blue, white, clamp(q / 0.55, 0.0, 1.0));
+    if q > 0.55 { paint = mix(white, lime, clamp((q - 0.55) / 0.45, 0.0, 1.0)); }
+    let r = length(at - vec2<f32>(960.0, 540.0)) / 1100.0;
+    let shade = 0.08 * clamp((r - 0.55) / 0.45, 0.0, 1.0);
+    // Composited as the other scenes' paint is, in display (sRGB) values.
+    var c = vec3<f32>(0.0431, 0.0627, 0.0902) * (1.0 - shade);
+    c = mix(c, paint, a);
+    let grain = fract(sin(dot(floor(at), vec2<f32>(12.9898, 78.233))) * 43758.547);
+    c = working(mix(c, vec3<f32>(grain), 0.006));
+    return vec4<f32>(c, 1.0);
+}
+"""
+
+# The glass over its frosted backdrop (input 0). A rounded rectangle at
+# centre `param(0..1)`, half-size `param(2..3)`, radius `param(4)`, as a
+# signed distance d. Inside, the backdrop bends along the edge normal by
+# `param(5) exp(−|d|/12)`, takes a 0.06 White tint, a 2 px rim at
+# `param(6)` and a 1 px top-left bevel at 0.35. Outside, its shadow: the
+# card 16 down, gaussian sigma 18 at 0.25. All at opacity `param(7)`.
+let GLASS: string = """
+fn card(q: vec2<f32>) -> f32 {
+    let r = param(4);
+    let d = abs(q - vec2<f32>(param(0), param(1))) - vec2<f32>(param(2), param(3)) + vec2<f32>(r);
+    return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - r;
+}
+
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let q = unit(p);
+    let d = card(q);
+    let inside = clamp(0.5 - d * SCALE, 0.0, 1.0);
+    let below = card(q - vec2<f32>(0.0, 16.0));
+    let shadow = 0.125 * (1.0 - tanh(0.8505 * below / 18.0)) * (1.0 - inside);
+    var out = vec4<f32>(0.0, 0.0, 0.0, shadow);
+    if inside > 0.0 {
+        let e = vec2<f32>(1.0, 0.0);
+        let n = normalize(vec2<f32>(card(q + e.xy) - card(q - e.xy), card(q + e.yx) - card(q - e.yx)) + vec2<f32>(1e-6));
+        let bend = param(5) * exp(-abs(d) / 12.0);
+        let seen = source(p - n * bend * SCALE);
+        let white = vec3<f32>(0.9569, 0.9647, 0.9373);
+        // Tinted and lit in display values, as the rest of the frame is painted.
+        var c = mix(display(seen.rgb / max(seen.a, 0.0001)), white, 0.06);
+        let rim = clamp(1.5 - abs(d + 1.0) * SCALE, 0.0, 1.0);
+        c = mix(c, white, rim * param(6));
+        let facing = clamp(dot(n, vec2<f32>(-0.7071, -0.7071)), 0.0, 1.0);
+        let bevel = clamp(1.0 - abs(d + 2.5) * SCALE, 0.0, 1.0) * facing;
+        c = mix(c, white, bevel * 0.35);
+        out = vec4<f32>(working(c) * inside, inside) + out;
+    }
+    return out * param(7);
+}
+"""
+
+## The ground and ribbon over the canvas box at (x, y), `width` by `height`.
+fn field(x: f64, y: f64, width: f64, height: f64, tau: f64, strength: f64) -> Node:
+    Node::shader(RIBBON, [], params=[x, y, tau, strength], extent=.Fixed(width, height))
+        .translate(x, y)
+
+## A Paper disk `radius` around `at`, 160 px feathered, with a faint lime
+## rim on its edge.
+fn burn(at: Point, radius: f64) -> Child $ Build:
+    paper := kit.paper()
+    outer := radius + 80.0
+    rim := radius + 10.0
+    group:
+        path(
+            ellipse(at.x, at.y, outer, outer),
+            .Radial(
+                at,
+                outer,
+                [
+                    Stop { offset: 0.0, color: paper },
+                    Stop { offset: (radius - 80.0).max(0.0) / outer, color: paper },
+                    Stop { offset: 1.0, color: paper.fade(0.0) },
+                ],
+            ),
+        )
+        path(
+            ellipse(at.x, at.y, rim, rim),
+            .Radial(
+                at,
+                rim,
+                [
+                    Stop { offset: 0.0, color: kit.lime().fade(0.0) },
+                    Stop { offset: (radius - 10.0).max(0.0) / rim, color: kit.lime().fade(0.0) },
+                    Stop { offset: radius / rim, color: kit.lime().fade(0.12) },
+                    Stop { offset: 1.0, color: kit.lime().fade(0.0) },
+                ],
+            ),
+        )
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    t := kit.ms_now()
+    tau := t / 1000.0
+    # Kicks fall every 500 ms from the scene's start.
+    pulse := score.pulse(t - 500.0 * (t / 500.0).floor())
+    strength := (
+        1.0
+        + 0.25 * kit.progress(t, 2500.0, 500.0, kit.move())
+        - 0.25 * kit.progress(t, 3000.0, 500.0, kit.move())
+    )
+    # The glass: entering from 48 px low at 0.94, then breathing with the kick.
+    shown := kit.progress(t, 0.0, 800.0, kit.enter())
+    size := (0.94 + 0.06 * shown) * (1.0 + 0.012 * pulse)
+    center := Point { x: 1236.0, y: 524.0 + 48.0 * (1.0 - shown) }
+    sigma := 18.0 + 4.0 * pulse
+    frosted := field(616.0, 168.0, 1240.0, 712.0, tau, strength).look(blur(2.0 * sigma))
+    lit := kit.progress(t, 800.0, 400.0, kit.enter())
+    group:
+        add(field(0.0, 0.0, 1920.0, 1080.0, tau, strength))
+        add(
+            Node::shader(
+                GLASS,
+                [frosted],
+                params=[
+                    center.x,
+                    center.y,
+                    540.0 * size,
+                    276.0 * size,
+                    32.0 * size,
+                    8.0 + 4.0 * pulse,
+                    0.18 + 0.18 * pulse,
+                    shown,
+                ],
+            ),
+        )
+        for j in 0..12:
+            height := 16.0 + a.reach[j] * pulse
+            color := kit.mixed(kit.blue(), kit.lime(), f64(j) / 11.0)
+            rect(800.0 + 72.0 * f64(j), 704.0 - height, 8.0, height, color, radius=4.0).opacity(lit)
+        kit.words("120 BPM / GENERATED SCORE", kit.label(), kit.white().fade(0.8), 744.0, 288.0)
+            .opacity(lit)
+        kit.show(
+            kit.words("Light has texture.", kit.headline(), kit.white(), 144.0, 120.0),
+            t,
+            0.0,
+            duration=500.0,
+        )
+        kit.show(
+            kit.words("Motion has rhythm.", kit.body(), kit.white(), 144.0, 896.0),
+            t,
+            1200.0,
+            duration=500.0,
+        )
+        if t >= 5600.0:
+            burn(
+                Point { x: 1840.0, y: 540.0 },
+                2300.0 * kit.progress(t, 5600.0, 400.0, kit.enter()),
+            )

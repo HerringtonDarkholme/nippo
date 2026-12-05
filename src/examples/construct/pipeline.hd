@@ -1,0 +1,172 @@
+## Scene 02, How it works (design spec §4, "02"). Times are milliseconds
+## from the scene's start.
+##
+## The traveler Scene 01 peeled off runs the pipeline rail; then one
+## schematic function is shown with five previews that evaluate it at five
+## times, and nothing else changes between them.
+
+use pkg.prelude.{Child, Color, Drawing, Point, PrepareError}
+use pkg.node.{Build, Node, add, circle, group, path, rect, stroke}
+use pkg.geom.{Outline, ellipse, polyline}
+use pkg.prepare.Preparing
+use pkg.style.{Paint, Stop, StrokeStyle}
+use pkg.examples.construct.kit
+
+## What this scene prepares once.
+pub struct Assets:
+    pub ready: bool = true
+
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    .Ok(Assets {})
+
+TAU := 6.283185307179586
+
+RAIL_Y := 424.0
+RAIL_FROM := 240.0
+RAIL_TO := 1644.0
+
+STAGES := ["prepare!", "view(t)", "resolve", "GPU", "encode"]
+STAGE_X := [240.0, 564.0, 888.0, 1212.0, 1644.0]
+
+PREVIEW_X := [144.0, 480.0, 816.0, 1152.0, 1488.0]
+PREVIEW_Y := 744.0
+PREVIEW_W := 288.0
+PREVIEW_H := 162.0
+TIMES := [0.0, 0.25, 0.5, 0.75, 1.0]
+TIME_LABELS := ["0.00 s", "0.25 s", "0.50 s", "0.75 s", "1.00 s"]
+
+CODE := ["view(t):", "  x = 48 + 224*t", "  y = 90 - 48*sin(π*t)"]
+
+## The schematic function, in the canonical 320×180 scene: where the
+## circle is at `t` seconds. Every preview calls this, with only `t` changed.
+fn sample(t: f64) -> Point:
+    Point { x: 48.0 + 224.0 * t, y: 90.0 - 48.0 * (TAU / 2.0 * t).sin() }
+
+## The canonical scene at `t`: the whole trajectory, faint, and the circle.
+fn preview(t: f64) -> Node:
+    trail := polyline([for k in 0..65 => sample(f64(k) / 64.0)])
+    Node::group(
+        [
+            Node::stroke(trail, StrokeStyle::new(1.0), .Solid(kit.blue().fade(0.20))),
+            Node::circle(sample(t).x, sample(t).y, 20.0, kit.lime()),
+        ],
+    )
+
+## Preview `j`: Ink raised, the canonical scene at 0.9, its time below.
+fn viewport(j: usize, t: f64) -> void $ Build:
+    x := PREVIEW_X[j]
+    u := kit.progress(t, 3400.0 + 100.0 * f64(j), 300.0, kit.enter())
+    if u <= 0.0:
+        return
+    lift := 16.0 * (1.0 - u)
+    frame := Node::group(
+        [
+            Node::rect(0.0, 0.0, PREVIEW_W, PREVIEW_H, kit.ink_raised()),
+            preview(TIMES[j]).scale(0.9).clip(PREVIEW_W / 0.9, PREVIEW_H / 0.9),
+        ],
+    )
+    add(frame.translate(x, PREVIEW_Y + lift).opacity(u))
+    mono_centered(TIME_LABELS[j], kit.label(), kit.white(), x, 936.0 + lift, PREVIEW_W).opacity(u)
+    # The underline: 100 ms in, 300 ms out, one preview after another.
+    start := 4500.0 + 400.0 * f64(j)
+    shine := if t < start + 100.0:
+        kit.progress(t, start, 100.0, kit.enter())
+    else:
+        1.0 - kit.progress(t, start + 100.0, 300.0, kit.exit())
+    if shine > 0.0:
+        rect(x, PREVIEW_Y + PREVIEW_H + 8.0, PREVIEW_W, 2.0, kit.lime().fade(shine))
+
+## Monospaced `content` centered in the box from `x`, `width` wide. JetBrains
+## Mono advances 0.6 em, so its width is known without shaping. (The kit's
+## `centered` keeps a single line at the box's left.)
+fn mono_centered(
+    content: string,
+    role: kit.Role,
+    color: Color,
+    x: f64,
+    y: f64,
+    width: f64,
+) -> Child $ Build:
+    wide := f64(content.chars().count()) * role.size * 0.6
+    kit.words(content, role, color, x + (width - wide) / 2.0, y)
+
+## A line of the schematic code: names and operators White, numbers Blue.
+## JetBrains Mono advances 0.6 em, so runs are placed by column.
+fn code_line(line: string, x: f64, y: f64) -> void $ Build:
+    advance := kit.code_role().size * 0.6
+    let chars: List[char] = line.chars().collect()
+    let start = 0
+    while start < chars.len():
+        digit := chars[start].is_ascii_digit()
+        let end = start
+        while end < chars.len() && chars[end].is_ascii_digit() == digit:
+            end += 1
+        let run = ""
+        for c in chars.slice(start, end):
+            run = "$run$c"
+        if run.trim().len() > 0:
+            color := if digit: kit.blue() else: kit.white()
+            kit.words(run, kit.code_role(), color, x + advance * f64(start), y)
+        start = end
+
+## The traveler: a lime core, radius 5, in a soft 6 px glow.
+fn traveler(x: f64, opacity: f64) -> Child $ Build:
+    lime := kit.lime()
+    halo := Paint.Radial(
+        Point { x, y: RAIL_Y },
+        23.0,
+        [
+            Stop { offset: 0.0, color: lime.fade(0.30 * opacity) },
+            Stop { offset: 0.25, color: lime.fade(0.20 * opacity) },
+            Stop { offset: 0.55, color: lime.fade(0.06 * opacity) },
+            Stop { offset: 1.0, color: lime.fade(0.0) },
+        ],
+    )
+    group:
+        path(ellipse(x, RAIL_Y, 23.0, 23.0), halo)
+        circle(x, RAIL_Y, 5.0, lime.fade(opacity))
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    t := kit.ms_now()
+    gone := 1.0 - kit.progress(t, 7800.0, 200.0, kit.exit())
+    reach := kit.tween(t, 600.0, 1400.0, 0.0, RAIL_TO - RAIL_FROM, .Linear)
+    group:
+        kit.ink_ground()
+        # The rail, revealed left to right, with an arrow between stages.
+        rail := kit.white().fade(0.20 * gone)
+        if reach > 0.0:
+            line := Outline {}.move_to(RAIL_FROM, RAIL_Y).line_to(RAIL_FROM + reach, RAIL_Y)
+            stroke(line, StrokeStyle { width: 1.5, cap: .Butt }, .Solid(rail))
+            for k in 0..4:
+                mid := (STAGE_X[k] + STAGE_X[k + 1]) / 2.0
+                if RAIL_FROM + reach >= mid + 6.0:
+                    chevron := polyline(
+                        [
+                            Point { x: mid - 6.0, y: RAIL_Y - 6.0 },
+                            Point { x: mid + 1.0, y: RAIL_Y },
+                            Point { x: mid - 6.0, y: RAIL_Y + 6.0 },
+                        ],
+                    )
+                    stroke(chevron, StrokeStyle::new(1.5), .Solid(rail))
+        traveler(kit.tween(t, 1000.0, 2000.0, RAIL_FROM, RAIL_TO, .Linear), gone)
+        # One text per line: the kit's `words` doesn't break at `\n`.
+        headline := group:
+            kit.words("hd decides.", kit.headline(), kit.white(), 144.0, 96.0)
+            kit.words("native executes.", kit.headline(), kit.white(), 144.0, 96.0 + 104.0)
+        kit.show(headline, t, 0.0, duration=500.0)
+        for j in 0..5:
+            color := if STAGES[j] == "GPU": kit.lime() else: kit.white()
+            kit.show(
+                mono_centered(STAGES[j], kit.label(), color, STAGE_X[j] - 96.0, 368.0, 192.0),
+                t,
+                600.0 + 200.0 * f64(j),
+                duration=300.0,
+                rise=16.0,
+            )
+        code := group:
+            for (k, line) in CODE.iter().enumerate():
+                code_line(line, 144.0, 536.0 + 44.0 * f64(k))
+            kit.words("schematic · t in seconds", kit.label(), kit.muted_ink(), 1248.0, 536.0)
+        kit.show(code, t, 2600.0, duration=500.0)
+        for j in 0..5:
+            viewport(j, t)

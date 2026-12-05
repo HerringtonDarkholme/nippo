@@ -34,6 +34,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 - Shot packs: `pkg.solid` meshes (extruded outlines with holes, lathed profiles, painted corners), fitted framing and a lit material, over a geometry draw with depth and 4× multisampling. `products` turns a labeled bottle and swings in an extruded title at 259–281 fps, encoder-bound. Its delivery check found textures drawn by geometry going stale in Vello's copy: particles had shown old frames since they landed (`fx-particles` 2.67 levels off at 22 s); draws now mark their targets changed.
 
 - The `showcase`: every part of nippo in 42 s, seven scenes cut on the bars of a 120 BPM score written with `pkg.synth`, with beat-reactive parts driven by the same notes. It delivers at -13.9 LUFS with a -1.1 dBFS peak and renders at 38–60 fps, GPU-bound under a full-frame film finish.
+- `construct`, *Particle Construct*: a 58 s film built to a full design spec (docs/design/showcase/particle-construct.md), nine scenes on a design system in `examples/construct/kit.hd` and a score in code. It delivers at 207 fps (1740 frames in 8.4 s, 567 repeated; the GPU busy 0.87 s), encoder-bound. Scene 08's race reads `bench/construct-race.json` from `bench/race.py` and shows placeholders until a measured run exists. `bench-showcase` keeps the 42 s first cut, which `bench/remotion` rebuilds.
 
 All twenty-six projects render and pass their checks.
 

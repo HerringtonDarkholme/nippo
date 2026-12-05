@@ -1,0 +1,107 @@
+## Scene 06, Footage (design spec §4, "06"). Times are milliseconds
+## from the scene's start.
+##
+## One prepared source clip, decoded three times from the same file on
+## three clocks: forward, half speed and reverse. Each panel shows the
+## exact source frame its mapping picks, with that frame's timestamp.
+
+use pkg.prelude.{Child, Drawing, PrepareError, Rate}
+use pkg.node.{TextNode, group}
+use pkg.footage.{Footage, prepare_footage}
+use pkg.prepare.Preparing
+use pkg.resolve.Resolver
+use pkg.time.now
+use pkg.examples.construct.kit
+
+FRAMES := 120
+
+PANEL_X := [144.0, 696.0, 1248.0]
+PANEL_Y := 360.0
+PANEL_W := 528.0
+PANEL_H := 297.0
+RATES := ["1×", "0.5×", "−1×"]
+
+## What this scene prepares once.
+pub struct Assets:
+    ## `assets/construct/source_motion.mp4`, made by the `construct-source`
+    ## project: 120 frames at 30 fps that loop.
+    pub clip: Footage
+    ## The rate labels' widths, for centering them under their panels.
+    pub rate_widths: List[f64]
+
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    let mut rate_widths: List[f64] = []
+    for label in RATES:
+        rate_widths.push(width_of!(label, kit.body())?)
+    .Ok(Assets { clip: prepare_footage!("assets/construct/source_motion.mp4")?, rate_widths })
+
+## How wide `content` sets in `role`: the kit's `centered` keeps a single
+## line at its box's left, so centering is done here.
+fn width_of!(content: string, role: kit.Role) -> Result[f64, PrepareError] $ Preparing:
+    let mut resolver = Resolver::new()
+    text := TextNode {
+        content,
+        size: role.size,
+        weight: role.weight,
+        font: role.font,
+        tracking: role.tracking,
+        leading: role.leading,
+    }
+    match resolver.text_box(&text):
+        .Ok(area) => .Ok(area.width)
+        .Err(error) => .Err(.Invalid("measuring \"$content\": $error"))
+
+## The source frame panel `j` shows at local output frame `f`.
+fn source_frame(j: usize, f: i64) -> i64:
+    match j:
+        0 => f
+        1 => f / 2
+        _ => (i64(FRAMES) - f) % i64(FRAMES)
+
+## Source frame `k`'s timestamp as `ss.mmm`, from `k × 1000 / 30` ms.
+fn stamp(k: i64) -> string:
+    total := i64((f64(k) * 1000.0 / 30.0).round())
+    seconds := total / 1000
+    millis := total % 1000
+    s := if seconds < 10: "0$seconds" else: "$seconds"
+    m := if millis < 10: "00$millis" else if millis < 100: "0$millis" else: "$millis"
+    "$s.$m"
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    t := kit.ms_now()
+    rate := Rate::new(30, 1)
+    # The output frame: floor(ms × 30 / 1000 + 0.5), within the clip.
+    f := i64((t * 30.0 / 1000.0 + 0.5).floor().max(0.0).min(f64(FRAMES - 1)))
+    shown := kit.progress(t, 400.0, 300.0, kit.enter())
+    clip := a.clip
+    widths := a.rate_widths
+    group:
+        kit.ink_ground()
+        for j in 0..3:
+            k := source_frame(j, f)
+            x := PANEL_X[j]
+            # The exact source time of frame `k`: k/30 s, in whole flicks.
+            clip.at(rate.at(k), width=PANEL_W, height=PANEL_H).translate(x, PANEL_Y)
+            rate_x := x + (PANEL_W - widths[j]) / 2.0
+            kit.words(RATES[j], kit.body(), kit.white(), rate_x, 704.0).opacity(shown)
+            # The readout is monospaced: 0.6 em a character.
+            readout := stamp(k)
+            wide := f64(readout.len()) * kit.label().size * 0.6
+            kit.words(readout, kit.label(), kit.muted_ink(), x + (PANEL_W - wide) / 2.0, 776.0)
+                .opacity(shown)
+        kit.show(
+            kit.words("One source. Three clocks.", kit.headline(), kit.white(), 144.0, 120.0),
+            t,
+            0.0,
+        )
+
+tests:
+    it("maps output frames to source frames on the three clocks"):
+        assert_equal([for f in [0, 1, 2, 119] => source_frame(0, f)], [0, 1, 2, 119])
+        assert_equal([for f in [0, 1, 2, 119] => source_frame(1, f)], [0, 0, 1, 59])
+        assert_equal([for f in [0, 1, 2, 119] => source_frame(2, f)], [0, 119, 118, 1])
+
+    it("reads source timestamps as ss.mmm"):
+        assert_equal(stamp(0), "00.000")
+        assert_equal(stamp(2), "00.067")
+        assert_equal(stamp(119), "03.967")

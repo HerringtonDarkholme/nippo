@@ -2,6 +2,8 @@
 
 use pkg.examples.assembly
 use pkg.examples.bench_showcase
+use pkg.examples.construct
+use pkg.examples.construct_source
 use pkg.examples.data_story
 use pkg.examples.diagram
 use pkg.examples.effects
@@ -113,6 +115,16 @@ pub fn projects() -> List[Project]:
             name: "showcase",
             about: "every part of nippo in one piece, cut to a score written in code",
             build: build_showcase,
+        },
+        Project {
+            name: "construct",
+            about: "Particle Construct: the 58 s film from the design spec, particles becoming forms",
+            build: build_construct,
+        },
+        Project {
+            name: "construct-source",
+            about: "Particle Construct's source clip for Scene 06 (assets/construct/source_motion.mp4)",
+            build: build_construct_source,
         },
         Project {
             name: "bench-showcase",
@@ -242,6 +254,12 @@ fn build_wall!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_showcase!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([showcase.video(showcase.prepare!()?)])
+
+fn build_construct!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([construct.video(construct.prepare!()?)])
+
+fn build_construct_source!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([construct_source.video()])
 
 fn build_bench_showcase!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([bench_showcase.video(bench_showcase.prepare!()?)])

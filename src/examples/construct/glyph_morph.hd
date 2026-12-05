@@ -1,0 +1,265 @@
+## Glyph-shape morphs by signed distance (design spec §4, Scenes 03 and
+## 05): one set of glyphs becoming another in place. Both sets are
+## outlined at their final canvas positions once, in preparation, and
+## their signed distance fields sampled on a fine grid. A frame dissolves
+## one into the other, both edges softening mid-way (the spec's linear
+## blend of the two fields tears unrelated words apart). The GPU draws only the
+## grid cells either shape can ever cover, as instanced quads whose
+## corners carry both distances, so a frame costs one small draw.
+
+use pkg.prelude.{Child, Color}
+use pkg.geom.{Outline, Rect}
+use pkg.native.Shaper
+use pkg.node.{Build, Node, add}
+use pkg.prepare.PrepareError
+use pkg.resolve.Resolver
+
+## Per cell: its top-left `x y`, then the old field at its four corners
+## (top-left, top-right, bottom-left, bottom-right), then the new field.
+## `param(0)` the blend, `param(1..3)` the fill (sRGB), `param(4)` the
+## opacity, `param(5)` the cell size, `param(6)` how much of the material
+## field replaces the fill, `param(7)` the field's time in seconds.
+pub let MORPH: string = """
+fn vertex(vertex: u32, instance: u32) -> Corner {
+    let corner = (quad(vertex) + vec2<f32>(1.0)) * 0.5;
+    let k = u32(corner.x + 0.5) + 2u * u32(corner.y + 0.5);
+    let origin = vec2<f32>(datum(instance, 0u), datum(instance, 1u));
+    let before = datum(instance, 2u + k);
+    let after = datum(instance, 6u + k);
+    return Corner(origin + corner * param(5), corner, vec4<f32>(0.0), vec4<f32>(before, after, 0.0, 0.0));
+}
+
+fn material_field(x: f32, tau: f32) -> vec3<f32> {
+    let blue = vec3<f32>(0.4824, 0.5804, 0.9373);
+    let lime = vec3<f32>(0.7725, 0.9569, 0.4039);
+    let white = vec3<f32>(0.9569, 0.9647, 0.9373);
+    let s = 0.5 + 0.5 * sin(0.008 * x - 1.2 * tau);
+    let w = clamp(1.0 - abs(s - 0.5) / 0.04, 0.0, 1.0);
+    return mix(mix(blue, lime, s), white, 0.5 * w * w * (3.0 - 2.0 * w));
+}
+
+fn fragment(c: Corner) -> vec4<f32> {
+    // A blur dissolve between the two shapes: each keeps its own glyphs,
+    // its edge softening to 8 px (and swelling 2) mid-morph while the old
+    // fades out and the new fades in. Blending the distance fields
+    // themselves tears words of different lengths into blobs and slivers.
+    // Both ends are exact and one pixel sharp.
+    let u = clamp(param(0), 0.0, 1.0);
+    let middle = sin(3.14159265 * u);
+    let soft = 1.0 + 7.0 * middle;
+    let fading = clamp(0.5 - (c.extra.x - 2.0 * middle) * SCALE / soft, 0.0, 1.0);
+    let arriving = clamp(0.5 - (c.extra.y - 2.0 * middle) * SCALE / soft, 0.0, 1.0);
+    let w = u * u * (3.0 - 2.0 * u);
+    let a = mix(fading, arriving, w) * param(4);
+    let fill = vec3<f32>(param(1), param(2), param(3));
+    let rgb = mix(fill, material_field(c.position.x, param(7)), param(6));
+    return vec4<f32>(rgb * a, a);
+}
+"""
+
+## A prepared morph: the cells to draw and both fields at their corners.
+@derive(Eq, Debug)
+pub struct GlyphMorph:
+    pub data: List[f32]
+    pub count: usize
+    pub cell: f64
+    pub bounds: Rect
+
+impl GlyphMorph:
+    ## The morph at `u` (0 the old glyphs, 1 the new; eased by the caller),
+    ## filled `color`, the material field mixed in by `field` at `tau`
+    ## seconds.
+    pub fn draw(
+        &self,
+        u: f64,
+        color: Color,
+        opacity: f64 = 1.0,
+        field: f64 = 0.0,
+        tau: f64 = 0.0,
+    ) -> Child $ Build:
+        add(self.node(u, color, opacity=opacity, field=field, tau=tau))
+
+    pub fn node(
+        &self,
+        u: f64,
+        color: Color,
+        opacity: f64 = 1.0,
+        field: f64 = 0.0,
+        tau: f64 = 0.0,
+    ) -> Node:
+        Node::geometry(
+            MORPH,
+            self.data,
+            10,
+            self.count,
+            self.bounds,
+            params=[u, color.r, color.g, color.b, opacity * color.a, self.cell, field, tau],
+        )
+
+## The glyph outlines `node` paints, where it paints them.
+pub fn outlines(node: Node) -> Result[List[Outline], PrepareError] $ Shaper:
+    let mut resolver = Resolver::new()
+    match resolver.shapes(&node):
+        .Ok(shapes) => .Ok(shapes)
+        .Err(error) => .Err(.Invalid("outlining a morph's glyphs: ${debug(error)}"))
+
+## A box around every outline.
+pub fn bounds_of(shapes: &List[Outline]) -> Rect:
+    let mut out: Rect? = .None
+    for shape in shapes:
+        b := shape.bounds()
+        out = match out:
+            .Some(r) => .Some(r.union(b))
+            .None => .Some(b)
+    out.unwrap_or(Rect {})
+
+# How far past either shape the soft mid-morph edge can reach.
+let REACH: f64 = 8.0
+
+## Samples both shapes' signed distance fields every `cell` units and keeps
+## the cells either can cover.
+pub fn prepare_glyph_morph(
+    before: List[Outline],
+    after: List[Outline],
+    cell: f64 = 2.0,
+) -> GlyphMorph:
+    old := flatten(&before)
+    new := flatten(&after)
+    area := bounds_of(&before)
+        .union(bounds_of(&after))
+        .grow(3.0 * cell + REACH, 3.0 * cell + REACH, 3.0 * cell + REACH, 3.0 * cell + REACH)
+    x0 := (area.x / cell).floor() * cell
+    y0 := (area.y / cell).floor() * cell
+    nx := usize(((area.x + area.width - x0) / cell).ceil()) + 1
+    ny := usize(((area.y + area.height - y0) / cell).ceil()) + 1
+    let mut a: List[f64] = []
+    let mut b: List[f64] = []
+    for j in 0..ny:
+        y := y0 + f64(j) * cell
+        for i in 0..nx:
+            x := x0 + f64(i) * cell
+            a.push(signed(&old, x, y))
+            b.push(signed(&new, x, y))
+    let mut data: List[f32] = []
+    let count = 0
+    for j in 0..(ny - 1):
+        for i in 0..(nx - 1):
+            k := j * nx + i
+            corners := [k, k + 1, k + nx, k + nx + 1]
+            let low = 1.0e9
+            for c in corners:
+                low = low.min(a[c]).min(b[c])
+            if low >= 0.75 + REACH:
+                continue
+            data.push(f32(x0 + f64(i) * cell))
+            data.push(f32(y0 + f64(j) * cell))
+            for c in corners:
+                data.push(f32(a[c]))
+            for c in corners:
+                data.push(f32(b[c]))
+            count += 1
+    GlyphMorph {
+        data,
+        count,
+        cell,
+        bounds: Rect { x: x0, y: y0, width: f64(nx - 1) * cell, height: f64(ny - 1) * cell },
+    }
+
+## Outlines as straight segments, glyph by glyph: `segments` holds
+## `x0 y0 x1 y1` per segment, `ends` where each glyph's segments end, and
+## `boxes` each glyph's `left top right bottom`.
+struct Flat:
+    segments: List[f64]
+    ends: List[usize]
+    boxes: List[f64]
+
+fn flatten(shapes: &List[Outline]) -> Flat:
+    let mut segments: List[f64] = []
+    let mut ends: List[usize] = []
+    let mut boxes: List[f64] = []
+    for shape in shapes:
+        let (sx, sy) = (0.0, 0.0)
+        let (ax, ay) = (0.0, 0.0)
+        for segment in shape.segments:
+            match segment:
+                .Move(to) =>
+                    segments.extend([ax, ay, sx, sy])
+                    sx = to.x
+                    sy = to.y
+                    ax = to.x
+                    ay = to.y
+                .Line(to) =>
+                    segments.extend([ax, ay, to.x, to.y])
+                    ax = to.x
+                    ay = to.y
+                .Cubic(c1, c2, to) =>
+                    let (px, py) = (ax, ay)
+                    for k in 1..13:
+                        u := f64(k) / 12.0
+                        v := 1.0 - u
+                        qx := (
+                            v * v * v * ax
+                            + 3.0 * v * v * u * c1.x
+                            + 3.0 * v * u * u * c2.x
+                            + u * u * u * to.x
+                        )
+                        qy := (
+                            v * v * v * ay
+                            + 3.0 * v * v * u * c1.y
+                            + 3.0 * v * u * u * c2.y
+                            + u * u * u * to.y
+                        )
+                        segments.extend([px, py, qx, qy])
+                        px = qx
+                        py = qy
+                    ax = to.x
+                    ay = to.y
+                .Close =>
+                    segments.extend([ax, ay, sx, sy])
+                    ax = sx
+                    ay = sy
+        segments.extend([ax, ay, sx, sy])
+        ends.push(segments.len() / 4)
+        b := shape.bounds()
+        boxes.extend([b.x, b.y, b.x + b.width, b.y + b.height])
+    Flat { segments, ends, boxes }
+
+## The signed distance from (x, y) to the shapes' edges: negative inside
+## (nonzero winding, glyph by glyph).
+fn signed(flat: &Flat, x: f64, y: f64) -> f64:
+    let best = 1.0e9
+    let inside = false
+    let start = 0
+    for g in 0..flat.ends.len():
+        end := flat.ends[g]
+        left := flat.boxes[4 * g]
+        top := flat.boxes[4 * g + 1]
+        right := flat.boxes[4 * g + 2]
+        bottom := flat.boxes[4 * g + 3]
+        dx := (left - x).max(x - right).max(0.0)
+        dy := (top - y).max(y - bottom).max(0.0)
+        within := dx <= 0.0 && dy <= 0.0
+        if dx * dx + dy * dy < best * best || (within && !inside):
+            let winding = 0
+            for s in start..end:
+                x1 := flat.segments[4 * s]
+                y1 := flat.segments[4 * s + 1]
+                x2 := flat.segments[4 * s + 2]
+                y2 := flat.segments[4 * s + 3]
+                ex := x2 - x1
+                ey := y2 - y1
+                length := ex * ex + ey * ey
+                let t = 0.0
+                if length > 0.0:
+                    t = (((x - x1) * ex + (y - y1) * ey) / length).max(0.0).min(1.0)
+                cx := x1 + t * ex - x
+                cy := y1 + t * ey - y
+                best = best.min((cx * cx + cy * cy).sqrt())
+                if within && (y1 <= y) != (y2 <= y):
+                    at := x1 + (y - y1) * ex / ey
+                    if at > x:
+                        winding += if y2 > y1: 1 else: -1
+            if winding != 0:
+                inside = true
+        start = end
+    if inside: -best else: best

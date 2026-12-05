@@ -1,0 +1,296 @@
+## Scene 01, Intro (design spec §4, "01"). Times are milliseconds
+## from the scene's start.
+##
+## Exactly 3,000 particles fly in on seeded cubic paths and settle into the
+## lowercase `nippo` wordmark; the solid underlay fades in beneath them, a
+## light sweep crosses the glyphs, the tagline arrives, and thirty particles
+## peel off to (240, 424), where Scene 02's traveler starts.
+
+use pkg.prelude.{Child, Color, Drawing, Outline, Point, PrepareError, Rect}
+use pkg.node.{Build, Node, add, group, path}
+use pkg.geom.{Affine, ellipse}
+use pkg.prepare.Preparing
+use pkg.resolve.Resolver
+use pkg.style.{SANS, Paint, Stop}
+use pkg.examples.construct.kit
+
+# The wordmark's rectangle: its tight ink bounds are normalized to this.
+LOGO_X := 432.0
+LOGO_Y := 344.0
+LOGO_W := 1200.0
+LOGO_H := 336.0
+
+COUNT := 3000
+PEELED := 30
+FLIGHT := 1800.0
+TAU := 6.283185307179586
+
+## One particle's prepared path: start, controls, target, and the fixed
+## attributes its hash channels give it.
+pub struct Flight:
+    pub start: Point
+    pub c1: Point
+    pub c2: Point
+    pub target: Point
+    pub delay: f64
+    pub radius: f64
+    pub color: Color
+    ## Turbulence phases, from channels 7 and 8, in radians.
+    pub phase_x: f64
+    pub phase_y: f64
+
+## What this scene prepares once.
+pub struct Assets:
+    ## The wordmark's glyphs, normalized to the logo rectangle.
+    pub glyphs: List[Outline]
+    pub flights: List[Flight]
+    ## Every particle at rest, as instance data for `GLOW_DOTS`.
+    pub settled: List[f32]
+
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    glyphs := wordmark!()?
+    targets := halton_targets(&glyphs)
+    seed := kit.seed(1)
+    let mut flights: List[Flight] = []
+    for i in 0..COUNT:
+        q := targets[i]
+        n := u64(i)
+        h := fn(c: u64) -> f64: kit.h(seed, n, c)
+        flights.push(
+            Flight {
+                start: Point { x: -240.0 + 600.0 * h(1), y: 160.0 + 760.0 * h(2) },
+                c1: Point { x: 400.0 + 180.0 * h(3), y: 120.0 + 840.0 * h(4) },
+                c2: Point { x: q.x - 240.0, y: q.y + 120.0 * (TAU * h(5)).sin() },
+                target: q,
+                delay: 600.0 * h(0),
+                radius: 1.2 + 1.6 * h(6),
+                color: kit.material((q.x - LOGO_X) / LOGO_W),
+                phase_x: TAU * h(7),
+                phase_y: TAU * h(8),
+            },
+        )
+    let mut settled: List[f32] = []
+    for f in flights:
+        push_dot(&mut settled, f.target, f.radius, f.color, 1.0)
+    .Ok(Assets { glyphs, flights, settled })
+
+## The lowercase wordmark in Inter Black, tracking −0.04 em, as glyph
+## outlines whose tight ink bounds fill the logo rectangle.
+fn wordmark!() -> Result[List[Outline], PrepareError] $ Preparing:
+    size := 400.0
+    source := Node::text("nippo", size=size, weight=900.0, font=SANS, tracking=-0.04 * size)
+    let mut resolver = Resolver::new()
+    shapes := match resolver.shapes(&source):
+        .Ok(s) => s
+        .Err(error) => return .Err(.Invalid("the intro wordmark: $error"))
+    let .Some(ink) = bounds_of(&shapes) else:
+        return .Err(.Invalid("the intro wordmark has no outlines"))
+    # Fitted without distortion and centered in the logo box: stretching
+    # the ink to the box's exact proportions (the spec's wording) would
+    # widen the letters 1.45× and make the i's dot an oval, unlike the
+    # art direction.
+    k := (LOGO_W / ink.width).min(LOGO_H / ink.height)
+    fit := Affine::translate(LOGO_X + (LOGO_W - k * ink.width) / 2.0, LOGO_Y + (LOGO_H - k * ink.height) / 2.0)
+        .then(Affine::scale(k, k))
+        .then(Affine::translate(-ink.x, -ink.y))
+    .Ok([for s in shapes => s.transformed(fit)])
+
+fn bounds_of(shapes: &List[Outline]) -> Rect?:
+    let area: Rect? = .None
+    for shape in shapes:
+        b := shape.bounds()
+        area = match area:
+            .Some(a) => .Some(a.union(b))
+            .None => .Some(b)
+    area
+
+## The first 3,000 base-2/base-3 Halton points, from index 1, that land in
+## the wordmark's fill.
+fn halton_targets(glyphs: &List[Outline]) -> List[Point]:
+    boxes := [for g in glyphs => g.bounds()]
+    let mut found: List[Point] = []
+    let index = 1u64
+    while found.len() < COUNT:
+        p := Point { x: LOGO_X + LOGO_W * halton(index, 2), y: LOGO_Y + LOGO_H * halton(index, 3) }
+        index += 1
+        for k in 0..glyphs.len():
+            b := boxes[k]
+            if p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height:
+                if glyphs[k].contains(p):
+                    found.push(p)
+                    break
+    found
+
+## The radical inverse of `index` in `base`.
+fn halton(index: u64, base: u64) -> f64:
+    let f = 1.0
+    let r = 0.0
+    let i = index
+    while i > 0:
+        f = f / f64(base)
+        r += f * f64(i % base)
+        i = i / base
+    r
+
+# ---------------------------------------------------------------- drawing
+
+# Round dots with a soft halo: per instance `x y radius r g b a`, straight
+# color. The halo is a Gaussian of sigma `param(0)` holding `param(1)` of
+# the dot's own light: the dots blurred and laid over at that opacity,
+# without an offscreen pass.
+let GLOW_DOTS: string = """
+fn vertex(vertex: u32, instance: u32) -> Corner {
+    let center = vec2<f32>(datum(instance, 0u), datum(instance, 1u));
+    let r = datum(instance, 2u);
+    let pad = r + 2.5 * param(0) + 1.0 / SCALE;
+    let q = quad(vertex) * pad;
+    let color = vec4<f32>(datum(instance, 3u), datum(instance, 4u), datum(instance, 5u), datum(instance, 6u));
+    return Corner(center + q, q, color, vec4<f32>(r, 0.0, 0.0, 0.0));
+}
+
+fn fragment(c: Corner) -> vec4<f32> {
+    let d = length(c.uv);
+    let r = c.extra.x;
+    let core = clamp((r - d) * SCALE + 0.5, 0.0, 1.0);
+    let s2 = 2.0 * param(0) * param(0);
+    let halo = param(1) * r * r / s2 * exp(-d * d / s2);
+    let a = c.color.a * min(core + halo, 1.0);
+    return vec4<f32>(c.color.rgb * a, a);
+}
+"""
+
+# Glow sigma 6 px; the halo's strength.
+SIGMA := 6.0
+HALO := 0.2
+
+fn push_dot(data: &mut List[f32], p: Point, radius: f64, color: Color, opacity: f64) -> void:
+    # Larger dots read as nearer: a touch brighter.
+    depth := 0.78 + 0.22 * (radius - 1.2) / 1.6
+    data.extend(
+        [
+            f32(p.x),
+            f32(p.y),
+            f32(radius),
+            f32(color.r),
+            f32(color.g),
+            f32(color.b),
+            f32(color.a * depth * opacity),
+        ],
+    )
+
+fn swarm(data: List[f32], count: usize) -> Child $ Build:
+    reach := 2.5 * SIGMA + 4.0
+    bounds := Rect {
+        x: -260.0 - reach,
+        y: 0.0,
+        width: 1920.0 + 260.0 + 2.0 * reach,
+        height: 1080.0,
+    }
+    add(Node::geometry(GLOW_DOTS, data, 7, count, bounds, params=[SIGMA, HALO]))
+
+## The particles at local time `t`.
+fn particles(a: Assets, t: f64) -> Child $ Build:
+    if t >= FLIGHT + 600.0 && t < 5600.0:
+        return swarm(a.settled, COUNT)
+    if t >= 5600.0:
+        let mut data = a.settled
+        u := kit.progress(t, 5600.0, 400.0, kit.move())
+        for i in 0..PEELED:
+            f := a.flights[i]
+            q := f.target
+            p := kit.bezier(
+                q,
+                Point { x: q.x + 96.0, y: q.y - 96.0 },
+                Point { x: 420.0, y: 424.0 },
+                Point { x: 240.0, y: 424.0 },
+                u,
+            )
+            data[7 * i] = f32(p.x)
+            data[7 * i + 1] = f32(p.y)
+        return swarm(data, COUNT)
+    shown := kit.progress(t, 0.0, 500.0, kit.enter())
+    enter := kit.enter()
+    tau := t / 1000.0
+    let mut data: List[f32] = []
+    for f in a.flights:
+        u := kit.progress(t, f.delay, FLIGHT, enter)
+        base := kit.bezier(f.start, f.c1, f.c2, f.target, u)
+        wobble := 44.0 * (1.0 - u) * (1.0 - u)
+        p := Point {
+            x: base.x + wobble * (3.0 * TAU * tau + f.phase_x).sin(),
+            y: base.y + wobble * (2.0 * TAU * tau + f.phase_y).cos(),
+        }
+        push_dot(&mut data, p, f.radius, f.color, shown)
+    swarm(data, COUNT)
+
+## The wordmark's glyphs as one filled path, in `paint`.
+fn glyph_fill(glyphs: List[Outline], paint: Paint) -> Child $ Build:
+    let joined = Outline {}
+    for g in glyphs:
+        joined = joined.and(g)
+    path(joined, paint)
+
+## The sweep: a 48 px bright strip centered on `x`, inside the glyphs.
+fn sweep(glyphs: List[Outline], t: f64) -> void $ Build:
+    if t < 2500.0 || t >= 3200.0:
+        return
+    x := kit.tween(t, 2500.0, 700.0, -240.0, 2160.0, .Linear)
+    strength := if t < 2700.0:
+        kit.tween(t, 2500.0, 200.0, 0.0, 0.35, kit.enter())
+    else:
+        kit.tween(t, 2700.0, 500.0, 0.35, 0.0, kit.exit())
+    if strength <= 0.0:
+        return
+    light := kit.white()
+    paint := Paint.Linear(
+        Point { x: x - 48.0, y: 0.0 },
+        Point { x: x + 48.0, y: 0.0 },
+        [
+            Stop { offset: 0.0, color: light.fade(0.0) },
+            Stop { offset: 0.25, color: light.fade(strength * 0.55) },
+            Stop { offset: 0.5, color: light.fade(strength) },
+            Stop { offset: 0.75, color: light.fade(strength * 0.55) },
+            Stop { offset: 1.0, color: light.fade(0.0) },
+        ],
+    )
+    _ := glyph_fill(glyphs, paint)
+
+## The blue ambient field: an elliptical radial falloff, peak 0.05.
+fn field() -> Child $ Build:
+    tint := kit.blue()
+    falloff := Paint.Radial(
+        Point { x: 0.0, y: 0.0 },
+        640.0,
+        [
+            Stop { offset: 0.0, color: tint.fade(0.05) },
+            Stop { offset: 0.35, color: tint.fade(0.036) },
+            Stop { offset: 0.7, color: tint.fade(0.012) },
+            Stop { offset: 1.0, color: tint.fade(0.0) },
+        ],
+    )
+    add(
+        Node::path(ellipse(0.0, 0.0, 640.0, 640.0), falloff)
+            .transform(Affine::translate(360.0, 500.0).then(Affine::scale(1.0, 480.0 / 640.0))),
+    )
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    t := kit.ms_now()
+    glyphs := a.glyphs
+    group:
+        kit.ink_ground()
+        field()
+        kit.thread(0.30)
+        # The solid underlay, in the same gradient, under the particles.
+        underlay := kit.tween(t, 1800.0, 700.0, 0.0, 0.38, kit.move())
+        if underlay > 0.0:
+            glyph_fill(glyphs, kit.across(underlay, from=LOGO_X, to=LOGO_X + LOGO_W))
+        particles(a, t)
+        sweep(glyphs, t)
+        kit.words("nippo / motion in code", kit.label(), kit.white(), 144.0, 96.0)
+            .opacity(kit.progress(t, 0.0, 500.0, kit.enter()))
+        kit.show(
+            kit.words("Motion, written.", kit.body(), kit.white(), 144.0, 856.0),
+            t,
+            3000.0,
+            duration=500.0,
+        )

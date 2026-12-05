@@ -1,0 +1,154 @@
+## Scene 03, Text (design spec §4, "03"). Times are milliseconds
+## from the scene's start.
+##
+## "Every frame / is a function of time" becomes "Every pixel / is a
+## shader away". Every word sits at its own fixed box; the unchanged ones
+## never move. The replaced words morph glyph shape to glyph shape by
+## signed distance (`glyph_morph`), "of time" as one outgoing mask. Once
+## settled, `shader` is filled with the moving material field, clipped to
+## its glyphs, and it leaves through a prism split of its own channels.
+
+use pkg.prelude.{Child, Color, Drawing, Outline, Point, PrepareError, Rect}
+use pkg.node.{Build, Node, add, group, rect}
+use pkg.prepare.Preparing
+use pkg.style.{Paint, Stop}
+use pkg.examples.construct.kit
+use pkg.examples.construct.glyph_morph.{GlyphMorph, bounds_of, outlines, prepare_glyph_morph}
+
+## What this scene prepares once: the three morphs, and `shader`'s glyphs
+## for the field fill.
+pub struct Assets:
+    pub frame: GlyphMorph
+    pub function: GlyphMorph
+    pub tail: GlyphMorph
+    pub shader: Outline
+    pub shader_box: Rect
+
+## A word of the sentence at its box's top-left, as a value.
+fn placed(content: string, x: f64, y: f64) -> Node:
+    kit.styled(content, kit.sentence_role(), kit.ink()).translate(x, y)
+
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    shader := outlines(placed("shader", 356.0, 456.0))?
+    let mut joined = Outline {}
+    for shape in shader:
+        joined = joined.and(shape)
+    of_time := [
+        outlines(placed("of", 808.0, 456.0))?...,
+        outlines(placed("time", 948.0, 456.0))?...,
+    ]
+    .Ok(
+        Assets {
+            frame: prepare_glyph_morph(
+                outlines(placed("frame", 464.0, 328.0))?,
+                outlines(placed("pixel", 464.0, 328.0))?,
+                cell=1.5,
+            ),
+            function: prepare_glyph_morph(
+                outlines(placed("function", 356.0, 456.0))?,
+                shader,
+                cell=1.5,
+            ),
+            tail: prepare_glyph_morph(of_time, outlines(placed("away", 740.0, 456.0))?, cell=1.5),
+            shader: joined,
+            shader_box: bounds_of(&shader),
+        },
+    )
+
+## The material field across x at `tau` seconds (spec §4, 03): blue to
+## lime by a moving sine, White only as a narrow band at its midpoint,
+## half strength so the glyph stays whole on Paper.
+## The morph's WGSL computes the same.
+fn field(x: f64, tau: f64) -> Color:
+    s := 0.5 + 0.5 * (0.008 * x - 1.2 * tau).sin()
+    w := (1.0 - (s - 0.5).abs() / 0.04).max(0.0)
+    kit.mixed(kit.mixed(kit.blue(), kit.lime(), s), kit.white(), 0.5 * w * w * (3.0 - 2.0 * w))
+
+## The field as a paint over `area`, sampled every 3 units: it varies
+## along x only, so a many-stop gradient is the field exactly enough.
+fn field_paint(area: Rect, tau: f64) -> Paint:
+    from := area.x - 4.0
+    to := area.x + area.width + 4.0
+    n := usize(((to - from) / 3.0).ceil())
+    stops := [for k in 0..(n + 1) => Stop {
+        offset: f64(k) / f64(n),
+        color: field(from + (to - from) * f64(k) / f64(n), tau),
+    }]
+    .Linear(Point { x: from, y: 0.0 }, Point { x: to, y: 0.0 }, stops)
+
+# The prism exit: red pulled left, blue right, each smeared along x;
+# `param(0)` the split, `param(1)` the smear, `param(2)` the opacity.
+let SPLIT: string = """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let s = vec2<f32>(param(0) * SCALE, 0.0);
+    let b = param(1) * SCALE;
+    var r = vec4<f32>(0.0);
+    var g = vec4<f32>(0.0);
+    var u = vec4<f32>(0.0);
+    for (var i = -3; i <= 3; i++) {
+        let o = vec2<f32>(b * f32(i) / 3.0, 0.0);
+        r += source(p + s + o);
+        g += source(p + o);
+        u += source(p - s + o);
+    }
+    r = r / 7.0;
+    g = g / 7.0;
+    u = u / 7.0;
+    let a = max(max(r.a, g.a), u.a);
+    return vec4<f32>(r.r, g.g, u.b, a) * param(2);
+}
+"""
+
+## Word `j` in reading order, entering at 200 + 100j: up 32 px as it
+## fades in.
+fn word(content: string, x: f64, y: f64, j: f64, t: f64, keep: f64) -> Child $ Build:
+    kit.show(
+        kit.words(content, kit.sentence_role(), kit.ink(), x, y),
+        t,
+        200.0 + 100.0 * j,
+        rise=32.0,
+    )
+        .opacity(keep)
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    t := kit.ms_now()
+    keep := 1.0 - kit.progress(t, 5800.0, 200.0, kit.exit())
+    gone := 1.0 - keep
+    u := kit.progress(t, 2800.0, 1100.0, kit.move())
+    let rule = kit.tween(t, 1500.0, 500.0, 0.0, 420.0, kit.enter())
+    if t >= 2800.0:
+        rule = kit.tween(t, 2800.0, 1100.0, 420.0, 353.0, kit.move())
+    group:
+        kit.paper_ground()
+        if rule > 0.0:
+            rect(356.0, 592.0, rule, 3.0, kit.blue().fade(0.5)).opacity(keep)
+        kit.words("TEXT", kit.label(), kit.muted_paper(), 144.0, 96.0)
+            .opacity(kit.progress(t, 0.0, 300.0, kit.enter()) * keep)
+        word("Every", 144.0, 328.0, 0.0, t, keep)
+        word("is", 144.0, 456.0, 2.0, t, keep)
+        word("a", 260.0, 456.0, 3.0, t, keep)
+        if t < 2800.0:
+            word("frame", 464.0, 328.0, 1.0, t, keep)
+            swell := (
+                1.0
+                + 0.025 * kit.progress(t, 2000.0, 200.0, kit.enter())
+                - 0.025 * kit.progress(t, 2200.0, 200.0, kit.move())
+            )
+            word("function", 356.0, 456.0, 4.0, t, keep)
+                .scale(swell, about=.Some(Point { x: 588.0, y: 520.0 }))
+            word("of", 808.0, 456.0, 5.0, t, keep)
+            word("time", 948.0, 456.0, 6.0, t, keep)
+        else if t < 3900.0:
+            a.frame.draw(u, kit.ink())
+            # `shader` takes on its material as it arrives.
+            v := ((u - 0.45) / 0.55).max(0.0).min(1.0)
+            a.function.draw(u, kit.ink(), field=v * v * (3.0 - 2.0 * v), tau=t / 1000.0)
+            a.tail.draw(u, kit.ink())
+        else:
+            kit.words("pixel", kit.sentence_role(), kit.ink(), 464.0, 328.0).opacity(keep)
+            kit.words("away", kit.sentence_role(), kit.ink(), 740.0, 456.0).opacity(keep)
+            filled := Node::path(a.shader, field_paint(a.shader_box, t / 1000.0))
+            if t >= 5800.0:
+                add(filled.shade(SPLIT, params=[8.0 * gone, 4.0 * gone, keep], reach=16.0))
+            else:
+                add(filled)

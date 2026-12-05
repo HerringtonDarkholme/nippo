@@ -1,0 +1,350 @@
+## Scene 07, Depth (design spec §4, "07"). Times are milliseconds
+## from the scene's start.
+##
+## A lathed bottle turns once on an orthographic turntable. Its Paper
+## label is not painted into the mesh: the fragment shader finds each
+## pixel's place on the body (angle and height in the bottle's own frame),
+## and reads the label artwork from a signed-distance grid prepared from
+## the outlined `nippo`. So the label's edges and letters stay crisp at
+## any turn, wrap with the yaw, and are hidden with the far side of the
+## body by the depth test.
+
+use pkg.prelude.{Child, Color, Drawing, Point, PrepareError}
+use pkg.geom.{Affine, Outline, Rect, ellipse}
+use pkg.node.{Build, Node, add, group, path, stroke}
+use pkg.prepare.Preparing
+use pkg.resolve.Resolver
+use pkg.solid.{contours, lathe}
+use pkg.style.{MONO, SANS, Paint, Stop, StrokeStyle}
+use pkg.examples.construct.kit
+
+# Where the model's base projects, and pixels per world unit (a vertical
+# span of 1.45 units).
+let BASE_X: f64 = 1386.0
+let BASE_Y: f64 = 916.0
+let SCALE: f64 = 744.8275862068966
+
+# The label artwork: a 320×160 canvas, `nippo` fitted to 220×64 in its
+# middle. The grid holds a signed distance per canvas pixel (negative
+# inside a letter), clamped to `REACH`.
+let LABEL_W: usize = 320
+let LABEL_H: usize = 160
+let REACH: f64 = 6.0
+
+## What this scene prepares once: the lathed mesh's corners followed by
+## the label's distance grid, and where the grid starts.
+pub struct Assets:
+    pub data: List[f32]
+    pub corners: usize
+
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    mesh := lathe(profile(), segments=96, crease=0.7)
+    grid := label_grid!()?
+    let mut data = mesh.corners
+    corners := data.len() / 9
+    data.extend(grid)
+    .Ok(Assets { data, corners })
+
+# ---------------------------------------------------------------- the mesh
+
+## The spec's profile, (radius, height) with height up, from the top
+## center down to the bottom center so the lathe's normals face out.
+## Each hard edge gets a small rounded bevel ring.
+fn profile() -> List[Point]:
+    spec := [
+        Point { x: 0.000, y: 0.000 },
+        Point { x: 0.200, y: 0.000 },
+        Point { x: 0.230, y: 0.025 },
+        Point { x: 0.240, y: 0.080 },
+        Point { x: 0.240, y: 0.600 },
+        Point { x: 0.220, y: 0.700 },
+        Point { x: 0.170, y: 0.780 },
+        Point { x: 0.120, y: 0.830 },
+        Point { x: 0.120, y: 0.910 },
+        Point { x: 0.135, y: 0.915 },
+        Point { x: 0.135, y: 0.990 },
+        Point { x: 0.000, y: 0.990 },
+    ]
+    # The lathe's y points down.
+    down := [for i in 0..spec.len() => Point {
+        x: spec[spec.len() - 1 - i].x,
+        y: -spec[spec.len() - 1 - i].y,
+    }]
+    beveled(down, 0.006, 0.5)
+
+## `points` with every corner that turns by more than `crease` radians
+## replaced by three points on a quadratic arc `size` along each side.
+fn beveled(points: List[Point], size: f64, crease: f64) -> List[Point]:
+    let mut out: List[Point] = [points[0]]
+    n := points.len()
+    for i in 1..(n - 1):
+        a := points[i - 1]
+        p := points[i]
+        b := points[i + 1]
+        din := unit(p.x - a.x, p.y - a.y)
+        dout := unit(b.x - p.x, b.y - p.y)
+        turn := (din.x * dout.x + din.y * dout.y).max(-1.0).min(1.0).acos()
+        if turn <= crease:
+            out.push(p)
+            continue
+        reach_in := size.min(0.4 * (p.x - a.x).hypot(p.y - a.y))
+        reach_out := size.min(0.4 * (b.x - p.x).hypot(p.y - b.y))
+        from := Point { x: p.x - din.x * reach_in, y: p.y - din.y * reach_in }
+        to := Point { x: p.x + dout.x * reach_out, y: p.y + dout.y * reach_out }
+        for k in 0..4:
+            u := f64(k) / 3.0
+            v := 1.0 - u
+            out.push(
+                Point {
+                    x: v * v * from.x + 2.0 * v * u * p.x + u * u * to.x,
+                    y: v * v * from.y + 2.0 * v * u * p.y + u * u * to.y,
+                },
+            )
+    out.push(points[n - 1])
+    out
+
+fn unit(x: f64, y: f64) -> Point:
+    l := x.hypot(y)
+    if l > 0.0: Point { x: x / l, y: y / l } else: Point { x: 0.0, y: 0.0 }
+
+# ---------------------------------------------------------------- the label
+
+## The label's signed-distance grid, row by row from the top left, in
+## label pixels.
+fn label_grid!() -> Result[List[f32], PrepareError] $ Preparing:
+    word := Node::text("nippo", size=200.0, weight=900.0, font=SANS, tracking=-8.0)
+    let mut resolver = Resolver::new()
+    shapes := match resolver.shapes(&word):
+        .Ok(s) => s
+        .Err(error) => return .Err(.Invalid("the bottle label: $error"))
+    let mut polygons: List[List[Point]] = []
+    for shape in shapes:
+        polygons.extend(contours(&shape, 0.3))
+    if polygons.is_empty():
+        return .Err(.Invalid("the bottle label has no glyphs"))
+    # Fit the ink bounds to 220×64, centered in the canvas.
+    let (x0, y0, x1, y1) = (1e300, 1e300, -1e300, -1e300)
+    for poly in &polygons:
+        for p in poly:
+            x0 = x0.min(p.x)
+            y0 = y0.min(p.y)
+            x1 = x1.max(p.x)
+            y1 = y1.max(p.y)
+    s := (220.0 / (x1 - x0)).min(64.0 / (y1 - y0))
+    ox := f64(LABEL_W) / 2.0 - s * (x0 + x1) / 2.0
+    oy := f64(LABEL_H) / 2.0 - s * (y0 + y1) / 2.0
+    fitted := [for poly in polygons => [for p in poly => Point {
+        x: ox + s * p.x,
+        y: oy + s * p.y,
+    }]]
+    gx0 := ox + s * x0 - REACH
+    gx1 := ox + s * x1 + REACH
+    gy0 := oy + s * y0 - REACH
+    gy1 := oy + s * y1 + REACH
+    let mut grid: List[f32] = []
+    for iy in 0..LABEL_H:
+        for ix in 0..LABEL_W:
+            q := Point { x: f64(ix) + 0.5, y: f64(iy) + 0.5 }
+            if q.x < gx0 || q.x > gx1 || q.y < gy0 || q.y > gy1:
+                grid.push(f32(REACH))
+                continue
+            d := nearest(&fitted, q).min(REACH)
+            grid.push(f32(if winding(&fitted, q) != 0: -d else: d))
+    .Ok(grid)
+
+## The distance from `q` to the nearest edge of `polygons`.
+fn nearest(polygons: &List[List[Point]], q: Point) -> f64:
+    let best = 1e300
+    for poly in polygons:
+        n := poly.len()
+        for i in 0..n:
+            a := poly[i]
+            b := poly[(i + 1) % n]
+            ex := b.x - a.x
+            ey := b.y - a.y
+            l := ex * ex + ey * ey
+            u := if l > 0.0: (((q.x - a.x) * ex + (q.y - a.y) * ey) / l).max(0.0).min(1.0) else: 0.0
+            dx := a.x + u * ex - q.x
+            dy := a.y + u * ey - q.y
+            d := dx * dx + dy * dy
+            if d < best:
+                best = d
+    best.sqrt()
+
+## The nonzero winding number of `polygons` around `q`.
+fn winding(polygons: &List[List[Point]], q: Point) -> i32:
+    let w = +0
+    for poly in polygons:
+        n := poly.len()
+        for i in 0..n:
+            a := poly[i]
+            b := poly[(i + 1) % n]
+            if a.y <= q.y && b.y > q.y && cross(a, b, q) > 0.0:
+                w += 1
+            else if a.y > q.y && b.y <= q.y && cross(a, b, q) < 0.0:
+                w -= 1
+    w
+
+fn cross(a: Point, b: Point, q: Point) -> f64:
+    (b.x - a.x) * (q.y - a.y) - (q.x - a.x) * (b.y - a.y)
+
+# ---------------------------------------------------------------- the shader
+
+# The bottle, orthographic. Model: y down, the camera at -z. Params: 0
+# yaw; 1 screen x offset; 2 sweep x; 3 sweep intensity; 4 where the label
+# grid starts in the data; 5 pixels per unit; 6–7 the base's screen
+# point.
+let BOTTLE: string = """
+fn vertex(vertex: u32, instance: u32) -> Corner {
+    let p = vec3<f32>(datum(vertex, 0u), datum(vertex, 1u), datum(vertex, 2u));
+    let n = vec3<f32>(datum(vertex, 3u), datum(vertex, 4u), datum(vertex, 5u));
+    // Yaw turns the surface's angle from the camera, atan2(x, -z), by +yaw.
+    let a = param(0);
+    let ca = cos(a);
+    let sa = sin(a);
+    let x = p.x * ca - p.z * sa;
+    let z = p.z * ca + p.x * sa;
+    let nr = vec3<f32>(n.x * ca - n.z * sa, n.y, n.z * ca + n.x * sa);
+    let at = vec2<f32>(param(6) + param(1) + x * param(5), param(7) + p.y * param(5));
+    DEPTH = clamp(0.5 + z, 0.0, 1.0);
+    return Corner(at, vec2<f32>(0.0), vec4<f32>(nr, 0.0), vec4<f32>(p, 0.0));
+}
+
+fn lin(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+fn enc(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+
+// The label's signed distance at label pixel (x, y), bilinear.
+fn label_at(x: f32, y: f32) -> f32 {
+    let fx = x - 0.5;
+    let fy = y - 0.5;
+    if fx < 0.0 || fy < 0.0 || fx > 318.0 || fy > 158.0 {
+        return 6.0;
+    }
+    let ix = u32(floor(fx));
+    let iy = u32(floor(fy));
+    let tx = fx - floor(fx);
+    let ty = fy - floor(fy);
+    let base = u32(param(4)) + iy * 320u + ix;
+    let top = mix(nippo_data[base], nippo_data[base + 1u], tx);
+    let bottom = mix(nippo_data[base + 320u], nippo_data[base + 321u], tx);
+    return mix(top, bottom, ty);
+}
+
+fn fragment(c: Corner) -> vec4<f32> {
+    let m = c.extra.xyz;
+    let height = -m.y;
+    let angle = atan2(m.x, -m.z);
+    // Label canvas pixels: 110° of the body across, heights 0.57 to 0.33 down.
+    let lx = (angle / 1.9198622 + 0.5) * 320.0;
+    let ly = (0.57 - height) / 0.24 * 160.0;
+    // Antialiasing widths, in label pixels per screen pixel, taken where
+    // every pixel runs them.
+    let wx = max(fwidth(lx), 0.02);
+    let wy = max(fwidth(ly), 0.02);
+    let d = label_at(lx, ly);
+    let wd = max(fwidth(d), 0.02);
+    let radius = length(m.xz);
+    var on_label = 0.0;
+    var ink = 0.0;
+    if radius > 0.236 && height > 0.3 && height < 0.6 && abs(angle) < 1.4 {
+        let across = clamp(0.5 - (abs(lx - 160.0) - 160.0) / wx, 0.0, 1.0);
+        let down = clamp(0.5 - (abs(ly - 80.0) - 80.0) / wy, 0.0, 1.0);
+        on_label = across * down;
+        ink = clamp(0.5 - d / wd, 0.0, 1.0) * on_label;
+    }
+    let blue = lin(vec3<f32>(0.48235, 0.58039, 0.93725));
+    let paper = lin(vec3<f32>(0.92549, 0.93333, 0.90588));
+    let ink_c = lin(vec3<f32>(0.04314, 0.06275, 0.09020));
+    let lime = lin(vec3<f32>(0.77255, 0.95686, 0.40392));
+    let base = mix(mix(blue, paper, on_label), ink_c, ink);
+    // Lighting in the spec's frame: x right, y up, z toward the camera.
+    var n = normalize(c.color.xyz);
+    n = vec3<f32>(n.x, -n.y, -n.z);
+    let v = vec3<f32>(0.0, 0.0, 1.0);
+    let key = normalize(vec3<f32>(-0.5, 0.7, 0.6));
+    let fill = normalize(vec3<f32>(0.7, 0.1, 0.7));
+    let rim = normalize(vec3<f32>(0.9, 0.15, -0.4));
+    let diffuse = 0.14 + 0.65 * max(dot(n, key), 0.0) + 0.18 * max(dot(n, fill), 0.0);
+    let h = normalize(key + v);
+    let shine = 0.35 * pow(max(dot(n, h), 0.0), 48.0);
+    let rim_light = 0.5 * max(dot(n, rim), 0.0);
+    let sweep = param(3) * exp(-pow((c.position.x - param(2)) / 36.0, 2.0));
+    let light = base * diffuse + vec3<f32>(shine + sweep) + lime * rim_light;
+    let shown = enc(clamp(light, vec3<f32>(0.0), vec3<f32>(1.0)));
+    return vec4<f32>(shown, 1.0);
+}
+"""
+
+# ---------------------------------------------------------------- the view
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    t := kit.ms_now()
+    shown := kit.progress(t, 0.0, 800.0, kit.enter())
+    shift := 96.0 * (1.0 - shown)
+    yaw_u := kit.progress(t, 400.0, 5000.0, kit.move())
+    yaw := (-28.0 + 360.0 * yaw_u) * 3.141592653589793 / 180.0
+    # The light sweep crosses the bottle's bounds; its strength peaks halfway.
+    sweep_u := ((t - 3000.0) / 400.0).max(0.0).min(1.0)
+    sweep_x := 1207.0 + 358.0 * sweep_u
+    sweep := if t >= 3000.0 && t <= 3400.0: 0.2 * (1.0 - (2.0 * sweep_u - 1.0).abs()) else: 0.0
+    thread := kit.progress(t, 600.0, 600.0, kit.enter())
+    group:
+        kit.ink_ground()
+        # The turntable thread.
+        stroke(
+            ellipse(BASE_X, BASE_Y, 310.0, 44.0),
+            StrokeStyle::new(1.5),
+            .Solid(kit.blue().fade(0.35 * thread)),
+        )
+        object := group:
+            ground_shadow().translate(shift, 0.0)
+            add(
+                Node::geometry(
+                    BOTTLE,
+                    a.data,
+                    9,
+                    1,
+                    Rect { x: 1180.0, y: 150.0, width: 520.0, height: 790.0 },
+                    vertices=a.corners,
+                    params=[yaw, shift, sweep_x, sweep, f64(a.corners * 9), SCALE, BASE_X, BASE_Y],
+                    depth=true,
+                    smooth=true,
+                ),
+            )
+        object.opacity(shown)
+        # Two lines, each placed in its own line box.
+        headline := group:
+            kit.words("Give ideas", kit.headline(), kit.white(), 144.0, 288.0)
+            kit.words("dimension.", kit.headline(), kit.white(), 144.0, 392.0)
+        kit.show(headline, t, 0.0, duration=500.0)
+        kit.show(
+            kit.words("3D, on the same timeline.", kit.body(), kit.white(), 144.0, 552.0),
+            t,
+            500.0,
+        )
+
+## The soft contact shadow: a 432×44 ellipse of Black at 0.35, its edge
+## spread as a sigma-18 blur would, drawn as a radial gradient.
+fn ground_shadow() -> Child $ Build:
+    r := 216.0 + 36.0
+    dark := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.35 }
+    soft := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.17 }
+    clear := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    paint := Paint.Radial(
+        Point { x: BASE_X, y: BASE_Y },
+        r,
+        [
+            Stop { offset: 0.0, color: dark },
+            Stop { offset: 0.72, color: dark },
+            Stop { offset: 0.86, color: soft },
+            Stop { offset: 1.0, color: clear },
+        ],
+    )
+    centre := Point { x: BASE_X, y: BASE_Y }
+    path(ellipse(BASE_X, BASE_Y, r, r), paint)
+        .transform(Affine::about(Affine::scale(1.0, (22.0 + 36.0) / r), centre))

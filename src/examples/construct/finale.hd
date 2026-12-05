@@ -1,0 +1,552 @@
+## Scene 09, Finale (design spec §4, "09"). Times are milliseconds
+## from the scene's start.
+##
+## The extruded NIPPO is one mesh drawn by a scene-level orthographic
+## shader. Every corner keeps where it sits on the flat silhouette plus
+## how far it moves with the bevel and the depth, so the shader can
+## shrink both to zero: the sculpture flattens into its own front face,
+## which becomes the end card's wordmark.
+
+use pkg.prelude.{Child, Color, Drawing, Point, PrepareError}
+use pkg.geom.Rect
+use pkg.node.{Build, Node, add, circle, group}
+use pkg.prepare.Preparing
+use pkg.resolve.Resolver
+use pkg.solid.{contours, triangulate}
+use pkg.style.SANS
+use pkg.examples.construct.kit
+
+let PI: f64 = 3.141592653589793
+let SEED: u64 = 7109
+let DEPTH: f64 = 76.0
+let BEVEL: f64 = 8.0
+# Floats per mesh corner: silhouette x y, inset direction x y, inset,
+# bevel depth, extrusion depth, normal x y z, side (0 face, 1 side).
+let STRIDE: usize = 11
+
+## One confetti piece, prepared: its launch, flight and look.
+pub struct Piece:
+    pub born: f64
+    pub x: f64
+    pub y: f64
+    pub vx: f64
+    pub vy: f64
+    pub width: f64
+    pub height: f64
+    pub turn: f64
+    pub spin: f64
+    pub color: Color
+
+## A particle kept at the final O's edge.
+pub struct Speck:
+    pub at: Point
+    pub radius: f64
+    pub color: Color
+
+## What this scene prepares once.
+pub struct Assets:
+    pub mesh: List[f32]
+    pub corners: usize
+    pub confetti: List[Piece]
+    pub specks: List[Speck]
+
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    polygons := wordmark!()?
+    mesh := build(&polygons)
+    .Ok(
+        Assets {
+            mesh,
+            corners: mesh.len() / STRIDE,
+            confetti: confetti(),
+            specks: specks(&polygons),
+        },
+    )
+
+# ---------------------------------------------------------------- the wordmark
+
+## The outlined NIPPO in model units (y up, the front face's center at
+## the origin), its tight ink bounds normalized to 1344×320. Outer
+## contours turn counterclockwise, holes clockwise.
+fn wordmark!() -> Result[List[List[Point]], PrepareError] $ Preparing:
+    word := Node::text("NIPPO", size=400.0, weight=900.0, font=SANS, tracking=-16.0)
+    let mut resolver = Resolver::new()
+    shapes := match resolver.shapes(&word):
+        .Ok(s) => s
+        .Err(error) => return .Err(.Invalid("the finale wordmark: $error"))
+    let mut raw: List[List[Point]] = []
+    for shape in shapes:
+        raw.extend(contours(&shape, 0.5))
+    if raw.is_empty():
+        return .Err(.Invalid("the finale wordmark has no glyphs"))
+    let (x0, y0, x1, y1) = (1e300, 1e300, -1e300, -1e300)
+    for poly in &raw:
+        for p in poly:
+            x0 = x0.min(p.x)
+            y0 = y0.min(p.y)
+            x1 = x1.max(p.x)
+            y1 = y1.max(p.y)
+    sx := 1344.0 / (x1 - x0)
+    sy := 320.0 / (y1 - y0)
+    placed := [for poly in raw => [for p in poly => Point {
+        x: (p.x - x0) * sx - 672.0,
+        y: 160.0 - (p.y - y0) * sy,
+    }]]
+    let mut out: List[List[Point]] = []
+    for i in 0..placed.len():
+        let around = 0
+        for j in 0..placed.len():
+            if j != i && inside(&placed[j], placed[i][0]):
+                around += 1
+        hole := around % 2 == 1
+        a := area(&placed[i])
+        out.push(if (a > 0.0) == hole: reversed(&placed[i]) else: placed[i])
+    .Ok(out)
+
+fn area(poly: &List[Point]) -> f64:
+    let sum = 0.0
+    n := poly.len()
+    for i in 0..n:
+        a := poly[i]
+        b := poly[(i + 1) % n]
+        sum += a.x * b.y - b.x * a.y
+    sum / 2.0
+
+fn inside(poly: &List[Point], p: Point) -> bool:
+    let odd = false
+    n := poly.len()
+    for i in 0..n:
+        a := poly[i]
+        b := poly[(i + 1) % n]
+        if (a.y > p.y) != (b.y > p.y):
+            x := a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)
+            if p.x < x:
+                odd = !odd
+    odd
+
+fn reversed(poly: &List[Point]) -> List[Point]:
+    n := poly.len()
+    [for i in 0..n => poly[n - 1 - i]]
+
+fn unit(x: f64, y: f64) -> Point:
+    l := x.hypot(y)
+    if l > 0.0: Point { x: x / l, y: y / l } else: Point { x: 0.0, y: 0.0 }
+
+## The outward normal of the edge `a`→`b` of a fill whose outlines turn
+## counterclockwise.
+fn outward(a: Point, b: Point) -> Point:
+    unit(b.y - a.y, -(b.x - a.x))
+
+fn key(p: Point) -> string:
+    "${p.x},${p.y}"
+
+# ---------------------------------------------------------------- the mesh
+
+struct Corner:
+    at: Point
+    inset: Point
+    k: f64
+    zb: f64
+    zd: f64
+    nx: f64
+    ny: f64
+    nz: f64
+    side: f64
+
+fn put(out: &mut List[f32], c: Corner):
+    out.extend(
+        [
+            f32(c.at.x),
+            f32(c.at.y),
+            f32(c.inset.x),
+            f32(c.inset.y),
+            f32(c.k),
+            f32(c.zb),
+            f32(c.zd),
+            f32(c.nx),
+            f32(c.ny),
+            f32(c.nz),
+            f32(c.side),
+        ],
+    )
+
+## The mesh: back cap, sides with a two-segment rounded bevel at the
+## front, and the front cap last, so it wins where everything lies flat.
+fn build(polygons: &List[List[Point]]) -> List[f32]:
+    # Each silhouette point's inward miter, for a bevel of 1.
+    let mut insets: Map[string, Point] = {}
+    for poly in polygons:
+        n := poly.len()
+        for i in 0..n:
+            before := outward(poly[(i + n - 1) % n], poly[i])
+            after := outward(poly[i], poly[(i + 1) % n])
+            dot := before.x * after.x + before.y * after.y
+            let m = Point {
+                x: -(before.x + after.x) / (1.0 + dot).max(0.2),
+                y: -(before.y + after.y) / (1.0 + dot).max(0.2),
+            }
+            l := m.x.hypot(m.y)
+            if l > 2.5:
+                m = Point { x: m.x * 2.5 / l, y: m.y * 2.5 / l }
+            insets[key(poly[i])] = m
+    let mut out: List[f32] = []
+    caps := triangulate(*polygons)
+    zero := Point { x: 0.0, y: 0.0 }
+    for t in 0..(caps.len() / 3):
+        for k in [2, 1, 0]:
+            p := caps[3 * t + k]
+            put(
+                &mut out,
+                Corner {
+                    at: p,
+                    inset: zero,
+                    k: 0.0,
+                    zb: 0.0,
+                    zd: 1.0,
+                    nx: 0.0,
+                    ny: 0.0,
+                    nz: -1.0,
+                    side: 1.0,
+                },
+            )
+    # Rings from the front face's edge back: bevel at 0°, 45° and 90°,
+    # then the back.
+    s := 0.7071067811865476
+    ring_k := [1.0, 1.0 - s, 0.0, 0.0]
+    ring_zb := [0.0, 1.0 - s, 1.0, 0.0]
+    ring_zd := [0.0, 0.0, 0.0, 1.0]
+    ring_side := [0.0, 0.0, 1.0, 1.0]
+    ring_out := [0.0, s, 1.0, 1.0]
+    ring_front := [1.0, s, 0.0, 0.0]
+    limit := 0.5f64.cos()
+    for poly in polygons:
+        n := poly.len()
+        normals := [for i in 0..n => outward(poly[i], poly[(i + 1) % n])]
+        for i in 0..n:
+            a := poly[i]
+            b := poly[(i + 1) % n]
+            here := normals[i]
+            na := blend(normals[(i + n - 1) % n], here, limit)
+            nb := blend(normals[(i + 1) % n], here, limit)
+            ia := insets.get(key(a)).unwrap_or(zero)
+            ib := insets.get(key(b)).unwrap_or(zero)
+            corner := fn(p: Point, inset: Point, nrm: Point, r: usize) -> Corner:
+                Corner {
+                    at: p,
+                    inset,
+                    k: ring_k[r],
+                    zb: ring_zb[r],
+                    zd: ring_zd[r],
+                    nx: nrm.x * ring_out[r],
+                    ny: nrm.y * ring_out[r],
+                    nz: ring_front[r],
+                    side: ring_side[r],
+                }
+            for r in 0..3:
+                put(&mut out, corner(a, ia, na, r))
+                put(&mut out, corner(b, ib, nb, r))
+                put(&mut out, corner(b, ib, nb, r + 1))
+                put(&mut out, corner(a, ia, na, r))
+                put(&mut out, corner(b, ib, nb, r + 1))
+                put(&mut out, corner(a, ia, na, r + 1))
+    for t in 0..(caps.len() / 3):
+        for k in 0..3:
+            p := caps[3 * t + k]
+            inset := insets.get(key(p)).unwrap_or(zero)
+            put(
+                &mut out,
+                Corner {
+                    at: p,
+                    inset,
+                    k: 1.0,
+                    zb: 0.0,
+                    zd: 0.0,
+                    nx: 0.0,
+                    ny: 0.0,
+                    nz: 1.0,
+                    side: 0.0,
+                },
+            )
+    out
+
+## The normal at a shared vertex: averaged with the neighbor's when they
+## turn by less than the crease, else the edge's own.
+fn blend(neighbor: Point, own: Point, limit: f64) -> Point:
+    if neighbor.x * own.x + neighbor.y * own.y > limit:
+        unit(neighbor.x + own.x, neighbor.y + own.y)
+    else:
+        own
+
+# ---------------------------------------------------------------- the shader
+
+# Orthographic NIPPO. Params: 0–2 yaw, pitch, roll (radians); 3–4 the
+# projected center; 5 scale; 6 bevel width; 7 depth; 8 how flat the
+# lighting is (1: the face is plain White).
+let WORDMARK: string = """
+fn turn(p: vec3<f32>) -> vec3<f32> {
+    let a = param(0);
+    let b = param(1);
+    let c = -param(2);
+    let y1 = vec3<f32>(p.x * cos(a) + p.z * sin(a), p.y, -p.x * sin(a) + p.z * cos(a));
+    let x1 = vec3<f32>(y1.x, y1.y * cos(b) - y1.z * sin(b), y1.y * sin(b) + y1.z * cos(b));
+    return vec3<f32>(x1.x * cos(c) - x1.y * sin(c), x1.x * sin(c) + x1.y * cos(c), x1.z);
+}
+
+fn vertex(vertex: u32, instance: u32) -> Corner {
+    let bevel = param(6);
+    let depth = param(7);
+    let k = datum(vertex, 4u);
+    let base = vec2<f32>(datum(vertex, 0u), datum(vertex, 1u)) + vec2<f32>(datum(vertex, 2u), datum(vertex, 3u)) * k * bevel;
+    let z = -(datum(vertex, 5u) * bevel + datum(vertex, 6u) * depth);
+    let p = turn(vec3<f32>(base, z));
+    let n = turn(vec3<f32>(datum(vertex, 7u), datum(vertex, 8u), datum(vertex, 9u)));
+    let s = param(5);
+    let at = vec2<f32>(param(3) + s * p.x, param(4) - s * p.y);
+    DEPTH = clamp(0.5 - p.z * s / 4000.0, 0.0, 1.0);
+    return Corner(at, vec2<f32>(datum(vertex, 10u), 0.0), vec4<f32>(n, 0.0), vec4<f32>(0.0));
+}
+
+fn lin(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+fn enc(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+
+fn fragment(c: Corner) -> vec4<f32> {
+    let white = lin(vec3<f32>(0.95686, 0.96471, 0.93725));
+    let blue = lin(vec3<f32>(0.48235, 0.58039, 0.93725));
+    let lime = lin(vec3<f32>(0.77255, 0.95686, 0.40392));
+    let side = clamp(c.uv.x, 0.0, 1.0);
+    let base = mix(white, blue, side);
+    let v = vec3<f32>(0.0, 0.0, 1.0);
+    var n = c.color.xyz;
+    if length(n) < 0.001 {
+        n = v;
+    }
+    n = normalize(n);
+    if dot(n, v) < 0.0 {
+        n = -n;
+    }
+    let key = normalize(vec3<f32>(-0.5, 0.7, 0.6));
+    let fill = normalize(vec3<f32>(0.7, 0.1, 0.7));
+    let rim = normalize(vec3<f32>(0.9, 0.15, -0.4));
+    // The key, fill and rim of Scene 07; the White faces take a higher
+    // ambient so they read as White, not grey.
+    let ambient = mix(0.32, 0.14, side);
+    let diffuse = ambient + 0.65 * max(dot(n, key), 0.0) + 0.18 * max(dot(n, fill), 0.0);
+    let h = normalize(key + v);
+    let shine = 0.35 * pow(max(dot(n, h), 0.0), 48.0);
+    let edge_on = 1.0 - max(dot(n, v), 0.0);
+    let rim_light = 0.5 * max(dot(n, rim), 0.0) * pow(edge_on, 0.8);
+    let lit = base * diffuse + vec3<f32>(shine) + lime * rim_light;
+    let shown = mix(lit, base, param(8));
+    return vec4<f32>(enc(clamp(shown, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
+}
+"""
+
+# ---------------------------------------------------------------- the swing
+
+## A pose: projected center, scale, yaw, pitch and roll in degrees
+## (screen-positive rotation clockwise).
+struct Pose:
+    x: f64
+    y: f64
+    scale: f64
+    yaw: f64
+    pitch: f64
+    roll: f64
+
+fn between(a: Pose, b: Pose, u: f64) -> Pose:
+    Pose {
+        x: a.x + (b.x - a.x) * u,
+        y: a.y + (b.y - a.y) * u,
+        scale: a.scale + (b.scale - a.scale) * u,
+        yaw: a.yaw + (b.yaw - a.yaw) * u,
+        pitch: a.pitch + (b.pitch - a.pitch) * u,
+        roll: a.roll + (b.roll - a.roll) * u,
+    }
+
+## The spec's keyframes: Enter to the overshoot, Move to rest, hold, Move
+## to the flat final pose.
+fn pose_at(t: f64) -> Pose:
+    edge_on := Pose { x: 1190.0, y: 360.0, scale: 0.58, yaw: -78.0, pitch: 14.0, roll: -12.0 }
+    over := Pose { x: 944.0, y: 424.0, scale: 1.03, yaw: 8.0, pitch: -8.0, roll: 2.0 }
+    rest := Pose { x: 960.0, y: 440.0, scale: 1.0, yaw: -10.0, pitch: -6.0, roll: -4.0 }
+    flat := Pose { x: 816.0, y: 440.0, scale: 1.0, yaw: 0.0, pitch: 0.0, roll: 0.0 }
+    if t < 900.0:
+        between(edge_on, over, kit.progress(t, 0.0, 900.0, kit.enter()))
+    else if t < 1400.0:
+        between(over, rest, kit.progress(t, 900.0, 500.0, kit.move()))
+    else if t < 4800.0:
+        rest
+    else:
+        between(rest, flat, kit.progress(t, 4800.0, 800.0, kit.move()))
+
+fn sculpture(a: &Assets, t: f64) -> Node:
+    pose := pose_at(t)
+    flatten := kit.progress(t, 4800.0, 800.0, kit.move())
+    rad := PI / 180.0
+    Node::geometry(
+        WORDMARK,
+        a.mesh,
+        STRIDE,
+        1,
+        Rect { x: 140.0, y: 100.0, width: 1640.0, height: 620.0 },
+        vertices=a.corners,
+        params=[
+            pose.yaw * rad,
+            pose.pitch * rad,
+            pose.roll * rad,
+            pose.x,
+            pose.y,
+            pose.scale,
+            BEVEL * (1.0 - flatten),
+            DEPTH * (1.0 - flatten),
+            flatten,
+        ],
+        depth=true,
+        smooth=true,
+    )
+
+# ---------------------------------------------------------------- confetti
+
+## 48 pieces from the spec's ballistic formula; colors split 24 Blue, 14
+## White and 10 lime by a seeded order.
+fn confetti() -> List[Piece]:
+    count := 48
+    let mut order: List[usize] = [for i in 0..count => i]
+    order.sort_by(fn(i, j): kit.h(SEED, u64(*i), 8).total_cmp(kit.h(SEED, u64(*j), 8)))
+    let mut rank: List[usize] = [for _ in 0..count => 0]
+    for (r, i) in order.iter().enumerate():
+        rank[i] = r
+    [for i in 0..count => piece(i, rank[i])]
+
+fn piece(i: usize, rank: usize) -> Piece:
+    n := u64(i)
+    h := fn(c: u64) -> f64: kit.h(SEED, n, c)
+    left := i % 2 == 0
+    speed := 80.0 + 80.0 * h(2)
+    Piece {
+        born: 900.0 + 300.0 * h(0),
+        x: if left: 120.0 else: 1800.0,
+        y: 216.0 + 240.0 * h(1),
+        vx: if left: speed else: -speed,
+        vy: -180.0 + 100.0 * h(3),
+        width: 6.0 + 8.0 * h(4),
+        height: 3.0 + 3.0 * h(5),
+        turn: 2.0 * PI * h(6),
+        spin: 8.0 * h(7) - 4.0,
+        color: if rank < 24: kit.blue() else if rank < 38: kit.white() else: kit.lime()
+    }
+
+fn draw_confetti(pieces: &List[Piece], t: f64) -> Child $ Build:
+    shown := [for p in pieces if t >= p.born && t < p.born + 1400.0 => p]
+    group:
+        for p in shown:
+            age := (t - p.born) / 1000.0
+            fade := ((t - p.born) / 100.0).min(1.0).min((p.born + 1400.0 - t) / 300.0).max(0.0)
+            x := p.x + p.vx * age
+            y := p.y + p.vy * age + 130.0 * age * age
+            add(
+                Node::rect(-p.width / 2.0, -p.height / 2.0, p.width, p.height, p.color.fade(fade))
+                    .rotate(p.turn + p.spin * age)
+                    .translate(x, y),
+            )
+
+# ---------------------------------------------------------------- the end card
+
+## 24 particles just outside the final O's upper-right edge, inside the
+## 64×64 square around (1464, 312). The final pose puts model (x, y) at
+## (816 + x, 440 - y).
+fn specks(polygons: &List[List[Point]]) -> List[Speck]:
+    let mut edge: List[(Point, Point)] = []
+    for poly in polygons:
+        n := poly.len()
+        for i in 0..n:
+            a := poly[i]
+            b := poly[(i + 1) % n]
+            out := outward(a, b)
+            for k in 0..8:
+                u := f64(k) / 8.0
+                p := Point { x: 816.0 + a.x + (b.x - a.x) * u, y: 440.0 - (a.y + (b.y - a.y) * u) }
+                if (p.x - 1464.0).abs() <= 28.0 && (p.y - 312.0).abs() <= 28.0:
+                    edge.push((p, Point { x: out.x, y: -out.y }))
+    if edge.is_empty():
+        return []
+    [for i in 0..24 => speck(&edge, i)]
+
+fn speck(edge: &List[(Point, Point)], i: usize) -> Speck:
+    n := u64(i)
+    pick := usize(kit.h(SEED, n, 20) * f64(edge.len()))
+    let (at, out) = edge[if pick < edge.len(): pick else: edge.len() - 1]
+    away := 2.0 + 12.0 * kit.h(SEED, n, 21) * kit.h(SEED, n, 21)
+    along := 4.0 * (kit.h(SEED, n, 22) - 0.5)
+    p := Point { x: at.x + out.x * away - out.y * along, y: at.y + out.y * away + out.x * along }
+    Speck {
+        at: p,
+        radius: 1.1 + 1.1 * kit.h(SEED, n, 23),
+        color: kit.material(0.55 + 0.45 * kit.h(SEED, n, 24)),
+    }
+
+# ---------------------------------------------------------------- the view
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    t := kit.ms_now()
+    thread := 0.16 + (0.02 - 0.16) * kit.progress(t, 4800.0, 800.0, kit.move())
+    group:
+        kit.ink_ground()
+        kit.thread(thread)
+        add(sculpture(&a, t))
+        if t >= 5200.0:
+            kept := kit.progress(t, 5200.0, 400.0, kit.enter())
+            for s in a.specks:
+                circle(s.at.x, s.at.y, s.radius, s.color.fade(kept))
+        kit.show(
+            kit.words("nippo / motion in code", kit.label(), kit.white(), 144.0, 96.0),
+            t,
+            300.0,
+            rise=0.0,
+        )
+        if t < 5200.0:
+            # The sculpture's copy: default entrances, then a 400 ms fade.
+            gone := 1.0 - kit.progress(t, 4800.0, 400.0, kit.exit())
+            first := kit.words(
+                "Particles · Text morphs · Glass · Transitions · Charts",
+                kit.body(),
+                kit.white(),
+                144.0,
+                728.0,
+            )
+            kit.show(first, t, 1600.0).opacity(gone)
+            second := kit.words(
+                "Code · Math · Footage · 3D · A score in code",
+                kit.body(),
+                kit.white(),
+                144.0,
+                784.0,
+            )
+            kit.show(second, t, 1700.0).opacity(gone)
+            tagline := kit.words("Motion, written.", kit.body(), kit.white(), 144.0, 900.0)
+            kit.show(tagline, t, 1800.0, rise=0.0).opacity(gone)
+        if t >= 5200.0:
+            kit.show(
+                kit.words("Motion, written.", kit.body(), kit.white(), 144.0, 688.0),
+                t,
+                5200.0,
+                rise=16.0,
+            )
+            kit.show(
+                kit.words(
+                    "Written in hd. Rendered on the GPU.",
+                    kit.label(),
+                    kit.muted_ink(),
+                    144.0,
+                    928.0,
+                ),
+                t,
+                5200.0,
+                rise=16.0,
+            )
+        if t >= 900.0 && t < 2600.0:
+            draw_confetti(&a.confetti, t)

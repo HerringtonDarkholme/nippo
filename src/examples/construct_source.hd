@@ -1,0 +1,58 @@
+## The source clip Scene 06 plays on three clocks (design spec §4, "06"):
+## 120 frames, 1920×1080, 30 fps, silent. Scene 04's blue-to-lime ribbon,
+## its centerline `y = 540 + 180 sin(2πx/1920 − θ)`, and one White bead at
+## `(960 + 620 sin θ, 540 − 180 cos θ)`, radius 28, where `θ = 2πk/120` at
+## source frame `k`. Frame 120 would repeat frame 0, so the clip loops.
+##
+## Rendered once to `assets/construct/source_motion.mp4`: the project
+## `construct-source`. It lives beside `construct`, not in it, because the
+## registry can't import a module inside `construct` that `construct`
+## doesn't re-export; the colors are the kit's Ink, White, blue and lime.
+
+use pkg.prelude.{Child, Clip, ColorPipeline, Drawing, FontSet, Rate, Target, Video, hex, sec}
+use pkg.node.{Build, Extent, circle, group, rect, shader}
+use pkg.time.now
+
+# The ribbon, per pixel: Scene 04's cross-section (opacity
+# 0.55·exp(−(d/half)²), half-width 110 + 70 sin²(πq)) and material
+# gradient, on this clip's centerline. `param(0)` is θ.
+let RIBBON: string = """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let at = unit(p);
+    let q = at.x / 1920.0;
+    let center = 540.0 + 180.0 * sin(6.28318531 * q - param(0));
+    let s = sin(3.14159265 * q);
+    let half = 110.0 + 70.0 * s * s;
+    let d = (at.y - center) / half;
+    let a = 0.55 * exp(-d * d);
+    let blue = vec3<f32>(123.0, 148.0, 239.0) / 255.0;
+    let white = vec3<f32>(244.0, 246.0, 239.0) / 255.0;
+    let lime = vec3<f32>(197.0, 244.0, 103.0) / 255.0;
+    var c = mix(white, lime, clamp((q - 0.55) / 0.45, 0.0, 1.0));
+    if q < 0.55 {
+        c = mix(blue, white, q / 0.55);
+    }
+    return vec4<f32>(working(c) * a, a);
+}
+"""
+
+## Source frame `k`'s picture.
+fn frame() -> Child $ Drawing:
+    k := now().frame_index(Rate::new(30, 1))
+    theta := 6.283185307179586 * f64(k % 120) / 120.0
+    group:
+        rect(0.0, 0.0, 1920.0, 1080.0, hex("#0B1017"))
+        shader(RIBBON, [], params=[theta], extent=.Fixed(1920.0, 1080.0))
+        circle(960.0 + 620.0 * theta.sin(), 540.0 - 180.0 * theta.cos(), 28.0, hex("#F4F6EF"))
+
+pub fn video() -> Video:
+    picture := Clip::from_view(sec(4), fn(): frame())
+    Video::new(
+        Target::landscape_1080p(),
+        Rate::new(30, 1),
+        sec(4),
+        hex("#0B1017"),
+        FontSet::bundled(),
+    )
+        .picture(picture)
+        .color(ColorPipeline::linear_working_to_sdr())

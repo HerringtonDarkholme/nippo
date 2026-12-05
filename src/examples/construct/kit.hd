@@ -1,0 +1,285 @@
+## The design system of "Particle Construct" (the `construct` project):
+## palette, type roles, motion curves, the seeded hash, and the recurring
+## thread. Every scene draws with these, so the film reads as one piece.
+## Numbers come from the design spec; times are milliseconds from the
+## scene's start.
+
+use pkg.prelude.{Child, Color, Drawing, Point, hex}
+use pkg.node.{Build, Node, add, path, stroke}
+use pkg.geom.{Outline, Rect, rounded_rect}
+use pkg.style.{MONO, Paint, SANS, Stop, StrokeStyle}
+use pkg.time.{Ease, now}
+
+# ---------------------------------------------------------------- palette
+
+pub fn ink() -> Color:
+    hex("#0B1017")
+
+pub fn ink_raised() -> Color:
+    hex("#171F2B")
+
+pub fn paper() -> Color:
+    hex("#ECEEE7")
+
+pub fn white() -> Color:
+    hex("#F4F6EF")
+
+pub fn muted_ink() -> Color:
+    hex("#A8B1BD")
+
+pub fn muted_paper() -> Color:
+    hex("#505B62")
+
+pub fn blue() -> Color:
+    hex("#7B94EF")
+
+pub fn lime() -> Color:
+    hex("#C5F467")
+
+pub fn rule() -> Color:
+    hex("#C8CEC5")
+
+## The particle material's gradient at `q` in 0..1: blue, White at 0.55,
+## lime.
+pub fn material(q: f64) -> Color:
+    u := q.max(0.0).min(1.0)
+    if u < 0.55:
+        mixed(blue(), white(), u / 0.55)
+    else:
+        mixed(white(), lime(), (u - 0.55) / 0.45)
+
+pub fn mixed(a: Color, b: Color, u: f64) -> Color:
+    Color {
+        r: a.r + (b.r - a.r) * u,
+        g: a.g + (b.g - a.g) * u,
+        b: a.b + (b.b - a.b) * u,
+        a: a.a + (b.a - a.a) * u,
+    }
+
+# ---------------------------------------------------------------- type
+
+## A type role: family, weight, size, tracking and line height in pixels.
+@derive(Eq, Debug)
+pub struct Role:
+    pub font: string
+    pub weight: f64
+    pub size: f64
+    pub tracking: f64
+    pub leading: f64
+
+pub fn display_role() -> Role:
+    Role { font: SANS, weight: 600.0, size: 176.0, tracking: -7.04, leading: 192.0 }
+
+pub fn headline() -> Role:
+    Role { font: SANS, weight: 600.0, size: 96.0, tracking: -3.84, leading: 104.0 }
+
+pub fn body() -> Role:
+    Role { font: SANS, weight: 500.0, size: 40.0, tracking: -0.8, leading: 52.0 }
+
+pub fn label() -> Role:
+    Role { font: MONO, weight: 400.0, size: 24.0, tracking: 0.0, leading: 32.0 }
+
+pub fn code_role() -> Role:
+    Role { font: MONO, weight: 400.0, size: 32.0, tracking: 0.0, leading: 44.0 }
+
+## Scene 03's sentence.
+pub fn sentence_role() -> Role:
+    Role { font: SANS, weight: 600.0, size: 112.0, tracking: -4.48, leading: 128.0 }
+
+## Scene 05's code and Scene 08's counters.
+pub fn data_code() -> Role:
+    Role { font: MONO, weight: 400.0, size: 40.0, tracking: 0.0, leading: 56.0 }
+
+## The font's ascent plus descent, in ems: where the glyphs sit in a line box.
+fn height_em(font: string) -> f64:
+    if font == MONO: 1.32 else: 1.2109375
+
+## How far down to move a text node so its first line sits in a line box
+## whose top is at 0: half the leading left over by the font's height.
+pub fn settle(role: Role) -> f64:
+    (role.leading - height_em(role.font) * role.size) / 2.0
+
+## `content` in `role`, as a value whose first line box has its top left at
+## (0, 0). Lines break only at `\n`. `align_width` centers each line
+## against the widest; to center in a box, use `centered`.
+pub fn styled(content: string, role: Role, color: Color, align_width: f64 = 0.0) -> Node:
+    base := Node::text(
+        content,
+        size=role.size,
+        weight=role.weight,
+        color=color,
+        font=role.font,
+        tracking=role.tracking,
+        leading=role.leading,
+        max_width=align_width,
+        align=if align_width > 0.0: .Center else: .Start,
+    )
+    base.translate(0.0, settle(role))
+
+## `content` in `role`, its first line box's top left at (x, y).
+pub fn words(content: string, role: Role, color: Color, x: f64, y: f64) -> Child $ Build:
+    add(styled(content, role, color).translate(x, y))
+
+## `content` centered in the box from `x`, `width` wide, line box top at `y`.
+## One line only: the text's box is as wide as the text, so it is
+## centered in `width` by layout.
+pub fn centered(content: string, role: Role, color: Color, x: f64, y: f64, width: f64) -> Child $ Build:
+    plain := Node::text(
+        content,
+        size=role.size,
+        weight=role.weight,
+        color=color,
+        font=role.font,
+        tracking=role.tracking,
+        leading=role.leading,
+    )
+    tall := height_em(role.font) * role.size
+    add(plain.center_in(width, tall).translate(x, y + settle(role)))
+
+# ---------------------------------------------------------------- motion
+
+pub fn enter() -> Ease:
+    Ease::bezier(0.16, 1.0, 0.30, 1.0)
+
+pub fn move() -> Ease:
+    Ease::bezier(0.65, 0.0, 0.35, 1.0)
+
+pub fn exit() -> Ease:
+    Ease::bezier(0.40, 0.0, 1.0, 1.0)
+
+## Milliseconds since the scene began.
+pub fn ms_now() -> f64 $ Drawing:
+    now().seconds() * 1000.0
+
+## `ease` of the progress from `start` over `duration` milliseconds at `t`.
+pub fn progress(t: f64, start: f64, duration: f64, ease: Ease) -> f64:
+    if duration <= 0.0:
+        return if t >= start: 1.0 else: 0.0
+    ease.apply((t - start) / duration)
+
+## A value going from `from` to `to` from `start` over `duration`.
+pub fn tween(t: f64, start: f64, duration: f64, from: f64, to: f64, ease: Ease) -> f64:
+    from + (to - from) * progress(t, start, duration, ease)
+
+## The default entrance (opacity 0→1, rising `rise` px, Enter) and exit
+## (opacity 1→0, up 16 px over 200 ms, Exit) of a drawn child: entering
+## at `start` over `duration`, leaving at `leave` (negative: never).
+pub fn show(
+    child: Child,
+    t: f64,
+    start: f64,
+    duration: f64 = 400.0,
+    rise: f64 = 24.0,
+    leave: f64 = -1.0,
+    leave_for: f64 = 200.0,
+) -> Child $ Build:
+    u := progress(t, start, duration, enter())
+    let gone = 0.0
+    if leave >= 0.0:
+        gone = progress(t, leave, leave_for, exit())
+    child.translate(0.0, rise * (1.0 - u) - 16.0 * gone).opacity(u * (1.0 - gone))
+
+# ---------------------------------------------------------------- the hash
+
+## The design's seeded hash: particle `i`, channel `c`, a number in [0, 1).
+## 32-bit arithmetic, wrapping.
+pub fn h(seed: u64, i: u64, c: u64) -> f64:
+    m := u64(4294967295)
+    let x = (seed ^ (((i + 1) * u64(0x9E3779B1)) & m) ^ (((c + 1) * u64(0x85EBCA6B)) & m)) & m
+    x = ((x ^ (x >> 16)) * u64(0x7FEB352D)) & m
+    x = ((x ^ (x >> 15)) * u64(0x846CA68B)) & m
+    x = x ^ (x >> 16)
+    f64(x) / 4294967296.0
+
+## The seed of scene `n` (1 to 9).
+pub fn seed(n: u64) -> u64:
+    7100 + n
+
+# ---------------------------------------------------------------- the thread
+
+## A point on the cubic Bézier `a b c d` at `u`.
+pub fn bezier(a: Point, b: Point, c: Point, d: Point, u: f64) -> Point:
+    v := 1.0 - u
+    Point {
+        x: v * v * v * a.x + 3.0 * v * v * u * b.x + 3.0 * v * u * u * c.x + u * u * u * d.x,
+        y: v * v * v * a.y + 3.0 * v * v * u * b.y + 3.0 * v * u * u * c.y + u * u * u * d.y,
+    }
+
+## The thread's default path.
+pub fn thread_path() -> Outline:
+    Outline {}.move_to(-160.0, 760.0).cubic_to(520.0, 1060.0, 1240.0, 880.0, 2080.0, 520.0)
+
+## The thread: blue to White to lime along x. On ink it is 2 px with a
+## soft 6 px halo; on paper (`glow` false) an unglowing 1.5 px rule.
+pub fn thread(opacity: f64, glow: bool = true) -> Child $ Build:
+    line := thread_path()
+    paint := across(opacity)
+    if !glow:
+        return stroke(line, StrokeStyle::new(1.5), paint)
+    group_of(
+        [
+            Node::stroke(line, StrokeStyle::new(12.0), across(opacity * 0.12)),
+            Node::stroke(line, StrokeStyle::new(2.0), paint),
+        ],
+    )
+
+## The material gradient across the frame, left to right, at `opacity`.
+pub fn across(opacity: f64, from: f64 = 0.0, to: f64 = 1920.0) -> Paint:
+    .Linear(
+        Point { x: from, y: 0.0 },
+        Point { x: to, y: 0.0 },
+        [
+            Stop { offset: 0.0, color: blue().fade(opacity) },
+            Stop { offset: 0.55, color: white().fade(opacity) },
+            Stop { offset: 1.0, color: lime().fade(opacity) },
+        ],
+    )
+
+fn group_of(nodes: List[Node]) -> Child $ Build:
+    add(Node::group(nodes))
+
+# ---------------------------------------------------------------- grounds
+
+## The full-frame background of an ink scene, with its 0.08 corner vignette.
+pub fn ink_ground() -> Child $ Build:
+    clear := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    dark := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.08 }
+    group_of(
+        [
+            Node::rect(0.0, 0.0, 1920.0, 1080.0, ink()),
+            Node::path(
+                rounded_rect(0.0, 0.0, 1920.0, 1080.0),
+                .Radial(
+                    Point { x: 960.0, y: 540.0 },
+                    1100.0,
+                    [
+                        Stop { offset: 0.0, color: clear },
+                        Stop { offset: 0.55, color: clear },
+                        Stop { offset: 1.0, color: dark },
+                    ],
+                ),
+            ),
+        ],
+    )
+
+## The full-frame background of a paper scene: no vignette.
+pub fn paper_ground() -> Child $ Build:
+    add(Node::rect(0.0, 0.0, 1920.0, 1080.0, paper()))
+
+## The text-safe rectangle: all copy stays inside it.
+pub fn safe() -> Rect:
+    Rect { x: 96.0, y: 54.0, width: 1728.0, height: 972.0 }
+
+## The left edge of grid column `c` (0 to 11).
+pub fn column(c: usize) -> f64:
+    144.0 + 138.0 * f64(c)
+
+tests:
+    it("hashes as the design spec's reference does"):
+        assert_equal(h(7101, 0, 0), 0.5046445897314698)
+        assert_equal(h(7101, 2999, 8), 0.46536967623978853)
+        assert_equal(h(7109, 47, 7), 0.8413256716448814)
+
+    it("places role text so its line box starts at the given top"):
+        assert(settle(headline()) < 0.0)
+        assert(settle(label()) > 0.0)

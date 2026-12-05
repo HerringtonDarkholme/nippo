@@ -1,0 +1,141 @@
+## Scene 05, Data (design spec §4, "05"). Times are milliseconds
+## from the scene's start.
+##
+## Three demonstrations take turns under one fixed headline: a bar chart
+## with its counter (0–2000), a schematic config whose values morph glyph
+## to glyph while the keys stay put (2000–4000), and Euler's identity,
+## typeset by Typst (4000–6000).
+
+use pkg.prelude.{Child, Drawing, Point, PrepareError, Rect}
+use pkg.math.{Math, prepare_math}
+use pkg.node.{Build, Node, TextNode, add, group, rect}
+use pkg.prepare.Preparing
+use pkg.style.SANS
+use pkg.examples.construct.kit
+use pkg.examples.construct.glyph_morph.{GlyphMorph, bounds_of, outlines, prepare_glyph_morph}
+
+# The chart fixture: sample values, not measurements, and their heights.
+let HEIGHTS: List[f64] = [54.0, 96.0, 138.0, 192.0, 249.0, 312.0, 384.0]
+
+# The code fixture: keys stay, values change.
+let KEYS: List[string] = ["duration:", "ease:", "color:"]
+let BEFORE: List[string] = ["1.0", "linear", "blue"]
+let AFTER: List[string] = ["0.6", "smooth", "lime"]
+let ROWS: List[f64] = [400.0, 456.0, 512.0]
+
+## What this scene prepares once: each value's morph and the highlight
+## behind it, and the formula.
+pub struct Assets:
+    pub values: List[GlyphMorph]
+    pub marks: List[Rect]
+    pub euler: Math
+
+fn value(content: string, y: f64) -> Node:
+    kit.styled(content, kit.data_code(), kit.ink()).translate(736.0, y)
+
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    let mut values: List[GlyphMorph] = []
+    let mut marks: List[Rect] = []
+    for j in 0..3:
+        old := match outlines(value(BEFORE[j], ROWS[j])):
+            .Ok(shapes) => shapes
+            .Err(error) => return .Err(error)
+        new := match outlines(value(AFTER[j], ROWS[j])):
+            .Ok(shapes) => shapes
+            .Err(error) => return .Err(error)
+        values.push(prepare_glyph_morph(old, new, cell=1.0))
+        ink := bounds_of(&old).union(bounds_of(&new))
+        marks.push(ink.grow(8.0, 8.0, 8.0, 8.0))
+    .Ok(Assets { values, marks, euler: prepare_math!("e^(i pi) + 1 = 0")? })
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    t := kit.ms_now()
+    group:
+        kit.paper_ground()
+        kit.show(
+            kit.words("Make change visible.", kit.headline(), kit.ink(), 144.0, 96.0),
+            t,
+            0.0,
+            duration=300.0,
+            rise=16.0,
+        )
+        if t < 2000.0: chart(t) else if t < 4000.0: config(a, t) else: formula(a, t)
+
+## The bars rising in turn, the counter running to the last value; all
+## gone by 2000.
+fn chart(t: f64) -> Child $ Build:
+    off := 1.0 - kit.progress(t, 1700.0, 300.0, kit.exit())
+    on := kit.progress(t, 100.0, 300.0, kit.enter())
+    count := (128.0 * kit.progress(t, 100.0, 1300.0, kit.enter())).round()
+    role := kit.display_role()
+    group:
+        rect(144.0, 799.0, 976.0, 2.0, kit.rule()).opacity(on * off)
+        for j in 0..7:
+            height := HEIGHTS[j] * kit.progress(t, 100.0 + 100.0 * f64(j), 700.0, kit.enter()) * off
+            if height > 0.0:
+                rect(
+                    144.0 + 144.0 * f64(j),
+                    800.0 - height,
+                    88.0,
+                    height,
+                    if j == 6: kit.lime() else: kit.blue()
+                )
+        counter := Node.Text(
+            TextNode {
+                content: "${i64(count)}",
+                size: role.size,
+                weight: role.weight,
+                color: kit.ink(),
+                font: SANS,
+                tabular: true,
+                tracking: role.tracking,
+                leading: role.leading,
+            },
+        )
+        add(counter.translate(1248.0, 456.0 + kit.settle(role))).opacity(on * off)
+        kit.words("SAMPLE VALUES", kit.label(), kit.muted_paper(), 1248.0, 680.0).opacity(on * off)
+
+## The schematic config: each value turns into its replacement in place,
+## Blue to Ink, over a brief lime highlight; the keys never move.
+fn config(a: Assets, t: f64) -> Child $ Build:
+    leaving := kit.progress(t, 3700.0, 300.0, kit.exit())
+    shown := kit.progress(t, 2000.0, 200.0, kit.enter()) * (1.0 - leaving)
+    role := kit.data_code()
+    code := group:
+        for j in 0..3:
+            start := 2500.0 + 100.0 * f64(j)
+            glow := (
+                0.15
+                * (
+                    kit.progress(t, start, 200.0, kit.enter())
+                    - kit.progress(t, start + 200.0, 600.0, kit.move())
+                )
+            )
+            if glow > 0.0:
+                m := a.marks[j]
+                rect(m.x, m.y, m.width, m.height, kit.lime().fade(glow), radius=4.0)
+        kit.words("CODE / SCHEMATIC", kit.label(), kit.muted_paper(), 144.0, 296.0)
+        for j in 0..3:
+            kit.words(KEYS[j], role, kit.ink(), 420.0, ROWS[j])
+            start := 2500.0 + 100.0 * f64(j)
+            u := kit.progress(t, start, 500.0, kit.move())
+            if t < start:
+                kit.words(BEFORE[j], role, kit.blue(), 736.0, ROWS[j])
+            else if t >= start + 500.0:
+                kit.words(AFTER[j], role, kit.ink(), 736.0, ROWS[j])
+            else:
+                a.values[j].draw(u, kit.mixed(kit.blue(), kit.ink(), u))
+    code.translate(0.0, -16.0 * leaving).opacity(shown)
+
+## Euler's identity at 160 px, centred in its box, scaled down only if
+## it wouldn't fit.
+fn formula(a: Assets, t: f64) -> Child $ Build:
+    u := kit.progress(t, 4000.0, 400.0, kit.enter())
+    fit := (1056.0 / a.euler.width(160.0)).min(208.0 / a.euler.height(160.0)).min(1.0)
+    size := 160.0 * fit
+    x := 432.0 + (1056.0 - a.euler.width(size)) / 2.0
+    y := 376.0 + (208.0 - a.euler.height(size)) / 2.0
+    a.euler.draw(size=size, color=kit.ink())
+        .translate(x, y)
+        .scale(0.96 + 0.04 * u, about=.Some(Point { x: 960.0, y: 480.0 }))
+        .opacity(u)

@@ -1,0 +1,82 @@
+## "Particle Construct": nippo's 58-second film, built to the design spec in
+## docs/design/showcase/particle-construct.md. Fine particles become
+## useful forms; blue is construction, lime is completion. Each scene is
+## its own module (`Assets`, `prepare!`, `view`); `kit` holds the design
+## system and `score` the music.
+##
+## Scene 06 plays `assets/construct/source_motion.mp4`, which is generated
+## (and not in git): render it once with
+##
+##     hd run --release -- render construct-source --codec prores --out build/construct/source_motion.mov
+##     ffmpeg -y -i build/construct/source_motion.mov -an -c:v libx264 -preset slow -crf 16 -g 1 \
+##         -keyint_min 1 -pix_fmt yuv420p -movflags +faststart assets/construct/source_motion.mp4
+##
+## Art direction: docs/design/showcase/{board,intro,finale}.jpg. Where the
+## film departs from the spec, the scene module says why.
+
+use pkg.prelude.{Check, Clip, ColorPipeline, FontSet, PrepareError, Rate, Target, Video, hex, ms}
+use pkg.loudness.Loudness
+use pkg.prepare.{AudioClip, Preparing}
+use pkg.examples.construct.data
+use pkg.examples.construct.depth
+use pkg.examples.construct.finale
+use pkg.examples.construct.footage
+use pkg.examples.construct.intro
+use pkg.examples.construct.pipeline
+use pkg.examples.construct.score
+use pkg.examples.construct.speed
+use pkg.examples.construct.surfaces
+use pkg.examples.construct.words
+
+pub struct Prepared:
+    pub score: AudioClip
+    pub intro: intro.Assets
+    pub pipeline: pipeline.Assets
+    pub words: words.Assets
+    pub surfaces: surfaces.Assets
+    pub data: data.Assets
+    pub footage: footage.Assets
+    pub depth: depth.Assets
+    pub speed: speed.Assets
+    pub finale: finale.Assets
+
+pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
+    .Ok(
+        Prepared {
+            score: score.score(),
+            intro: intro.prepare!()?,
+            pipeline: pipeline.prepare!()?,
+            words: words.prepare!()?,
+            surfaces: surfaces.prepare!()?,
+            data: data.prepare!()?,
+            footage: footage.prepare!()?,
+            depth: depth.prepare!()?,
+            speed: speed.prepare!()?,
+            finale: finale.prepare!()?,
+        },
+    )
+
+## The nine scenes, cut end to end on bar lines (6, 8, 6, 6, 6, 4, 6, 8, 8 s).
+## Transitions happen inside the outgoing scene, so every join is a cut.
+pub fn video(p: Prepared) -> Video:
+    film := Clip::from_view(ms(6000), fn(): intro.view(p.intro))
+        .then(Clip::from_view(ms(8000), fn(): pipeline.view(p.pipeline)))
+        .then(Clip::from_view(ms(6000), fn(): words.view(p.words)))
+        .then(Clip::from_view(ms(6000), fn(): surfaces.view(p.surfaces)))
+        .then(Clip::from_view(ms(6000), fn(): data.view(p.data)))
+        .then(Clip::from_view(ms(4000), fn(): footage.view(p.footage)))
+        .then(Clip::from_view(ms(6000), fn(): depth.view(p.depth)))
+        .then(Clip::from_view(ms(8000), fn(): speed.view(p.speed)))
+        .then(Clip::from_view(ms(8000), fn(): finale.view(p.finale)))
+    Video::new(Target::landscape_1080p(), Rate::new(30, 1), film.duration, hex("#0B1017"), FontSet::bundled())
+        .picture(film)
+        .audio(p.score)
+        .loudness(Loudness::streaming())
+        .color(ColorPipeline::linear_working_to_sdr())
+        .verify(
+            [
+                Check::no_missing_glyphs(),
+                Check::text_inside_safe_area(),
+                Check::same_result_for_shuffled_frames(),
+            ],
+        )
