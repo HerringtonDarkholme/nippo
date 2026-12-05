@@ -18,22 +18,55 @@ FADE := 220.0
 
 ## The label at film time `t` (ms): the feature showing in the scene
 ## that holds `t`, given each scene's start (ms), its features and
-## whether it is on paper.
-pub fn corner(starts: List[f64], scenes: List[List[kit.Feature]], paper: List[bool], t: f64) -> Child $ Build:
+## whether it is on paper. While a cut runs (`cuts[k - 1]`, in the
+## incoming scene's time) the label is the transition's call alone.
+pub fn corner(
+    starts: List[f64],
+    scenes: List[List[kit.Feature]],
+    cuts: List[kit.Feature],
+    paper: List[bool],
+    t: f64,
+) -> Child $ Build:
     let k = 0
     for i in 0..starts.len():
         if t >= starts[i]:
             k = i
     local := t - starts[k]
+    color := if paper[k]: kit.ink().fade(0.5) else: Color { r: 0.59, g: 0.63, b: 0.70, a: 1.0 }
     group:
-        for f in scenes[k]:
-            if local < f.from || local >= f.to:
-                continue
-            shown := ((local - f.from) / FADE).min(1.0) * ((f.to - local) / FADE).min(1.0)
-            color := if paper[k]: kit.ink().fade(0.5) else: Color { r: 0.59, g: 0.63, b: 0.70, a: 1.0 }
-            width := ADVANCE * SIZE * f64(f.call.chars().count())
-            add(
-                Node::text(f.call, size=SIZE, font=MONO, color=color)
-                    .translate(RIGHT - width, BASELINE - SIZE + 6.0 * (1.0 - shown))
-                    .opacity(shown),
-            )
+        if k >= 1 && local < cuts[k - 1].to:
+            call(cuts[k - 1], local, 120.0, color)
+        else:
+            for f in one_at_a_time(&scenes[k]):
+                if local >= f.from && local < f.to:
+                    call(f, local, FADE, color)
+
+# The features with each one ending where a later one starts, so only
+# one call shows at a time.
+fn one_at_a_time(features: &List[kit.Feature]) -> List[kit.Feature]:
+    let mut out: List[kit.Feature] = []
+    for f in features:
+        let mut end = f.to
+        for g in features:
+            if g.from > f.from && g.from < end:
+                end = g.from
+        out.push(kit.Feature { from: f.from, to: end, name: f.name, call: f.call, fact: f.fact })
+    out
+
+# One call, faded in and out over `fade` ms at its ends.
+fn call(f: kit.Feature, local: f64, fade: f64, color: Color) -> Child $ Build:
+    shown := ((local - f.from) / fade).min(1.0) * ((f.to - local) / fade).min(1.0)
+    width := ADVANCE * SIZE * f64(f.call.chars().count())
+    add(
+        Node::text(f.call, size=SIZE, font=MONO, color=color)
+            .translate(RIGHT - width, BASELINE - SIZE + 6.0 * (1.0 - shown))
+            .opacity(shown),
+    )
+
+tests:
+    it("shows one call at a time"):
+        f := fn(from: f64, to: f64) -> kit.Feature: kit.Feature { from, to, name: "", call: "", fact: "" }
+        out := one_at_a_time(&[f(0.0, 3000.0), f(1000.0, 2000.0), f(1500.0, 4000.0)])
+        assert_equal(out[0].to, 1000.0)
+        assert_equal(out[1].to, 1500.0)
+        assert_equal(out[2].to, 4000.0)
