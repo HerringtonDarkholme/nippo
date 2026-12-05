@@ -168,7 +168,7 @@ impl Resolver:
             .Named(child, _) => self.walk(&*child, transform, given, ops)?
             .Effect(child, effect) =>
                 if !effect.runs():
-                    return .Err(.Unsupported("the image effect ${debug(effect)}", "#1"))
+                    return .Err(.Unsupported("the image effect ${debug(effect)}", "#9"))
                 # The child is drawn in the scope's own units, so the effect's
                 # radius is too, and the scope draws back under `transform`.
                 let mut inner: List[Op] = []
@@ -192,7 +192,7 @@ impl Resolver:
                         self.walk(&*shape, transform, given, ops)?
                         ops.push(.PopLayer)
                         ops.push(.PopLayer)
-                    .Luma(_, _) => return .Err(.Unsupported("luminance masks", "#1"))
+                    .Luma(_, _) => return .Err(.Unsupported("luminance masks", "#9"))
                     .Reveal(.Wipe(progress, from, feather)) =>
                         if progress >= 1.0:
                             self.walk(&*child, transform, given, ops)?
@@ -208,7 +208,7 @@ impl Resolver:
                                     ops.push(.PopLayer)
                                     ops.push(.PopLayer)
                                 .None => pass
-                    .Reveal(other) => return .Err(.Unsupported("the reveal ${debug(other)}", "#1"))
+                    .Reveal(other) => return .Err(.Unsupported("the reveal ${debug(other)}", "#9"))
             .Particles(_) => return .Err(.Unsupported("particles", "#7"))
             .Samples(layers) =>
                 for layer in layers:
@@ -525,7 +525,7 @@ tests:
         $.with(Shaper=box(MonoShaper {})):
             scene := square(10.0).fx(Fx::light_sweep(0.5, 1.0))
             match Resolver::new().resolve(&scene, Color::black()):
-                .Err(.Unsupported(_, issue)) => assert_equal(issue, "#1")
+                .Err(.Unsupported(_, issue)) => assert_equal(issue, "#9")
                 _ => panic("expected Unsupported")
 
     it("isolates an effect in the scope's own units, grown by its reach"):

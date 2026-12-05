@@ -378,7 +378,7 @@ The skeleton in `src/` type-checks these signatures, and `src/examples/` holds t
   - **How scopes work:** an `.fx` scope is drawn by Vello into a pooled offscreen texture (sides rounded up to 64 px). It goes through a two-pass separable gaussian in WGSL that also composites the halo, and is registered back into Vello as an image drawn under the scope's transform. One shader covers glow, shadow and blur.
   - **Alpha:** Vello writes straight alpha, so the pass premultiplies on read and converts back on write.
   - **Masks:** alpha masks and wipes need no offscreen pass. They are Vello layers with `DestIn`/`DestOut` composition.
-  - **Not yet:** luminance masks, ink/liquid reveals, light sweep, card flip and film finish report "not implemented (#1)".
+  - **Not yet:** luminance masks, ink/liquid reveals, light sweep, card flip and film finish report "not implemented (#9)".
   - **Stills** (`nippo still effects`) show both laws. Glow-then-wipe cuts the halo, wipe-then-glow wraps the wiped edge. A row's glow differs from a glow on each child, whose halos spill over their neighbours.
   - **Measured** at 1,320 frames, 1080p, x264 `veryfast`:
 
