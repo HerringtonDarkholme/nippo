@@ -14,7 +14,9 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 - Backgrounds (aurora, grid), neon titles and lower thirds, keyframed tracks, springs and speed ramps (`social`).
 - Checks: preflight, and every declared check at the first, last and every 8th frame: glyphs, text and captions inside the canvas or safe area, overlap, stable layout, chart labels and domain, morph endpoints and ties, captions covering speech (heard in the audio), asset failures, and identical frames when sampled in another order.
 
-All seven projects render and pass their checks.
+- The integration gate (`gate`): chapter 1's `headline` and chapter 3's `emphasized_headline`, reused with other props and clocks, retimed by a speed ramp and echoed, glow and mask in both orders, a particle assembly from the title's fill, a film finish under captions that stay sharp. Shuffled-order sampling gives identical programs.
+
+All eight projects render and pass their checks.
 
 ## In progress
 
@@ -34,6 +36,7 @@ Measured at 1,320 frames of 1080p with x264 `veryfast` on an M3 Max. Every rende
 | `fx-3` | 306–333 fps |
 | `fx-nested` (glow inside shadow) | 291–322 fps |
 | `fx-particles` (no effects, about 960 particles) | 278–284 fps, against 330–335 for `fx-0` in the same runs |
+| `gate` (324 frames: four glows, two masks, echoes, 3,200 particles, film finish) | 257–297 fps, against 301–319 for `first-light` in the same runs |
 
 Planning in hd costs about 0.05–0.1 ms a frame more than the Rust version did (317–327 fps nested); runs vary by about 5%. Particles add about 0.1 ms of hd per frame, a little GPU time, and Vello's copies of three override images.
 
@@ -44,6 +47,7 @@ Scenes without effects stay within 5% of the vector-only path. Measure preparati
 - A speech provider with real word alignment (an HTTP TTS adapter writing the same recordings with confidence 1).
 - The linear color pipeline: `ColorPipeline::LinearToSdr` is accepted, and preflight warns that frames render in sRGB.
 - Pinned bundled fonts: `FontSet::bundled()` still uses the system's fonts.
+- `style_words(scale=...)` scales a word about its center without reflow, so a long emphasized word can close the space before it. A spacing-aware emphasis is a recipe to add, not a change to the primitive.
 - `social` is GPU-bound at about 150 fps: its film finish takes the whole portrait frame, aurora included.
 - Depth for geometry, then meshes and product shots.
 

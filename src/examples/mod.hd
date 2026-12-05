@@ -4,6 +4,7 @@ use pkg.examples.assembly
 use pkg.examples.data_story
 use pkg.examples.effects
 use pkg.examples.first_light
+use pkg.examples.gate
 use pkg.examples.explainer
 use pkg.examples.social
 use pkg.examples.walkthrough
@@ -48,6 +49,11 @@ pub fn projects() -> List[Project]:
             name: "fx-particles",
             about: "the busy frame with about 960 particles",
             build: build_fx_particles,
+        },
+        Project {
+            name: "gate",
+            about: "the integration gate: one title through the whole model",
+            build: build_gate,
         },
         Project {
             name: "assembly",
@@ -100,6 +106,9 @@ fn build_fx_3!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_fx_nested!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([effects.bench(4)])
+
+fn build_gate!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([gate.video(gate.prepare!()?)])
 
 fn build_assembly!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([assembly.video(assembly.prepare!()?)])
