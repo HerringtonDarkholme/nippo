@@ -68,10 +68,15 @@ pub struct Role:
     pub leading: f64
 
 pub fn display_role() -> Role:
-    Role { font: SANS, weight: 600.0, size: 176.0, tracking: -7.04, leading: 192.0 }
+    Role { font: SANS, weight: 750.0, size: 184.0, tracking: -6.4, leading: 196.0 }
 
 pub fn headline() -> Role:
-    Role { font: SANS, weight: 600.0, size: 96.0, tracking: -3.84, leading: 104.0 }
+    Role { font: SANS, weight: 720.0, size: 112.0, tracking: -3.9, leading: 122.0 }
+
+## The film's sign-off line, "Motion, written.": heavier and larger than
+## body copy, as the art direction sets it.
+pub fn tagline() -> Role:
+    Role { font: SANS, weight: 650.0, size: 76.0, tracking: -1.9, leading: 88.0 }
 
 pub fn body() -> Role:
     Role { font: SANS, weight: 500.0, size: 40.0, tracking: -0.8, leading: 52.0 }

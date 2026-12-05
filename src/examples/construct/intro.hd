@@ -13,14 +13,19 @@ use pkg.prepare.Preparing
 use pkg.resolve.Resolver
 use pkg.style.{SANS, Paint, Stop}
 use pkg.examples.construct.kit
+use pkg.looks.blur
+use pkg.examples.construct.light
+use pkg.examples.construct.light.{Ribbon}
 
 # The wordmark's rectangle: its tight ink bounds are normalized to this.
-LOGO_X := 432.0
-LOGO_Y := 344.0
-LOGO_W := 1200.0
-LOGO_H := 336.0
+LOGO_X := 470.0
+LOGO_Y := 300.0
+LOGO_W := 1080.0
+LOGO_H := 400.0
 
-COUNT := 3000
+COUNT := 9000
+# Dust that keeps streaming in from the left once the word has formed.
+STREAM := 4200
 PEELED := 30
 FLIGHT := 1800.0
 TAU := 6.283185307179586
@@ -63,8 +68,8 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
                 c2: Point { x: q.x - 240.0, y: q.y + 120.0 * (TAU * h(5)).sin() },
                 target: q,
                 delay: 600.0 * h(0),
-                radius: 1.2 + 1.6 * h(6),
-                color: kit.material((q.x - LOGO_X) / LOGO_W),
+                radius: 0.9 + 1.3 * h(6) * h(6),
+                color: light.ramp((q.x - LOGO_X) / LOGO_W),
                 phase_x: TAU * h(7),
                 phase_y: TAU * h(8),
             },
@@ -73,6 +78,76 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
     for f in flights:
         push_dot(&mut settled, f.target, f.radius, f.color, 1.0)
     .Ok(Assets { glyphs, flights, settled })
+
+## The stream at local time `t`: dust drifting right along a widening
+## funnel from the left edge into the first letter, each mote on a loop of
+## its own so the stream never empties.
+fn stream(t: f64, opacity: f64) -> List[f32]:
+    seed := kit.seed(11)
+    let mut data: List[f32] = []
+    for i in 0..STREAM:
+        n := u64(i)
+        h := fn(c: u64) -> f64: kit.h(seed, n, c)
+        # Position along the funnel, 0 at the left edge, 1 at the word.
+        period := 5200.0 + 3000.0 * h(0)
+        u := ((t + period * h(1)) / period) % 1.0
+        x := -80.0 + (LOGO_X + 120.0) * u
+        spread := 420.0 * (1.0 - u) * (1.0 - u) + 60.0
+        centre := 430.0 + 90.0 * (1.0 - u)
+        y := centre + spread * (2.0 * h(2) - 1.0) * (0.35 + 0.65 * h(3)) + 18.0 * (t / 900.0 + 6.28 * h(4)).sin()
+        # Mostly fine dust, a few large soft motes near the edge.
+        size := 0.7 + 1.6 * h(5) * h(5) + 2.6 * h(8).powf(14.0) * (1.0 - u)
+        fade := (u / 0.1).min(1.0) * ((1.0 - u) / 0.15).min(1.0)
+        hue := 0.05 + 0.25 * u * h(6)
+        push_dot(&mut data, Point { x, y }, size, light.ramp(hue), opacity * fade * (0.35 + 0.65 * h(7)))
+    data
+
+## The light behind the word: a hot ribbon sweeping across the bottom
+## and a fainter lime streak top right, both breathing slowly.
+fn ribbons(t: f64, shown: f64) -> Child $ Build:
+    drift := 30.0 * (t / 2400.0).sin()
+    light.ribbons(
+        [
+            Ribbon {
+                a: Point { x: -120.0, y: 760.0 + drift },
+                b: Point { x: 520.0, y: 1010.0 },
+                c: Point { x: 1180.0, y: 1000.0 - drift },
+                d: Point { x: 2060.0, y: 640.0 },
+                width: 340.0,
+                core: 2.0,
+                halo: 34.0,
+                body: 0.32,
+                grain: 0.35,
+                opacity: shown,
+            },
+            Ribbon {
+                a: Point { x: -60.0, y: 820.0 },
+                b: Point { x: 620.0, y: 1080.0 + drift },
+                c: Point { x: 1300.0, y: 1040.0 },
+                d: Point { x: 2060.0, y: 760.0 - drift },
+                width: -180.0,
+                core: 0.6,
+                halo: 40.0,
+                body: 0.16,
+                grain: 0.6,
+                hue_from: 0.1,
+                opacity: shown * 0.7,
+            },
+            Ribbon {
+                a: Point { x: 980.0, y: 330.0 - drift },
+                b: Point { x: 1400.0, y: 200.0 },
+                c: Point { x: 1700.0, y: 150.0 + drift },
+                d: Point { x: 2040.0, y: 120.0 },
+                width: -200.0,
+                core: 1.4,
+                halo: 26.0,
+                body: 0.3,
+                grain: 0.4,
+                hue_from: 0.55,
+                opacity: shown * 0.8,
+            },
+        ],
+    )
 
 ## The lowercase wordmark in Inter Black, tracking −0.04 em, as glyph
 ## outlines whose tight ink bounds fill the logo rectangle.
@@ -159,9 +234,9 @@ fn fragment(c: Corner) -> vec4<f32> {
 }
 """
 
-# Glow sigma 6 px; the halo's strength.
-SIGMA := 6.0
-HALO := 0.2
+# Glow sigma; the glow's share of each mote's light.
+SIGMA := 5.0
+HALO := 0.9
 
 fn push_dot(data: &mut List[f32], p: Point, radius: f64, color: Color, opacity: f64) -> void:
     # Larger dots read as nearer: a touch brighter.
@@ -179,14 +254,8 @@ fn push_dot(data: &mut List[f32], p: Point, radius: f64, color: Color, opacity: 
     )
 
 fn swarm(data: List[f32], count: usize) -> Child $ Build:
-    reach := 2.5 * SIGMA + 4.0
-    bounds := Rect {
-        x: -260.0 - reach,
-        y: 0.0,
-        width: 1920.0 + 260.0 + 2.0 * reach,
-        height: 1080.0,
-    }
-    add(Node::geometry(GLOW_DOTS, data, 7, count, bounds, params=[SIGMA, HALO]))
+    _ := count
+    light.sparks(data, glow=SIGMA, strength=HALO)
 
 ## The particles at local time `t`.
 fn particles(a: Assets, t: f64) -> Child $ Build:
@@ -225,10 +294,13 @@ fn particles(a: Assets, t: f64) -> Child $ Build:
 
 ## The wordmark's glyphs as one filled path, in `paint`.
 fn glyph_fill(glyphs: List[Outline], paint: Paint) -> Child $ Build:
+    add(glyph_node(glyphs, paint))
+
+fn glyph_node(glyphs: List[Outline], paint: Paint) -> Node:
     let joined = Outline {}
     for g in glyphs:
         joined = joined.and(g)
-    path(joined, paint)
+    Node::path(joined, paint)
 
 ## The sweep: a 48 px bright strip centered on `x`, inside the glyphs.
 fn sweep(glyphs: List[Outline], t: f64) -> void $ Build:
@@ -255,6 +327,18 @@ fn sweep(glyphs: List[Outline], t: f64) -> void $ Build:
     )
     _ := glyph_fill(glyphs, paint)
 
+## The word's light across the logo box, at `opacity`.
+fn light_across(opacity: f64) -> Paint:
+    Paint.Linear(
+        Point { x: LOGO_X, y: 0.0 },
+        Point { x: LOGO_X + LOGO_W, y: 0.0 },
+        [
+            Stop { offset: 0.0, color: light.ramp(0.0).fade(opacity) },
+            Stop { offset: 0.5, color: light.ramp(0.5).fade(opacity) },
+            Stop { offset: 1.0, color: light.ramp(1.0).fade(opacity) },
+        ],
+    )
+
 ## The blue ambient field: an elliptical radial falloff, peak 0.05.
 fn field() -> Child $ Build:
     tint := kit.blue()
@@ -276,20 +360,25 @@ fn field() -> Child $ Build:
 pub fn view(a: Assets) -> Child $ Drawing:
     t := kit.ms_now()
     glyphs := a.glyphs
+    shown := kit.progress(t, 0.0, 900.0, kit.enter())
     group:
         kit.ink_ground()
         field()
-        kit.thread(0.30)
-        # The solid underlay, in the same gradient, under the particles.
-        underlay := kit.tween(t, 1800.0, 700.0, 0.0, 0.38, kit.move())
+        ribbons(t, shown)
+        # The solid underlay, in the same light, under the particles.
+        underlay := kit.tween(t, 1800.0, 700.0, 0.0, 0.18, kit.move())
         if underlay > 0.0:
-            glyph_fill(glyphs, kit.across(underlay, from=LOGO_X, to=LOGO_X + LOGO_W))
+            glyph_fill(glyphs, light_across(underlay))
+        light.sparks(stream(t, shown), glow=4.0, strength=0.8)
+        # Bloom: the word's shape blurred and added as light under the
+        # motes, so each letter glows and its dots stay crisp.
+        bloom := kit.tween(t, 1600.0, 900.0, 0.0, 1.0, kit.move())
+        if bloom > 0.0:
+            add(glyph_node(glyphs, light_across(0.5 * bloom)).look(blur(30.0)).blend(.Add))
         particles(a, t)
         sweep(glyphs, t)
-        kit.words("nippo / motion in code", kit.label(), kit.white(), 144.0, 96.0)
-            .opacity(kit.progress(t, 0.0, 500.0, kit.enter()))
         kit.show(
-            kit.words("Motion, written.", kit.body(), kit.white(), 144.0, 856.0),
+            kit.words("Motion, written.", kit.tagline(), kit.white(), 104.0, 868.0),
             t,
             3000.0,
             duration=500.0,
