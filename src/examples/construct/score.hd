@@ -6,9 +6,9 @@
 use pkg.prepare.AudioClip
 use pkg.synth.{Track, midi}
 
-## Where the scenes start, in seconds; the film is 58 s.
-pub let STARTS: List[f64] = [0.0, 6.0, 14.0, 20.0, 26.0, 32.0, 36.0, 42.0, 50.0]
-pub let LENGTH: f64 = 58.0
+## Where the scenes start, in seconds; the film is 62 s.
+pub let STARTS: List[f64] = [0.0, 6.0, 18.0, 24.0, 30.0, 36.0, 40.0, 46.0, 54.0]
+pub let LENGTH: f64 = 62.0
 pub let BEAT: f64 = 0.5
 
 let TAU: f64 = 6.283185307179586
@@ -16,7 +16,7 @@ let TAU: f64 = 6.283185307179586
 ## The pad's chord (MIDI notes) at `seconds`: four chords, two bars each,
 ## resolving to the first for the finale.
 pub fn chord(seconds: f64) -> List[i64]:
-    if seconds >= 50.0:
+    if seconds >= STARTS[8]:
         return [50, 53, 57, 64]
     match i64(seconds / 4.0) % 4:
         0 => [50, 53, 57, 64]
@@ -42,14 +42,16 @@ fn kick(track: &mut Track, at: f64, gain: f64) -> void:
 pub fn compose() -> Track:
     let mut t = Track::new(LENGTH)
     # A kick on every beat, 116 of them.
-    for k in 0..116:
+    for k in 0..usize(LENGTH / BEAT):
         kick(&mut t, f64(k) * BEAT, 1.0)
     # The pad: each chord from its start, attack 500 ms, held 4 s and
     # ringing 800 ms past the next chord's start, which covers the 400 ms
     # crossfade.
     let start = 0.0
     while start < LENGTH:
-        held := if start >= 50.0: LENGTH - start else: 4.0
+        # Two bars a chord; the last chord lands on the finale's cut and
+        # holds to the end.
+        held := if start >= STARTS[8]: LENGTH - start else: (STARTS[8] - start).min(4.0)
         for note in chord(start):
             t.tone(start, held + 0.8, midi(note), 0.028, attack=0.5, decay=6.0, harmonics=3, detune=0.003)
         start += held
@@ -57,7 +59,7 @@ pub fn compose() -> Track:
     # and 1750 ms into every bar.
     offsets := [0.0, 0.75, 1.0, 1.75]
     order := [0, 2, 1, 3]
-    for bar in 0..29:
+    for bar in 0..usize(LENGTH / (4.0 * BEAT)):
         at := f64(bar) * 2.0
         notes := chord(at)
         for k in 0..4:
@@ -87,8 +89,8 @@ pub fn pulse(since: f64) -> f64:
     v.max(0.0).min(1.0)
 
 tests:
-    it("is 58 s at 48 kHz"):
-        assert_equal(compose().samples.len(), 2784000)
+    it("is the film's length at 48 kHz"):
+        assert_equal(compose().samples.len(), usize(LENGTH * 48000.0))
 
     it("pulses to 1 near 30 ms after a kick and fades by the next"):
         assert(pulse(30.0) > 0.95)

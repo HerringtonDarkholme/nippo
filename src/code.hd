@@ -10,12 +10,43 @@ use pkg.prepare.{FontSet, PrepareError, Reading}
 pub struct CodeStyle:
     pub size: f64
     pub background: Color
-    pub theme: string
+    ## The colors tokens are drawn in, by kind.
+    pub palette: CodePalette = CodePalette::night()
 
 impl CodeStyle:
     ## Light text on a dark panel.
     pub fn dark(size: f64 = 32.0) -> CodeStyle:
-        CodeStyle { size, background: Color { r: 0.063, g: 0.102, b: 0.176 }, theme: "dark" }
+        CodeStyle { size, background: Color { r: 0.063, g: 0.102, b: 0.176 } }
+
+    ## The same, its tokens in `palette`.
+    pub fn colored(self, palette: CodePalette) -> CodeStyle:
+        CodeStyle { ...self, palette }
+
+## A color for each kind of token. `night()` is the default, for a dark
+## panel; a video passes its own to match its palette.
+@derive(Eq, Debug)
+pub struct CodePalette:
+    pub keyword: Color
+    pub type_name: Color
+    pub call: Color
+    pub number: Color
+    pub text: Color
+    pub comment: Color
+    pub mark: Color
+    pub word: Color
+
+impl CodePalette:
+    pub fn night() -> CodePalette:
+        CodePalette {
+            keyword: hex(0xc792ea),
+            type_name: hex(0xffcb6b),
+            call: hex(0x82aaff),
+            number: hex(0xf78c6c),
+            text: hex(0xc3e88d),
+            comment: hex(0x637777),
+            mark: hex(0x89ddff),
+            word: hex(0xd6deeb),
+        }
 
 ## How tokens of the two versions are matched.
 @derive(Eq, Debug)
@@ -150,7 +181,7 @@ fn ends_at(node: Node, lexemes: &List[Lexeme], side: Side) -> bool:
 
 ## Highlighted code that doesn't morph.
 pub fn code(source: string, language: string, style: CodeStyle, width: f64 = 0.0) -> Child $ Build:
-    lexemes := lex(source, language)
+    lexemes := lex(source, language, style.palette)
     let (columns, lines) = extent(&lexemes)
     add(
         .Code(
@@ -181,8 +212,8 @@ pub fn prepare_code_morph!(
     matching: CodeMatching = .TokensWithContext,
     unmatched: Unmatched = .Fade,
 ) -> Result[CodeMorphPlan, PrepareError] $ Reading:
-    from := lex(before, language)
-    to := lex(after, language)
+    from := lex(before, language, style.palette)
+    to := lex(after, language, style.palette)
     let (matches, ties) = match_tokens(&from, &to, matching)
     let (_, lines_from) = extent(&from)
     let (_, lines_to) = extent(&to)
@@ -239,7 +270,7 @@ enum Kind:
 
 ## Splits `source` into tokens with grid places. Spaces and newlines only
 ## move the place; a tab is four columns.
-fn lex(source: string, language: string) -> List[Lexeme]:
+fn lex(source: string, language: string, palette: CodePalette = CodePalette::night()) -> List[Lexeme]:
     chars := [for (at, c) in source.char_indices() => (at, c)]
     let mut out: List[Lexeme] = []
     let i = 0
@@ -304,7 +335,7 @@ fn lex(source: string, language: string) -> List[Lexeme]:
                 .Type
             else:
                 .Word
-        out.push(Lexeme { text, kind, column, line, start: at, end, color: color_of(kind) })
+        out.push(Lexeme { text, kind, column, line, start: at, end, color: color_of(kind, &palette) })
         column += f64(j - i)
         i = j
     out
@@ -357,16 +388,16 @@ fn is_keyword(word: string, language: string) -> bool:
         _ => ["void", "box", "tests", "it", "pass", "is"]
     common.contains(&word) || extra.contains(&word)
 
-fn color_of(kind: Kind) -> Color:
+fn color_of(kind: Kind, palette: &CodePalette) -> Color:
     match kind:
-        .Keyword => hex(0xc792ea)
-        .Type => hex(0xffcb6b)
-        .Call => hex(0x82aaff)
-        .Number => hex(0xf78c6c)
-        .Text => hex(0xc3e88d)
-        .Comment => hex(0x637777)
-        .Mark => hex(0x89ddff)
-        .Word => hex(0xd6deeb)
+        .Keyword => palette.keyword
+        .Type => palette.type_name
+        .Call => palette.call
+        .Number => palette.number
+        .Text => palette.text
+        .Comment => palette.comment
+        .Mark => palette.mark
+        .Word => palette.word
 
 fn hex(rgb: i64) -> Color:
     Color {

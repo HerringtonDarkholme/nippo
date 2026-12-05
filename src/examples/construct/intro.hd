@@ -8,20 +8,20 @@
 
 use pkg.prelude.{Child, Color, Drawing, Outline, Point, PrepareError, Rect}
 use pkg.node.{Build, Node, add, group, path}
-use pkg.geom.{Affine, ellipse}
+use pkg.geom.{Affine, Segment, ellipse}
 use pkg.prepare.Preparing
-use pkg.resolve.Resolver
 use pkg.style.{SANS, Paint, Stop}
 use pkg.examples.construct.kit
+use pkg.examples.construct.logo
 use pkg.looks.blur
 use pkg.examples.construct.light
 use pkg.examples.construct.light.{Ribbon}
 
 # The wordmark's rectangle: its tight ink bounds are normalized to this.
-LOGO_X := 470.0
-LOGO_Y := 300.0
-LOGO_W := 1080.0
-LOGO_H := 400.0
+LOGO_X := 420.0
+LOGO_Y := 290.0
+LOGO_W := 1120.0
+LOGO_H := 440.0
 
 COUNT := 9000
 # Dust that keeps streaming in from the left once the word has formed.
@@ -54,6 +54,7 @@ pub struct Assets:
 
 pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
     glyphs := wordmark!()?
+    ink := logo.bounds(&glyphs)
     targets := halton_targets(&glyphs)
     seed := kit.seed(1)
     let mut flights: List[Flight] = []
@@ -64,7 +65,8 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
         # Dots near an edge of their glyph light its rim, as in the design;
         # the fill inside stays dimmer.
         rim := near_edge(&glyphs, q, 7.0)
-        hue := light.ramp(0.1 + 0.9 * ((q.x - LOGO_X) / LOGO_W).max(0.0).powf(0.7))
+        across := ((q.x - ink.x) / ink.width).max(0.0).min(1.0)
+        hue := light.ramp(letter_hue(across))
         flights.push(
             Flight {
                 start: Point { x: -240.0 + 600.0 * h(1), y: 160.0 + 760.0 * h(2) },
@@ -74,7 +76,7 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
                 delay: 600.0 * h(0),
                 radius: if rim: 1.5 + 1.0 * h(6) else: 0.9 + 1.1 * h(6) * h(6),
                 # Blue only in the n: the design turns cyan by the i and lime by the o.
-                color: if rim: brighten(hue, 0.3) else: hue.fade(0.62),
+                color: if rim: brighten(hue, 0.3) else: hue.fade(0.74),
                 phase_x: TAU * h(7),
                 phase_y: TAU * h(8),
             },
@@ -154,27 +156,35 @@ fn ribbons(t: f64, shown: f64) -> Child $ Build:
         ],
     )
 
-## The lowercase wordmark in Inter Black, tracking −0.04 em, as glyph
-## outlines whose tight ink bounds fill the logo rectangle.
+## The lowercase wordmark, drawn in code (`logo.lower()`), fitted into
+## the logo box and turned a little in depth, its n receding, as the
+## scene design shows it.
 fn wordmark!() -> Result[List[Outline], PrepareError] $ Preparing:
-    size := 400.0
-    # Figtree ExtraBold, open tracked, as the scene design draws the word.
-    source := Node::text("nippo", size=size, weight=800.0, font=kit.DISPLAY, tracking=0.02 * size)
-    let mut resolver = Resolver::new()
-    shapes := match resolver.shapes(&source):
-        .Ok(s) => s
-        .Err(error) => return .Err(.Invalid("the intro wordmark: $error"))
-    let .Some(ink) = bounds_of(&shapes) else:
-        return .Err(.Invalid("the intro wordmark has no outlines"))
-    # Fitted without distortion and centered in the logo box: stretching
-    # the ink to the box's exact proportions (the spec's wording) would
-    # widen the letters 1.45× and make the i's dot an oval, unlike the
-    # art direction.
+    marks := logo.lower()
+    ink := logo.bounds(&marks)
     k := (LOGO_W / ink.width).min(LOGO_H / ink.height)
     fit := Affine::translate(LOGO_X + (LOGO_W - k * ink.width) / 2.0, LOGO_Y + (LOGO_H - k * ink.height) / 2.0)
         .then(Affine::scale(k, k))
         .then(Affine::translate(-ink.x, -ink.y))
-    .Ok([for s in shapes => s.transformed(fit)])
+    .Ok([for m in marks => turned(m.transformed(fit))])
+
+## `o` seen slightly from the right: the left end shrinks toward the
+## box's middle line, as a plane turned about a vertical axis does.
+fn turned(o: Outline) -> Outline:
+    segments := [for segment in o.segments => match segment:
+        .Move(p) => Segment.Move(turn(p))
+        .Line(p) => Segment.Line(turn(p))
+        .Cubic(a, b, p) => Segment.Cubic(turn(a), turn(b), turn(p))
+        .Close => Segment.Close]
+    Outline { segments, even_odd: o.even_odd }
+
+fn turn(p: Point) -> Point:
+    # 0 at the box's left edge, 1 at its right.
+    u := (p.x - LOGO_X) / LOGO_W
+    # The near (right) end at full size, the far end 86%.
+    s := 0.86 + 0.14 * u
+    middle := LOGO_Y + LOGO_H / 2.0
+    Point { x: LOGO_X + LOGO_W * (0.04 + 0.96 * u.powf(0.94)), y: middle + (p.y - middle) * s }
 
 ## Whether `p` lies within `reach` units of its glyph's edge.
 fn near_edge(glyphs: &List[Outline], p: Point, reach: f64) -> bool:
@@ -187,6 +197,18 @@ fn near_edge(glyphs: &List[Outline], p: Point, reach: f64) -> bool:
                 inside += 1
                 break
     inside < 8
+
+## Where a dot `across` the word sits on the light ramp, letter by letter
+## as the design colors them: a deep blue n, a teal i, green p's and a
+## lime o.
+fn letter_hue(across: f64) -> f64:
+    stops := [(0.0, 0.0), (0.2, 0.1), (0.3, 0.45), (0.5, 0.68), (0.75, 0.84), (1.0, 1.0)]
+    for k in 1..stops.len():
+        let (x1, h1) = stops[k]
+        if across <= x1:
+            let (x0, h0) = stops[k - 1]
+            return h0 + (h1 - h0) * (across - x0) / (x1 - x0)
+    1.0
 
 ## `c` moved `amount` of the way to white.
 fn brighten(c: Color, amount: f64) -> Color:

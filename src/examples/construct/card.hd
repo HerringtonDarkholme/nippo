@@ -1,0 +1,150 @@
+## The film's code cards: the code a scene shows is the scene's own
+## source, read from its file while preparing, so it is always code that
+## compiles and runs, never a simplified copy. A scene marks what it shows
+## with comment lines:
+##
+## ```text
+## # show: orbit
+## fn orbit(t: f64) -> Child $ Build:
+##     ...
+## # end: orbit
+## ```
+##
+## and `excerpt!("pipeline.hd", "orbit")` returns the lines between them,
+## dedented. `card` draws it on a dark glass card, typed on line by line.
+
+use pkg.prelude.{Child, Color, Point, PrepareError, Rect}
+use pkg.node.{Build, Node, add, group, node}
+use pkg.geom.{ellipse, rounded_rect}
+use pkg.style.{MONO, Paint, Stop, StrokeStyle}
+use pkg.code.{CodePalette, CodeStyle, code}
+use pkg.prepare.Preparing
+use pkg.examples.construct.kit
+use pkg.examples.construct.light
+use std.fs.read_text
+use std.path.Path
+
+# Where the film's scenes live, from the project root.
+FOLDER := "src/examples/construct/"
+
+## The lines of `file` between `# show: name` and `# end: name`, without
+## their common indentation.
+pub fn excerpt!(file: string, name: string) -> Result[string, PrepareError] $ Preparing:
+    path := FOLDER + file
+    text := match read_text!(Path(path)):
+        .Ok(t) => t
+        .Err(error) => return .Err(.Asset(path, "$error"))
+    .Ok(cut(text, name)?)
+
+fn cut(text: string, name: string) -> Result[string, PrepareError]:
+    let mut lines: List[string] = []
+    let inside = false
+    let found = false
+    for line in text.split("\n"):
+        mark := line.trim()
+        if mark == "# show: $name":
+            inside = true
+            found = true
+            continue
+        if mark == "# end: $name":
+            inside = false
+            continue
+        if inside:
+            lines.push(line)
+    if !found || lines.is_empty():
+        return .Err(.Invalid("no `# show: $name` excerpt"))
+    let indent = 1000000
+    for line in &lines:
+        if line.trim() != "":
+            lead := line.len() - line.trim_start().len()
+            if lead < indent:
+                indent = lead
+    .Ok([for line in lines => if line.len() >= indent: line.slice(indent, line.len()) else: line.trim()].join("\n"))
+
+## The film's code colors: its blue for keywords, lime for calls, cyan for
+## numbers, on light ink-blue words.
+pub fn palette() -> CodePalette:
+    CodePalette {
+        keyword: kit.mixed(light.ramp(0.0), kit.white(), 0.25),
+        type_name: light.ramp(0.5),
+        call: kit.lime(),
+        number: light.ramp(0.45),
+        text: light.ramp(0.8),
+        comment: Color { r: 0.42, g: 0.48, b: 0.58, a: 1.0 },
+        mark: Color { r: 0.62, g: 0.68, b: 0.78, a: 1.0 },
+        word: Color { r: 0.88, g: 0.91, b: 0.96, a: 1.0 },
+    }
+
+## A code card at `area`: `source` set at `size`, a `title` (the file it
+## comes from) above it, its lines typed on from `typed_from` over
+## `typed_for` ms of scene time `t`, the whole card shown by `opacity`.
+## Lines in `lit` (0-based) glow lime at the left edge, by `lit_amount`.
+pub fn card(
+    source: string,
+    title: string,
+    area: Rect,
+    t: f64,
+    typed_from: f64,
+    typed_for: f64,
+    opacity: f64,
+    size: f64 = 26.0,
+    lit: List[usize] = [],
+    lit_amount: f64 = 0.0,
+) -> Child $ Build:
+    if opacity <= 0.0:
+        return add(Node::group([]))
+    pad := 36.0
+    line := size * 1.5
+    count := f64(source.split("\n").count())
+    typed := ((t - typed_from) / typed_for).max(0.0).min(1.0)
+    shown_lines := (typed * count).ceil()
+    radius := 22.0
+    shape := rounded_rect(area.x, area.y, area.width, area.height, radius)
+    edge := Paint.Linear(
+        Point { x: area.x, y: area.y },
+        Point { x: area.x + area.width, y: area.y + area.height },
+        [
+            Stop { offset: 0.0, color: light.ramp(0.0).fade(0.55) },
+            Stop { offset: 1.0, color: light.ramp(1.0).fade(0.45) },
+        ],
+    )
+    head := area.y + pad
+    body := head + 40.0
+    whole := group:
+        add(Node::path(shape, Paint.Solid(Color { r: 0.035, g: 0.05, b: 0.08, a: 0.86 })))
+        add(Node::stroke(shape, StrokeStyle::new(1.5), edge))
+        # Three quiet dots and the file name.
+        for k in 0..3:
+            add(
+                Node::path(
+                    ellipse(area.x + pad + 7.0 + 22.0 * f64(k), head + 2.0, 6.0, 6.0),
+                    Paint.Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.16 }),
+                ),
+            )
+        add(
+            Node::text(title, size=20.0, font=MONO, color=Color { r: 0.6, g: 0.66, b: 0.76, a: 1.0 })
+                .translate(area.x + pad + 84.0, head - 11.0),
+        )
+        for k in lit:
+            add(
+                Node::path(
+                    rounded_rect(area.x + 10.0, body + line * f64(k) + 4.0, 4.0, line - 8.0, 2.0),
+                    Paint.Solid(kit.lime().fade(lit_amount)),
+                ),
+            )
+            add(
+                Node::path(
+                    rounded_rect(area.x + 16.0, body + line * f64(k), area.width - 32.0, line, 8.0),
+                    Paint.Solid(kit.lime().fade(0.07 * lit_amount)),
+                ),
+            )
+        if shown_lines > 0.0:
+            add(
+                node(fn(): code_node(source, size))
+                    .clip(area.width - 2.0 * pad, line * shown_lines)
+                    .translate(area.x + pad, body),
+            )
+    whole.opacity(opacity)
+
+fn code_node(source: string, size: f64) -> void $ Build:
+    _ := code(source, "hd", CodeStyle::dark(size=size).colored(palette()))

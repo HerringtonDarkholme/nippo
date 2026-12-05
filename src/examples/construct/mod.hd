@@ -1,4 +1,4 @@
-## "Particle Construct": nippo's 58-second film, built to the design spec in
+## "Particle Construct": nippo's film, built to the design spec in
 ## docs/design/showcase/particle-construct.md. Fine particles become
 ## useful forms; blue is construction, lime is completion. Each scene is
 ## its own module (`Assets`, `prepare!`, `view`); `kit` holds the design
@@ -67,7 +67,7 @@ pub fn fonts() -> FontSet:
 ## Transitions happen inside the outgoing scene, so every join is a cut.
 pub fn video(p: Prepared) -> Video:
     film := Clip::from_view(ms(6000), fn(): intro.view(p.intro))
-        .then(Clip::from_view(ms(8000), fn(): pipeline.view(p.pipeline)))
+        .then(Clip::from_view(ms(12000), fn(): pipeline.view(p.pipeline)))
         .then(Clip::from_view(ms(6000), fn(): words.view(p.words)))
         .then(Clip::from_view(ms(6000), fn(): surfaces.view(p.surfaces)))
         .then(Clip::from_view(ms(6000), fn(): data.view(p.data)))

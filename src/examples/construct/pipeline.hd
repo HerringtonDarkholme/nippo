@@ -8,15 +8,20 @@
 ## GPU flares lime as it passes. A luminous blue-to-lime ribbon lies across
 ## the bottom, dust drifts in two corners.
 ##
-## The spec's code block and five sampled previews are left out: the
-## design's held frame is the headline and the row alone, and they would
-## crowd it into a dashboard.
+## Then the proof, from 5600: the headline lifts away and a code card
+## shows `orbit`, a function in this file, while a preview beside it plays
+## what it draws. Frames run through the row below, view(t) to encode,
+## one after another; then the preview jumps between frames out of order,
+## because a frame needs nothing but its `t`.
 
 use pkg.prelude.{Child, Color, Drawing, Point, PrepareError, Rect}
-use pkg.node.{Build, Node, add, group}
+use pkg.style.{MONO, Paint, StrokeStyle}
+use pkg.geom.rounded_rect
+use pkg.node.{Build, Node, add, group, node}
 use pkg.prepare.Preparing
 use pkg.looks.blur
 use pkg.examples.construct.kit
+use pkg.examples.construct.card
 use pkg.examples.construct.light
 use pkg.examples.construct.light.{Ribbon}
 use pkg.examples.construct.glyph_morph.{bounds_of, outlines}
@@ -52,6 +57,8 @@ RUN_END := 3000.0
 ## connectors sit between them.
 pub struct Assets:
     pub boxes: List[Rect]
+    ## `orbit`'s source, as the card shows it.
+    pub orbit: string
     ## Dust in the two corners and along the ribbon, as base positions.
     pub dust: List[Mote]
 
@@ -69,7 +76,117 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
     for j in 0..5:
         shapes := outlines(label_node(STAGES[j], kit.white(), STAGE_X[j]))?
         boxes.push(bounds_of(&shapes))
-    .Ok(Assets { boxes, dust: dust() })
+    .Ok(Assets { boxes, dust: dust(), orbit: card.excerpt!("pipeline.hd", "orbit")? })
+
+# ---------------------------------------------------------------- the proof
+
+# The second beat: when the card comes in, when its code is typed, and
+# the preview's playing and jumping.
+PROOF := 5600.0
+TYPED := 6100.0
+PLAY := 7500.0
+JUMP := 9500.0
+LEAVE := 11700.0
+SCENE := 12000.0
+# Where the preview jumps, in seconds of its own time, one every 500 ms.
+JUMPS := [3.6, 0.8, 2.9, 1.5]
+
+CARD := Rect { x: 120.0, y: 110.0, width: 1070.0, height: 420.0 }
+PREVIEW := Rect { x: 1220.0, y: 110.0, width: 580.0, height: 420.0 }
+
+# show: orbit
+## The frame at `t` needs nothing but `t`.
+fn orbit(t: f64) -> Child $ Build:
+    let mut dots: List[f32] = []
+    for k in 0..12:
+        a := TAU * (f64(k) / 12.0 + t / 4000.0)
+        p := Point { x: 150.0 * a.cos(), y: 150.0 * a.sin() }
+        light.spark(&mut dots, p, 11.0, light.ramp(f64(k) / 11.0))
+    light.sparks(dots, glow=14.0, strength=1.6)
+# end: orbit
+
+## The preview's own time at scene time `t`, in ms: still, then playing,
+## then jumping; and whether it is jumping.
+fn playhead(t: f64) -> (f64, bool):
+    if t < PLAY:
+        return (0.0, false)
+    if t < JUMP:
+        return (t - PLAY, false)
+    k := usize(((t - JUMP) / 500.0).min(f64(JUMPS.len() - 1)))
+    (1000.0 * JUMPS[k], true)
+
+## The code card and the preview playing what it draws.
+fn proof(a: Assets, t: f64) -> Child $ Build:
+    shown := kit.progress(t, PROOF, 500.0, kit.enter()) * (1.0 - kit.progress(t, LEAVE, 300.0, kit.exit()))
+    rise := 24.0 * (1.0 - kit.progress(t, PROOF, 500.0, kit.enter()))
+    let (at, jumping) = playhead(t)
+    group:
+        add(
+            node(
+                fn():
+                    card.card(
+                        a.orbit,
+                        "pipeline.hd",
+                        CARD,
+                        t,
+                        TYPED,
+                        1200.0,
+                        1.0,
+                        size=24.0,
+                    )
+            )
+                .translate(0.0, rise)
+                .opacity(shown),
+        )
+        add(node(fn(): preview(at, jumping, t)).translate(0.0, rise).opacity(shown))
+
+fn preview(at: f64, jumping: bool, t: f64) -> void $ Build:
+    p := PREVIEW
+    shape := rounded_rect(p.x, p.y, p.width, p.height, 22.0)
+    add(Node::path(shape, Paint.Solid(Color { r: 0.02, g: 0.03, b: 0.05, a: 0.9 })))
+    add(Node::stroke(shape, StrokeStyle::new(1.5), Paint.Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.14 })))
+    centre := Point { x: p.x + p.width / 2.0, y: p.y + 190.0 }
+    add(node(fn(): _ := orbit(at)).translate(centre.x, centre.y))
+    seconds := at / 1000.0
+    frame := i64(seconds * 30.0 + 0.5)
+    label := "t = ${seconds.to_fixed(2)} s   frame $frame"
+    add(
+        Node::text(label, size=24.0, font=MONO, color=Color { r: 0.75, g: 0.8, b: 0.88, a: 1.0 })
+            .translate(p.x + 36.0, p.y + p.height - 70.0),
+    )
+    if jumping:
+        note := kit.progress(t, JUMP, 300.0, kit.enter())
+        add(
+            Node::text("any frame, any order", size=24.0, font=MONO, color=kit.lime())
+                .translate(p.x + 36.0, p.y + p.height - 40.0)
+                .opacity(note),
+        )
+
+## Frames through the row while the preview plays: a bright point from
+## view(t) to encode every 250 ms, the stages after prepare! lighting as
+## each passes. Returns how lit each stage is.
+fn frames(a: Assets, t: f64) -> Child $ Build:
+    if t < PLAY || t > LEAVE:
+        return add(Node::group([]))
+    # From view(t)'s right to encode's left.
+    from := a.boxes[1].x + a.boxes[1].width + 30.0
+    to := a.boxes[4].x - 34.0
+    let mut data: List[f32] = []
+    let k = 0
+    while k < 40:
+        start := PLAY + 250.0 * f64(k)
+        k += 1
+        u := (t - start) / 600.0
+        if u < 0.0 || u > 1.0:
+            continue
+        x := from + (to - from) * u
+        fade := (u / 0.1).min(1.0) * ((1.0 - u) / 0.15).min(1.0)
+        for i in 0..8:
+            tail := x - 7.0 * f64(i)
+            w := 1.0 - f64(i) / 8.0
+            color := kit.mixed(light.ramp(0.3 + 0.7 * u), kit.white(), 0.35)
+            light.spark(&mut data, Point { x: tail, y: ROW_Y }, 1.6 + 2.6 * w, color, fade * w * w)
+    light.sparks(data, glow=10.0, strength=2.0)
 
 ## A line of `role` text whose baseline is at `baseline`, starting at `x`.
 fn on_baseline(content: string, role: kit.Role, color: Color, x: f64, baseline: f64) -> Node:
@@ -164,7 +281,7 @@ fn dust_data(motes: List[Mote], t: f64, opacity: f64) -> List[f32]:
 # ---------------------------------------------------------------- ribbon
 
 fn ribbon(t: f64, shown: f64) -> Child $ Build:
-    drift := 14.0 * (t / 2600.0).sin()
+    drift := 34.0 * (t / 2600.0).sin()
     a := Point { x: -20.0, y: 680.0 }
     b := Point { x: 500.0, y: 990.0 + drift }
     c := Point { x: 980.0, y: 990.0 }
@@ -360,7 +477,7 @@ fn labels(a: Assets, t: f64) -> Child $ Build:
 
 pub fn view(a: Assets) -> Child $ Drawing:
     t := kit.ms_now()
-    gone := 1.0 - kit.progress(t, 7800.0, 200.0, kit.exit())
+    gone := 1.0 - kit.progress(t, SCENE - 200.0, 200.0, kit.exit())
     shown := kit.progress(t, 0.0, 1200.0, kit.enter())
     group:
         kit.ink_ground()
@@ -369,7 +486,9 @@ pub fn view(a: Assets) -> Child $ Drawing:
         headline := group:
             add(on_baseline("hd decides.", headline_role(), kit.white(), HEAD_X, HEAD_BASE_1))
             add(on_baseline("native executes.", headline_role(), kit.white(), HEAD_X, HEAD_BASE_2))
-        kit.show(headline, t, 0.0, duration=500.0)
+        kit.show(headline, t, 0.0, duration=500.0, leave=PROOF - 300.0, leave_for=400.0)
+        proof(a, t)
         connectors(a, t, gone)
         traveler_light(a, t)
+        frames(a, t)
         labels(a, t)

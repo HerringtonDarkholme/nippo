@@ -5,7 +5,7 @@
 pub use pkg.captions.{CaptionStyle, captions}
 pub use pkg.chart.{BarChart, Column, Table}
 pub use pkg.clip.{Clip, Outside, Placement, Tail, Transition, at, parallel, series}
-pub use pkg.code.{CodeMatching, CodeMorphPlan, CodeStyle, Unmatched, code, prepare_code_morph}
+pub use pkg.code.{CodeMatching, CodeMorphPlan, CodePalette, CodeStyle, Unmatched, code, prepare_code_morph}
 pub use pkg.geom.{Outline, Point, Rect, Size, ellipse, rounded_rect}
 pub use pkg.looks.{
     Background,
