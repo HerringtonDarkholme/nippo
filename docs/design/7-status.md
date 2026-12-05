@@ -28,11 +28,11 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 - The integration gate (`gate`): chapter 1's `headline` and chapter 3's `emphasized_headline`, reused with other props and clocks, retimed by a speed ramp and echoed, glow and mask in both orders, a particle assembly from the title's fill, a film finish under captions that stay sharp. Shuffled-order sampling gives identical programs.
 
-- Throughput: `nippo job` renders resumable segments and joins them without re-encoding the picture, mixing the sound once. It sizes its worker processes from its own measurements: `fx-0` at 397–457 fps on two processes against 314–342 for one render. A rerun with nothing changed finishes in 0.3 s. The shaping cache and the live footage decoders are bounded.
+- Throughput: `nippo job` renders resumable segments and joins them without re-encoding the picture, mixing the sound once. It sizes its worker processes from its own measurements: `fx-0` at 397–457 fps on two processes against 314–342 for one render. A rerun with nothing changed finishes in 0.3 s. The shaping cache and the live footage decoders are bounded, and a frame's footage is asked for in one batch: `wall`, nine footage tiles at once, renders at 86–116 fps.
 
 - Shot packs: `pkg.solid` meshes (extruded outlines with holes, lathed profiles, painted corners), fitted framing and a lit material, over a geometry draw with depth and 4× multisampling. `products` turns a labeled bottle and swings in an extruded title at 259–281 fps, encoder-bound. Its delivery check found textures drawn by geometry going stale in Vello's copy: particles had shown old frames since they landed (`fx-particles` 2.67 levels off at 22 s); draws now mark their targets changed.
 
-All twenty-four projects render and pass their checks.
+All twenty-five projects render and pass their checks.
 
 ## In progress
 

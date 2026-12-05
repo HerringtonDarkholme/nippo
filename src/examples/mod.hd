@@ -18,6 +18,7 @@ use pkg.examples.products
 use pkg.examples.social
 use pkg.examples.surfaces
 use pkg.examples.walkthrough
+use pkg.examples.wall
 use pkg.examples.data_story.{Props as DataStoryProps}
 use pkg.examples.explainer.{Props as ExplainerProps}
 use pkg.examples.social.{Props as SocialProps}
@@ -105,6 +106,11 @@ pub fn projects() -> List[Project]:
             name: "gate",
             about: "the integration gate: one title through the whole model",
             build: build_gate,
+        },
+        Project {
+            name: "wall",
+            about: "nine footage tiles at once: for timing media",
+            build: build_wall,
         },
         Project {
             name: "products",
@@ -218,3 +224,6 @@ fn build_social!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_products!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([products.video(products.prepare!()?)])
+
+fn build_wall!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([wall.video(wall.prepare!()?)])

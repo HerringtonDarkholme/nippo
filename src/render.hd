@@ -391,17 +391,17 @@ impl Painter:
         if self.last == .Some(program):
             self.report.repeated += 1
             return check($.use(Gpu).repeat(), "repeat a frame")
-        # Footage frames are decoded before the program that draws them.
+        # Footage frames are decoded before the program that draws them, in
+        # one batch for the frame.
+        let mut requests: List[f64] = []
         for op in program.ops:
             match op:
                 .Footage(handle, slot, at, _, _, _) =>
                     # 705.6 flicks to a microsecond.
-                    micros := at.flicks * 10 / 7056
-                    check(
-                        $.use(Media).frame(handle, micros, slot),
-                        "decode footage at ${at.seconds()} s",
-                    )?
+                    requests.extend([f64(handle), f64(at.flicks * 10 / 7056), f64(slot)])
                 _ => pass
+        if !requests.is_empty():
+            check($.use(Media).frames(&requests), "decode the frame's footage")?
         self.compile(&program)?
         check($.use(Gpu).draw(&self.commands(&program)), "draw a frame")?
         self.last = .Some(program)

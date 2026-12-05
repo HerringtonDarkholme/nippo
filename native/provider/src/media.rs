@@ -7,7 +7,8 @@
 //! frame `n` shows from `n / rate`. Decoding runs forward; a request behind
 //! the decoder, or more than two seconds ahead, restarts it at a seek.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::ffi::c_void;
 use std::io::Read;
 use std::path::PathBuf;
@@ -50,8 +51,8 @@ struct Decoder {
     process: Option<(Child, Receiver<Vec<u8>>)>,
     /// The index of the frame the process gives next.
     next: i64,
-    /// The last frame read, kept for times past the end.
-    last: Vec<u8>,
+    /// The last frame read, shared with the frame table without a copy.
+    last: Arc<Vec<u8>>,
     /// When it was last asked for a frame, in `Media::tick`s.
     used: u64,
 }
@@ -84,8 +85,10 @@ struct Media {
 }
 
 impl Media {
-    /// Stops the least recently used decoders until fewer than `LIVE` run.
-    fn make_room(&mut self) {
+    /// Stops the least recently used decoders outside `keep` until
+    /// `starting` more fit under `LIVE`, or none outside `keep` run: a
+    /// frame's own decoders are never stopped for each other.
+    fn make_room(&mut self, keep: &HashSet<(usize, i32)>, starting: usize) {
         loop {
             let mut live = 0;
             let mut oldest: Option<(u64, usize, i32)> = None;
@@ -93,14 +96,14 @@ impl Media {
                 for (slot, decoder) in clip.decoders.iter() {
                     if decoder.process.is_some() {
                         live += 1;
-                        if oldest.map_or(true, |(used, _, _)| decoder.used < used) {
+                        if !keep.contains(&(c, *slot)) && oldest.map_or(true, |(used, _, _)| decoder.used < used) {
                             oldest = Some((decoder.used, c, *slot));
                         }
                     }
                 }
             }
             match oldest {
-                Some((_, c, slot)) if live >= LIVE => {
+                Some((_, c, slot)) if live + starting > LIVE => {
                     if let Some(decoder) = self.clips[c].decoders.get_mut(&slot) {
                         stop(&mut decoder.process);
                     }
@@ -192,27 +195,68 @@ pub unsafe extern "C" fn media_open(this: *mut c_void, data: *const u8, len: usi
 }
 
 /// Decodes the frame showing at `micros` and leaves its RGBA pixels in the
-/// shared frame table under `slot`.
+/// shared frame table under `slot`: a batch of one.
 #[no_mangle]
 pub unsafe extern "C" fn media_frame(this: *mut c_void, handle: i32, micros: i64, slot: i32) -> i32 {
+    let request = [handle as f64, micros as f64, slot as f64];
+    media_frames(this, request.as_ptr(), 3)
+}
+
+/// Every footage frame one video frame draws, as `handle micros slot`
+/// triples, each left in the shared frame table under its slot. Decoders
+/// in the batch are never stopped to make room for each other; every
+/// decoder that must start or seek starts before any is waited on, so
+/// their start-up overlaps.
+#[no_mangle]
+pub unsafe extern "C" fn media_frames(this: *mut c_void, requests: *const f64, len: usize) -> i32 {
     let media = &mut *(this as *mut Media);
-    media.tick += 1;
-    let tick = media.tick;
-    let Some(clip) = media.clips.get(handle as usize) else { return NOT_OPEN };
-    if clip.width == 0 {
+    if requests.is_null() || len % 3 != 0 {
         return BAD_INPUT;
     }
-    if clip.decoders.get(&slot).map_or(true, |d| d.process.is_none()) {
-        media.make_room();
+    let numbers = std::slice::from_raw_parts(requests, len);
+    let batch: Vec<(i32, i64, i32)> = numbers.chunks_exact(3).map(|r| (r[0] as i32, r[1] as i64, r[2] as i32)).collect();
+    media.tick += 1;
+    let tick = media.tick;
+    let mut keep = HashSet::new();
+    let mut starting = 0;
+    for &(handle, _, slot) in &batch {
+        let Some(clip) = media.clips.get(handle as usize) else { return NOT_OPEN };
+        if clip.width == 0 {
+            return BAD_INPUT;
+        }
+        if clip.decoders.get(&slot).map_or(true, |d| d.process.is_none()) {
+            starting += 1;
+        }
+        keep.insert((handle as usize, slot));
     }
-    let clip = &mut media.clips[handle as usize];
+    media.make_room(&keep, starting);
+    let mut wanted = Vec::with_capacity(batch.len());
+    for &(handle, micros, slot) in &batch {
+        match begin(&mut media.clips[handle as usize], micros, slot, tick) {
+            Ok(frame) => wanted.push(frame),
+            Err(code) => return code,
+        }
+    }
+    for (&(handle, _, slot), &frame) in batch.iter().zip(&wanted) {
+        let code = collect(&mut media.clips[handle as usize], slot, frame);
+        if code != OK {
+            return code;
+        }
+    }
+    OK
+}
+
+/// Gets `slot`'s decoder ready to give the frame showing at `micros`:
+/// starts or seeks it when it can't run forward to that frame. Returns the
+/// frame's index.
+fn begin(clip: &mut Clip, micros: i64, slot: i32, tick: u64) -> Result<i64, i32> {
     let (num, den) = (clip.rate.0 as i128, clip.rate.1 as i128);
     // The frame showing at this time: floor(t * rate), with a little slack
     // so a time computed for a frame's start lands on that frame.
     let wanted = ((micros.max(0) as i128 * num + 500) / (den * 1_000_000)) as i64;
     let size = (clip.width * clip.height * 4) as usize;
     let ahead = (2 * num / den).max(1) as i64;
-    let (file, width, height, codec) = (clip.file.clone(), clip.width, clip.height, clip.codec);
+    let (file, codec) = (clip.file.clone(), clip.codec);
     let matrix = if clip.untagged_hd { "scale=in_color_matrix=bt709:in_range=tv" } else { "scale" };
     let decoder = clip.decoders.entry(slot).or_default();
     decoder.used = tick;
@@ -235,8 +279,8 @@ pub unsafe extern "C" fn media_frame(this: *mut c_void, handle: i32, micros: i64
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn();
-        let Ok(mut child) = spawned else { return BAD_INPUT };
-        let Some(mut stdout) = child.stdout.take() else { return BAD_INPUT };
+        let Ok(mut child) = spawned else { return Err(BAD_INPUT) };
+        let Some(mut stdout) = child.stdout.take() else { return Err(BAD_INPUT) };
         let (frames, ahead) = sync_channel::<Vec<u8>>(AHEAD);
         std::thread::spawn(move || loop {
             let mut frame = vec![0u8; size];
@@ -247,32 +291,29 @@ pub unsafe extern "C" fn media_frame(this: *mut c_void, handle: i32, micros: i64
         decoder.process = Some((child, ahead));
         decoder.next = wanted;
     }
-    let mut have = !decoder.last.is_empty() && decoder.next > wanted;
-    let mut frame = std::mem::take(&mut decoder.last);
-    frame.resize(size, 0);
+    Ok(wanted)
+}
+
+/// Reads `slot`'s decoder up to frame `wanted` and shares that frame
+/// under `slot`, without copying it. Past the end, the last frame holds.
+fn collect(clip: &mut Clip, slot: i32, wanted: i64) -> i32 {
+    let (width, height) = (clip.width, clip.height);
+    let Some(decoder) = clip.decoders.get_mut(&slot) else { return BAD_INPUT };
     while decoder.next <= wanted {
         let Some((_, ahead)) = decoder.process.as_mut() else { break };
         match ahead.recv() {
-            Ok(next) => frame = next,
+            Ok(next) => decoder.last = Arc::new(next),
             Err(_) => {
-                // Past the end: hold the last frame read.
                 stop(&mut decoder.process);
                 break;
             }
         }
-        have = true;
         decoder.next += 1;
     }
-    if !have {
+    if decoder.last.is_empty() {
         return BAD_INPUT;
     }
-    let mut shared = shared();
-    let entry = shared.frames.entry(slot).or_insert_with(|| (0, 0, Vec::new()));
-    entry.0 = width;
-    entry.1 = height;
-    entry.2.clear();
-    entry.2.extend_from_slice(&frame);
-    decoder.last = frame;
+    shared().frames.insert(slot, (width, height, Arc::clone(&decoder.last)));
     OK
 }
 
@@ -289,6 +330,7 @@ pub unsafe extern "C" fn media_pixels(this: *mut c_void, handle: i32, micros: i6
         return code;
     }
     let Some((_, _, pixels)) = shared().frames.remove(&slot) else { return BAD_INPUT };
+    let pixels: &[u8] = &pixels;
     if out.is_null() || out_len < pixels.len() {
         return SHORT;
     }
@@ -329,6 +371,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn seeking_lands_where_running_forward_does() {
+        let dir = std::env::temp_dir().join(format!("nippo-seek-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("clip.mp4");
+        let made = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x36:rate=30:duration=3", "-pix_fmt", "yuv420p"])
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut media = Media { clips: Vec::new(), tick: 0 };
+        media.clips.push(Clip { file, width: 64, height: 36, rate: (30, 1), codec: None, untagged_hd: false, decoders: HashMap::new() });
+        let this = &mut media as *mut Media as *mut c_void;
+        let frame_at = |slot: i32, k: i64| -> Vec<u8> {
+            // The start of frame k, as the renderer computes it.
+            let micros = k * 1_000_000 / 30;
+            assert_eq!(unsafe { media_frame(this, 0, micros, slot) }, 0);
+            shared().frames[&slot].2.to_vec()
+        };
+        let forward: Vec<Vec<u8>> = (0..80).map(|k| frame_at(0, k)).collect();
+        let mut wrong = Vec::new();
+        for k in [5i64, 17, 30, 44, 61, 79] {
+            if frame_at(100 + k as i32, k) != forward[k as usize] {
+                let found = forward.iter().position(|f| *f == frame_at(100 + k as i32, k));
+                wrong.push((k, found));
+            }
+        }
+        drop(media);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(wrong.is_empty(), "seeking gave other frames (asked, got): {wrong:?}");
+    }
+
+    #[test]
     fn keeps_decoders_bounded() {
         let dir = std::env::temp_dir().join(format!("nippo-media-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -355,6 +430,17 @@ mod tests {
         assert!(media.clips[0].decoders[&0].process.is_none());
         // A stopped clip draws again, from a new process.
         assert_eq!(unsafe { media_frame(this, 0, 200_000, 0) }, 0);
+        // A batch larger than LIVE keeps every decoder it asks for, and the
+        // next frame runs them all forward without starting any again.
+        let batch: Vec<f64> = (0..media.clips.len()).flat_map(|k| [k as f64, 300_000.0, 1.0]).collect();
+        assert_eq!(unsafe { media_frames(this, batch.as_ptr(), batch.len()) }, 0);
+        let live = |m: &Media| m.clips.iter().filter(|c| c.decoders.get(&1).map_or(false, |d| d.process.is_some())).count();
+        assert_eq!(live(&media), LIVE + 4);
+        let pids: Vec<u32> = media.clips.iter().map(|c| c.decoders[&1].process.as_ref().unwrap().0.id()).collect();
+        let next: Vec<f64> = (0..media.clips.len()).flat_map(|k| [k as f64, 333_333.0, 1.0]).collect();
+        assert_eq!(unsafe { media_frames(this, next.as_ptr(), next.len()) }, 0);
+        let again: Vec<u32> = media.clips.iter().map(|c| c.decoders[&1].process.as_ref().unwrap().0.id()).collect();
+        assert_eq!(pids, again);
         drop(media);
         let _ = std::fs::remove_dir_all(&dir);
     }

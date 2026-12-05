@@ -42,7 +42,7 @@ pub(crate) struct Shared {
     pub next_session: i32,
     /// Decoded footage frames, `width, height, RGBA`, by the slot hd named;
     /// the canvas's upload command copies one into a texture.
-    pub frames: HashMap<i32, (u32, u32, Vec<u8>)>,
+    pub frames: HashMap<i32, (u32, u32, Arc<Vec<u8>>)>,
 }
 
 /// A running ffmpeg, the thread that feeds it frames, and the file of this

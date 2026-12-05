@@ -417,7 +417,7 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
                 let t = r.take(3)?;
                 let (width, height, rgba) = context.shared.frames.get(&(t[1] as i32))?;
                 let gpu = &mut *context.gpu;
-                context.resources.upload(&gpu.device, &gpu.queue, &mut gpu.renderer, t[0] as u32, *width, *height, rgba)?;
+                context.resources.upload(&gpu.device, &gpu.queue, &mut gpu.renderer, t[0] as u32, *width, *height, &rgba[..])?;
             }
             25 => {
                 let id = r.one()? as u32;

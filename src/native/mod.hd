@@ -53,6 +53,10 @@ pub trait Media:
     fn open(&mut self, bytes: &List[u8], info: &mut List[f64]) -> i32
     ## Makes the frame showing at `pts` available to the GPU as image `id`.
     fn frame(&mut self, handle: i32, pts: i64, id: i32) -> i32
+    ## Every frame one video frame draws, as `handle pts id` triples, in
+    ## one call: decoders the batch uses are never stopped for each other,
+    ## and those that must start or seek start together.
+    fn frames(&mut self, requests: &List[f64]) -> i32
     ## Decoded PCM samples of the audio stream, for analysis.
     fn pcm(&mut self, handle: i32, out: &mut List[f32]) -> i32
     ## The RGBA pixels of the frame showing at `pts`, as a player would

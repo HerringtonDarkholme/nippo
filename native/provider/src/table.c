@@ -27,6 +27,7 @@ int32_t media_open(void *self, const uint8_t *bytes, size_t bytes_len, double *i
 int32_t media_frame(void *self, int32_t handle, int64_t pts, int32_t id);
 int32_t media_pcm(void *self, int32_t handle, float *out, size_t out_len);
 int32_t media_pixels(void *self, int32_t handle, int64_t pts, uint8_t *out, size_t out_len);
+int32_t media_frames(void *self, const double *requests, size_t requests_len);
 
 void *encoder_create(void);
 void encoder_destroy(void *self);
@@ -68,6 +69,7 @@ static const hd_Media MEDIA = {
     .frame = media_frame,
     .pcm = media_pcm,
     .pixels = media_pixels,
+    .frames = media_frames,
 };
 
 static const hd_Output OUTPUT = {

@@ -107,8 +107,12 @@ fn sample_at(samples: &List[f32], x: f64, last: usize) -> f32:
 # ---------------------------------------------------------------- export checks
 
 ## How far a decoded export may stray from the frame drawn, in 8-bit
-## levels averaged over the frame: chroma subsampling and quantization
-## stay under it, a wrong color matrix doesn't.
+## levels: the mean difference of 16×16 block averages. Averaging blocks
+## cancels the codec's loss along edges and fine detail, which a wall of
+## sharp footage pushes to 3 levels per pixel; a wrong color matrix or
+## range shifts whole areas and stays. Measured in the worst channel:
+## right exports 0.7–2.03 (`social`, grain over saturated red), BT.601 read
+## as BT.709 4.4–6.2 on colorful frames.
 pub let FRAME_TOLERANCE: f64 = 2.5
 
 ## Checks an encoded export against the video: its size, rate and
@@ -244,13 +248,29 @@ fn compare!(
     channels := if alpha: 4 else: 3
     let mut sums: List[f64] = [0.0, 0.0, 0.0, 0.0]
     let count = 0
-    let p = 0
-    # Every 7th pixel: a few hundred thousand samples a frame.
-    while p + 3 < size:
-        for c in 0..channels:
-            sums[c] += (f64(drawn[p + c]) - f64(shown[p + c])).abs()
-        count += 1
-        p += 28
+    # 16×16 blocks, every pixel: sampling inside a block aliases on fine
+    # patterns, which the codec softens. Differences add up per block
+    # column over 16 rows, then each block's mean joins the total.
+    columns := width / 16
+    let mut acc: List[i64] = [for _ in 0..(columns * 4) => 0]
+    let by = 0
+    while by + 16 <= height:
+        for y in by..(by + 16):
+            let p = y * width * 4
+            for bx in 0..columns:
+                base := bx * 4
+                for _ in 0..16:
+                    for c in 0..channels:
+                        acc[base + c] += i64(drawn[p + c]) - i64(shown[p + c])
+                    p += 4
+            # Pixels past the last whole block in the row.
+            p += (width - columns * 16) * 4
+        for bx in 0..columns:
+            for c in 0..channels:
+                sums[c] += f64(acc[bx * 4 + c]).abs() / 256.0
+                acc[bx * 4 + c] = 0
+        count += columns
+        by += 16
     names := ["red", "green", "blue", "alpha"]
     for c in 0..channels:
         error := sums[c] / f64(count)
@@ -261,7 +281,7 @@ fn compare!(
                     check: "export frames",
                     time: .Some(t),
                     expected: "${names[c]} within $FRAME_TOLERANCE levels of the frame drawn",
-                    actual: "${error.to_fixed(2)} levels off on average",
+                    actual: "${error.to_fixed(2)} levels off, averaged by 16×16 block",
                     fix: "the export's color conversion or tags don't match what players assume",
                 },
             )
