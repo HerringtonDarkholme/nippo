@@ -51,7 +51,7 @@ pub struct Prepared:
 pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
     .Ok(
         Prepared {
-            score: score.score(),
+            score: score.prepare!()?,
             intro: intro.prepare!()?,
             pipeline: pipeline.prepare!()?,
             words: words.prepare!()?,
@@ -109,8 +109,8 @@ pub fn video(p: Prepared) -> Video:
         [],
         [],
         [],
-        [],
-        [],
+        speed.features(p.speed),
+        finale.features(p.finale),
     ]
     starts := [for s in score.STARTS => s * 1000.0]
     paper := [false, false, true, false, false, true, false, false, true, false]

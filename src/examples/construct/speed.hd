@@ -1,15 +1,16 @@
-## Scene 08, Speed (design spec §4, "08"; art direction
+## Scene 09, Speed (design spec §4, "08"; art direction
 ## docs/design/showcase/scene-08-speed.jpg). Times are milliseconds from
-## the scene's start.
+## the scene's start; the first 600 are under the transition in.
 ##
-## On paper: the headline, two pill tracks whose fills replay the measured
-## race on one shared clock, and the measured ratio drawn as an outline
-## (`4.4×`) over "measured speedup". The conditions stay as quiet small
-## print. Every number on screen is a data binding. `prepare!` reads the
-## race from `bench/construct-race.json` (written by `bench/race.py`);
-## with no such file the scene is a design preview: empty tracks, `R×`
-## and `— s`, never invented numbers. A file that exists but is malformed
-## fails preparation.
+## Claim: same film, less waiting. On paper: the headline, two pill
+## tracks whose fills replay the measured race on one shared clock, and
+## the measured ratio drawn as an outline (`4.4×`) over "measured
+## speedup". The conditions stay as quiet small print. Every number on
+## screen is a data binding. `prepare!` reads the race from
+## `bench/construct-race.json` (written by `bench/race.py`); with no such
+## file the scene is a design preview: empty tracks, `R×` and `— s`,
+## never invented numbers. A file that exists but is malformed fails
+## preparation.
 ##
 ## The file, one JSON object (times in milliseconds, from before
 ## preparation until the encoded output is complete; each renderer's run
@@ -40,6 +41,17 @@
 ## `frames` is N; `total_ms` the end-to-end time T; `log` the monotonic
 ## completion log; `phase` is shown as written. `conditions` fills the
 ## footer, whose lines must each fit 113 characters.
+##
+## Then why (from `BOARD_OUT`): the board gives way to the film's own
+## render, as a shell card: the command and what it printed, read from
+## `bench/construct-render.txt` (made by running it and keeping its
+## output: `(echo '$ hd run --release -- render construct'; hd run
+## --release -- render construct) > bench/construct-render.txt`). Below
+## it, the reason: frames in flight. hd builds a frame while the GPU
+## draws the one before (and converts it to 4:2:0 YUV) and x264 encodes
+## the one before that, because each frame needs nothing but its `t`.
+## Shown slowed to a frame a second, the measured rate beside it. With
+## no such file the card shows the command alone and the rate `—`.
 
 use std.encoding.Deserialize
 use std.encoding.json.decode
@@ -51,10 +63,16 @@ use pkg.geom.{Affine, polyline, rounded_rect}
 use pkg.prepare.Preparing
 use pkg.resolve.Resolver
 use pkg.style.{MONO, Paint, Stop, StrokeStyle}
+use pkg.examples.construct.card
 use pkg.examples.construct.kit
+use pkg.examples.construct.score
 
 # Where the measured race lives.
 let RACE_FILE: string = "bench/construct-race.json"
+# Where the film's own measured render lives.
+let RENDER_FILE: string = "bench/construct-render.txt"
+# The command the card shows when nothing is measured yet.
+let COMMAND: string = "\$ hd run --release -- render construct"
 # The 24 px label fits this many JetBrains Mono characters in 1632 px.
 let FOOTER_CHARS: usize = 113
 # The tracks: left edge, widest width, height, and each one's center.
@@ -69,6 +87,38 @@ let RATIO_CAP: f64 = 226.0
 let RATIO_BASE: f64 = 690.0
 # The gap kept between the tracks' end and the ratio.
 let RATIO_GAP: f64 = 104.0
+# The card's 24 px mono fits this many characters in its width.
+let TRANSCRIPT_CHARS: usize = 100
+
+TAU := 6.283185307179586
+
+# The race: the replay runs from REPLAY for REPLAY_FOR on one clock; the
+# ratio arrives at RESULT; the board holds, then leaves at BOARD_OUT.
+REPLAY := 700.0
+REPLAY_FOR := 3500.0
+RESULT := 4300.0
+BOARD_OUT := 6400.0
+# The second beat: the card, its lines typed, the frames in flight and
+# their caption.
+CARD_IN := 6800.0
+TYPED := 7100.0
+TYPED_FOR := 1000.0
+FLIGHT := 7400.0
+CAPTION := 7800.0
+
+CARD := Rect { x: 128.0, y: 332.0, width: 1664.0, height: 250.0 }
+# The film's rate, for the frame numbers in flight.
+FILM_FPS := 30.0
+# The flight diagram: each stage's row center, the track's left and
+# right, the tile, the slot a frame takes, and the in-flight column.
+ROWS := [680.0, 766.0, 852.0]
+STAGES := ["hd builds", "GPU draws, to YUV", "x264 encodes"]
+TRACK_X := 560.0
+TRACK_END := 1792.0
+TILE_W := 150.0
+TILE_H := 62.0
+SLOT := 164.0
+NOW_X := 888.0
 
 ## One sample of a renderer's completion log.
 @derive(Deserialize, Debug, Eq)
@@ -112,29 +162,80 @@ pub struct Assets:
     ## coordinates, and where they sit.
     pub ratio: Outline
     pub ratio_box: Rect
+    ## The film's own render, measured, or none for the preview.
+    pub render: Render?
+
+## The film's render as `hd run --release -- render construct` reported
+## it: the command and its output as printed (`transcript`), and the
+## frames, seconds and frames a second from its first line.
+@derive(Debug, Eq)
+pub struct Render:
+    pub transcript: string
+    pub frames: u64
+    pub seconds: f64
+    pub fps: f64
 
 pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
-    path := Path(RACE_FILE)
-    found := match stat!(path):
-        .Ok(entry) => entry
-        .Err(error) => return .Err(.Asset(RACE_FILE, "$error"))
-    if found.is_none():
-        return assets!(.None)
-    text := match read_text!(path):
-        .Ok(t) => t
-        .Err(error) => return .Err(.Asset(RACE_FILE, "$error"))
-    race := match decode::[Race](text):
-        .Ok(r) => r
-        .Err(error) => return .Err(.Asset(RACE_FILE, "$error"))
-    checked(race)?
-    assets!(.Some(race))
-
-fn assets!(race: Race?) -> Result[Assets, PrepareError] $ Preparing:
+    let race: Race? = match read_if_there!(RACE_FILE)?:
+        .Some(text) =>
+            r := match decode::[Race](text):
+                .Ok(r) => r
+                .Err(error) => return .Err(.Asset(RACE_FILE, "$error"))
+            checked(r)?
+            .Some(r)
+        .None => .None
+    let render: Render? = match read_if_there!(RENDER_FILE)?:
+        .Some(text) => .Some(transcript(text)?)
+        .None => .None
     figure := match race:
         .Some(r) => (r.remotion.total_ms / r.nippo.total_ms).to_fixed(1)
         .None => "R"
     ratio := outlined!(figure)?
-    .Ok(Assets { race, ratio, ratio_box: ratio.bounds() })
+    .Ok(Assets { race, ratio, ratio_box: ratio.bounds(), render })
+
+## The text of `file`, or none when there is no such file.
+fn read_if_there!(file: string) -> Result[string?, PrepareError] $ Preparing:
+    path := Path(file)
+    found := match stat!(path):
+        .Ok(entry) => entry
+        .Err(error) => return .Err(.Asset(file, "$error"))
+    if found.is_none():
+        return .Ok(.None)
+    match read_text!(path):
+        .Ok(t) => .Ok(.Some(t))
+        .Err(error) => .Err(.Asset(file, "$error"))
+
+## A render transcript: the command (`$ …`), then the report's lines,
+## the first of them `N frames (R repeated) in S s: F fps`.
+fn transcript(text: string) -> Result[Render, PrepareError]:
+    lines := [for line in text.trim_end().split("\n") => line.trim_end()]
+    bad := fn(why: string) -> PrepareError: .Asset(RENDER_FILE, why)
+    if lines.len() < 2 || !lines[0].starts_with("\$ "):
+        return .Err(bad("the first line is the command, `\$ hd run …`, then its output"))
+    for line in &lines:
+        if line.chars().count() > TRANSCRIPT_CHARS:
+            return .Err(bad("the line \"$line\" is longer than $TRANSCRIPT_CHARS characters"))
+    report := lines[1]
+    let .Some((count, rest)) = report.split_once(" frames ") else:
+        return .Err(bad("no `N frames` in \"$report\""))
+    let .Some((_, timing)) = rest.split_once(") in ") else:
+        return .Err(bad("no `in S s` in \"$report\""))
+    let .Some((seconds_text, rate)) = timing.split_once(" s: ") else:
+        return .Err(bad("no `S s: F fps` in \"$report\""))
+    let .Some(fps_text) = rate.strip_suffix(" fps") else:
+        return .Err(bad("no `fps` at the end of \"$report\""))
+    frames := match count.parse::[u64]():
+        .Ok(n) => n
+        .Err(_) => return .Err(bad("\"$count\" is not a frame count"))
+    seconds := match seconds_text.parse::[f64]():
+        .Ok(s) => s
+        .Err(_) => return .Err(bad("\"$seconds_text\" is not seconds"))
+    fps := match fps_text.parse::[f64]():
+        .Ok(f) => f
+        .Err(_) => return .Err(bad("\"$fps_text\" is not a rate"))
+    if frames == 0 || seconds <= 0.0 || fps <= 0.0:
+        return .Err(bad("the render's frames, seconds and rate must be positive"))
+    .Ok(Render { transcript: lines.join("\n"), frames, seconds, fps })
 
 ## `figure` followed by a drawn ×, in Figtree ExtraBold, its cap height
 ## `RATIO_CAP`, right edge at `RATIO_RIGHT` and baseline at `RATIO_BASE`.
@@ -309,14 +410,14 @@ pub fn view(a: Assets) -> Child $ Drawing:
     let (nippo, remotion) = match a.race:
         .Some(r) =>
             slow := r.nippo.total_ms.max(r.remotion.total_ms)
-            m := ((t - 1000.0) / 5000.0).max(0.0).min(1.0) * slow
+            m := ((t - REPLAY) / REPLAY_FOR).max(0.0).min(1.0) * slow
             (lane(&r.nippo, r.frames, m), lane(&r.remotion, r.frames, m))
         .None => (preview_lane(), preview_lane())
     # The tracks end a gap before the ratio, however wide it is.
     rail_w := (a.ratio_box.x - RATIO_GAP - RAIL_X).min(RAIL_MAX).max(480.0)
     lanes_in := kit.progress(t, 200.0, 400.0, kit.enter())
     group:
-        add(Node::rect(0.0, 0.0, 1920.0, 1080.0, ground()))
+        paper(t)
         kit.show(
             kit.words("Same film. Less waiting.", headline_role(), kit.ink(), 128.0, 168.0),
             t,
@@ -346,18 +447,20 @@ pub fn view(a: Assets) -> Child $ Drawing:
                     132.0,
                     944.0 + 28.0 * f64(i),
                 )
-        board.opacity(lanes_in)
-        if t >= 6500.0:
-            result := group:
-                add(Node::stroke(a.ratio, StrokeStyle::new(6.0), .Solid(kit.ink())))
-                kit.words(
-                    "measured speedup",
-                    caption_role(),
-                    kit.ink(),
-                    a.ratio_box.x,
-                    RATIO_BASE + 81.0,
-                )
-            kit.show(result, t, 6500.0, duration=500.0)
+            if t >= RESULT:
+                result := group:
+                    add(Node::stroke(a.ratio, StrokeStyle::new(6.0), .Solid(kit.ink())))
+                    kit.words(
+                        "measured speedup",
+                        caption_role(),
+                        kit.ink(),
+                        a.ratio_box.x,
+                        RATIO_BASE + 81.0,
+                    )
+                kit.show(result, t, RESULT, duration=500.0)
+        kit.show(board.opacity(lanes_in), t, 0.0, duration=0.0, rise=0.0, leave=BOARD_OUT, leave_for=350.0)
+        if t >= CARD_IN:
+            why(a, t)
 
 ## One lane centered on `y`: its name, the track, the fill growing with
 ## its completed frames, and its time and phase in small print.
@@ -375,3 +478,204 @@ fn draw_lane(name: string, at: Lane, y: f64, rail_w: f64, fill: Paint) -> Child 
                     .opacity((w / RAIL_H).min(1.0)),
             )
         kit.words(at.status, small_role(), kit.muted_paper(), RAIL_X + 8.0, y + RAIL_H / 2.0 + 10.0)
+
+# ---------------------------------------------------------------- the paper
+
+## The paper and its light: a broad soft brightening that drifts slowly
+## over it, so the ground is never still.
+fn paper(t: f64) -> Child $ Build:
+    cx := 960.0 + 160.0 * (TAU * t / 9000.0).sin()
+    cy := 420.0 + 70.0 * (TAU * t / 7000.0).cos()
+    clear := Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }
+    group:
+        add(Node::rect(0.0, 0.0, 1920.0, 1080.0, ground()))
+        add(
+            Node::path(
+                rounded_rect(0.0, 0.0, 1920.0, 1080.0, 0.0),
+                .Radial(
+                    Point { x: cx, y: cy },
+                    1500.0,
+                    [
+                        Stop { offset: 0.0, color: Color { r: 1.0, g: 1.0, b: 0.98, a: 0.55 } },
+                        Stop { offset: 0.45, color: clear },
+                        Stop { offset: 1.0, color: Color { r: 0.32, g: 0.31, b: 0.24, a: 0.09 } },
+                    ],
+                ),
+            ),
+        )
+
+# ---------------------------------------------------------------- why
+
+fn stage_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 700.0, size: 36.0, tracking: -0.5, leading: 44.0 }
+
+fn reason_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 700.0, size: 44.0, tracking: -0.7, leading: 52.0 }
+
+## The second beat: the film's own render in a shell card, then the
+## frames in flight that make it fast.
+fn why(a: Assets, t: f64) -> Child $ Build:
+    shown := kit.progress(t, CARD_IN, 500.0, kit.enter())
+    rise := 24.0 * (1.0 - shown)
+    source := match a.render:
+        .Some(r) => r.transcript
+        .None => COMMAND
+    rate := match a.render:
+        .Some(r) => "measured: ${r.fps.to_fixed(1)} frames a second, ${(1000.0 / r.fps).to_fixed(1)} ms each"
+        .None => "measured: —"
+    group:
+        card.card(source, "shell", CARD, t, TYPED, TYPED_FOR, 1.0, size=24.0)
+            .translate(0.0, rise)
+            .opacity(shown)
+        if t >= FLIGHT:
+            flight(t)
+        if t >= CAPTION:
+            kit.show(
+                kit.words(
+                    "Each frame needs only its t, so three are in flight at once.",
+                    reason_role(),
+                    kit.ink(),
+                    128.0,
+                    912.0,
+                ),
+                t,
+                CAPTION,
+            )
+            kit.show(
+                kit.words(
+                    "shown at one frame a second · $rate",
+                    small_role(),
+                    kit.muted_paper(),
+                    132.0,
+                    976.0,
+                ),
+                t,
+                CAPTION + 150.0,
+            )
+
+## Where the conveyor is at `t`, in frames: one a second, each step a
+## quick slide then a rest; it starts on the film's own frame here.
+fn conveyor(t: f64) -> f64:
+    start := FILM_FPS * (score.STARTS[8] + FLIGHT / 1000.0)
+    s := ((t - FLIGHT) / 1000.0).max(0.0)
+    step := s.floor()
+    start.floor() + step + kit.move().apply(((s - step) / 0.35).min(1.0))
+
+## Frame k is at stage s (hd, GPU, x264) in slot k + s: at any moment
+## hd builds one frame while the GPU draws the last and x264 encodes
+## the one before.
+fn flight(t: f64) -> Child $ Build:
+    at := conveyor(t)
+    shown := kit.progress(t, FLIGHT, 500.0, kit.enter())
+    # The in-flight column: one slot across all three stages.
+    column := rounded_rect(NOW_X - 10.0, ROWS[0] - TILE_H / 2.0 - 14.0, TILE_W + 20.0, ROWS[2] - ROWS[0] + TILE_H + 28.0, 18.0)
+    group:
+        add(Node::path(column, .Solid(lime().fade(0.16 * shown))))
+        add(Node::stroke(column, StrokeStyle::new(2.0), .Solid(kit.ink().fade(0.7 * shown))))
+        kit.words("in flight", small_role(), kit.ink().fade(shown), NOW_X + 6.0, ROWS[0] - TILE_H / 2.0 - 48.0)
+        for s in 0..3:
+            y := ROWS[s]
+            kit.words(STAGES[s], stage_role(), kit.ink().fade(shown), 128.0, y - 22.0)
+            add(Node::rect(TRACK_X, y - 1.0, TRACK_END - TRACK_X, 2.0, track().fade(shown)))
+            first := i64(at.floor()) - i64(s) - 4
+            for k in first..(first + 11):
+                x := NOW_X + (f64(k) + f64(s) - at) * SLOT
+                tile(k, x, y, shown)
+
+## Frame `k`'s tile at `x` on the row centered at `y`: lime while it is
+## in the column, faded toward the track's ends.
+fn tile(k: i64, x: f64, y: f64, shown: f64) -> Child $ Build:
+    # Fading in over half a slot inside the track's right end, out over
+    # half a slot past its left.
+    half := 0.5 * SLOT
+    ends := ((x - TRACK_X) / half + 1.0).min((TRACK_END - TILE_W - x) / half).max(0.0).min(1.0)
+    if ends <= 0.0:
+        return add(Node::group([]))
+    lit := (1.0 - (x - NOW_X).abs() / (0.5 * SLOT)).max(0.0).min(1.0)
+    fill := kit.mixed(track(), lime(), lit)
+    text := kit.mixed(kit.muted_paper(), kit.ink(), lit)
+    group:
+        add(Node::rect(x, y - TILE_H / 2.0, TILE_W, TILE_H, fill, radius=14.0).opacity(ends * shown))
+        add(
+            Node::text("frame $k", size=22.0, font=MONO, color=text)
+                .center_in(TILE_W, 30.0)
+                .translate(x, y - 15.0)
+                .opacity(ends * shown),
+        )
+
+# ---------------------------------------------------------------- features
+
+## What is on screen and how it is made, for the corner label.
+pub fn features(a: Assets) -> List[kit.Feature]:
+    let mut out: List[kit.Feature] = []
+    match a.race:
+        .Some(r) =>
+            out.push(
+                kit.Feature {
+                    from: REPLAY,
+                    to: BOARD_OUT,
+                    name: "data",
+                    call: "lane(&r.nippo, r.frames, m)",
+                    fact: "${grouped(u64(r.nippo.log.len()))} + ${grouped(u64(r.remotion.log.len()))} logged samples, replayed as recorded",
+                },
+            )
+            out.push(
+                kit.Feature {
+                    from: RESULT,
+                    to: BOARD_OUT,
+                    name: "outlines",
+                    call: "outlined!(figure)",
+                    fact: "${(r.remotion.total_ms / 1000.0).to_fixed(2)} s ÷ ${(r.nippo.total_ms / 1000.0).to_fixed(2)} s, stroked as glyph outlines",
+                },
+            )
+        .None => pass
+    match a.render:
+        .Some(r) =>
+            out.push(
+                kit.Feature {
+                    from: CARD_IN,
+                    to: score.TRANSITION * 1000.0 + 10000.0,
+                    name: "measured",
+                    call: "hd run --release -- render construct",
+                    fact: "${grouped(r.frames)} frames in ${r.seconds.to_fixed(1)} s, ${r.fps.to_fixed(1)} fps",
+                },
+            )
+            out.push(
+                kit.Feature {
+                    from: FLIGHT,
+                    to: score.TRANSITION * 1000.0 + 10000.0,
+                    name: "pipeline",
+                    call: "flight(t)",
+                    fact: "3 frames in flight; YUV 4:2:0 from the GPU, 3.1 MB a frame, not 8.3",
+                },
+            )
+        .None => pass
+    out
+
+## `n` with a comma between each three digits.
+fn grouped(n: u64) -> string:
+    digits := "$n"
+    let mut parts: List[string] = []
+    let end = digits.len()
+    while end > 3:
+        parts.push(digits.slice(end - 3, end))
+        end -= 3
+    parts.push(digits.slice(0, end))
+    [for i in 0..parts.len() => parts[parts.len() - 1 - i]].join(",")
+
+tests:
+    it("reads a render transcript"):
+        text := "\$ hd run --release -- render construct\n2700 frames (798 repeated) in 9.497 s: 284.3 fps\n  hd build 2.4 s\n"
+        r := transcript(text).unwrap()
+        assert_equal(r.frames, 2700u64)
+        assert_equal(r.seconds, 9.497)
+        assert_equal(r.fps, 284.3)
+        assert(r.transcript.ends_with("hd build 2.4 s"))
+
+    it("refuses a transcript without its report"):
+        assert(transcript("\$ hd run\nsomething else\n").is_err())
+
+    it("groups digits"):
+        assert_equal(grouped(1263u64), "1,263")
+        assert_equal(grouped(130u64), "130")
+        assert_equal(grouped(1234567u64), "1,234,567")
