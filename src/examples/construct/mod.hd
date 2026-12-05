@@ -14,12 +14,13 @@
 ## Art direction: docs/design/showcase/{board,intro,finale}.jpg. Where the
 ## film departs from the spec, the scene module says why.
 
-use pkg.prelude.{Check, Clip, ColorPipeline, FontSet, PrepareError, Rate, Target, Video, hex, ms}
+use pkg.prelude.{Check, Child, Clip, ColorPipeline, Drawing, FontSet, PrepareError, Rate, Target, Time, Video, hex, ms}
 use pkg.loudness.Loudness
 use pkg.prepare.{AudioClip, Preparing}
 use pkg.examples.construct.kit
 ## The film's light, shared with its source clip.
 pub use pkg.examples.construct.{light}
+use pkg.examples.construct.cuts
 use pkg.examples.construct.data
 use pkg.examples.construct.depth
 use pkg.examples.construct.finale
@@ -29,6 +30,7 @@ use pkg.examples.construct.pipeline
 use pkg.examples.construct.score
 use pkg.examples.construct.speed
 use pkg.examples.construct.surfaces
+use pkg.examples.construct.transitions
 use pkg.examples.construct.words
 
 pub struct Prepared:
@@ -36,6 +38,7 @@ pub struct Prepared:
     pub intro: intro.Assets
     pub pipeline: pipeline.Assets
     pub words: words.Assets
+    pub cuts: cuts.Assets
     pub surfaces: surfaces.Assets
     pub data: data.Assets
     pub footage: footage.Assets
@@ -50,6 +53,7 @@ pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
             intro: intro.prepare!()?,
             pipeline: pipeline.prepare!()?,
             words: words.prepare!()?,
+            cuts: cuts.prepare!()?,
             surfaces: surfaces.prepare!()?,
             data: data.prepare!()?,
             footage: footage.prepare!()?,
@@ -59,22 +63,40 @@ pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
         },
     )
 
+## Scene `k`'s clip: its slot in `score.STARTS`, and `overlap` more
+## unless it is the last.
+fn scene(views: List[fn() -> void $ Drawing], k: usize, overlap: Time) -> Clip:
+    starts := score.STARTS
+    end := if k + 1 < starts.len(): starts[k + 1] else: score.LENGTH
+    slot := ms(i64((end - starts[k]) * 1000.0))
+    last := k + 1 == starts.len()
+    Clip::from_view(if last: slot else: slot + overlap, views[k])
+
 ## The film's fonts: the bundled set and its own Figtree.
 pub fn fonts() -> FontSet:
     kit.fonts()
 
-## The nine scenes, cut end to end on bar lines (6, 8, 6, 6, 6, 4, 6, 8, 8 s).
-## Transitions happen inside the outgoing scene, so every join is a cut.
+## The ten scenes in order, each starting on its bar line in
+## `score.STARTS`. Every scene but the last plays `score.TRANSITION` past
+## its slot, under the next one's entrance, so each cut is a transition
+## shader that sees both frames (`transitions.into`).
 pub fn video(p: Prepared) -> Video:
-    film := Clip::from_view(ms(6000), fn(): intro.view(p.intro))
-        .then(Clip::from_view(ms(12000), fn(): pipeline.view(p.pipeline)))
-        .then(Clip::from_view(ms(6000), fn(): words.view(p.words)))
-        .then(Clip::from_view(ms(6000), fn(): surfaces.view(p.surfaces)))
-        .then(Clip::from_view(ms(6000), fn(): data.view(p.data)))
-        .then(Clip::from_view(ms(4000), fn(): footage.view(p.footage)))
-        .then(Clip::from_view(ms(6000), fn(): depth.view(p.depth)))
-        .then(Clip::from_view(ms(8000), fn(): speed.view(p.speed)))
-        .then(Clip::from_view(ms(8000), fn(): finale.view(p.finale)))
+    let views: List[fn() -> void $ Drawing] = [
+        fn(): _ := intro.view(p.intro),
+        fn(): _ := pipeline.view(p.pipeline),
+        fn(): _ := words.view(p.words),
+        fn(): _ := cuts.view(p.cuts),
+        fn(): _ := surfaces.view(p.surfaces),
+        fn(): _ := data.view(p.data),
+        fn(): _ := footage.view(p.footage),
+        fn(): _ := depth.view(p.depth),
+        fn(): _ := speed.view(p.speed),
+        fn(): _ := finale.view(p.finale),
+    ]
+    overlap := ms(i64(score.TRANSITION * 1000.0))
+    let film = scene(views, 0, overlap)
+    for k in 1..views.len():
+        film = film.then(scene(views, k, overlap), overlap=overlap, transition=transitions.into(k))
     Video::new(Target::landscape_1080p(), Rate::new(30, 1), film.duration, hex("#0B1017"), kit.fonts())
         .picture(film)
         .audio(p.score)

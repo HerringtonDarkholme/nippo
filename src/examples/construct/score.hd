@@ -6,9 +6,12 @@
 use pkg.prepare.AudioClip
 use pkg.synth.{Track, midi}
 
-## Where the scenes start, in seconds; the film is 62 s.
-pub let STARTS: List[f64] = [0.0, 6.0, 18.0, 24.0, 30.0, 36.0, 40.0, 46.0, 54.0]
-pub let LENGTH: f64 = 62.0
+## Where the ten scenes start, in seconds, on bar lines; the film is
+## 90 s. A transition runs from each start for `TRANSITION` seconds, the
+## outgoing scene still playing under the incoming one.
+pub let STARTS: List[f64] = [0.0, 6.0, 18.0, 28.0, 38.0, 46.0, 56.0, 64.0, 72.0, 82.0]
+pub let LENGTH: f64 = 90.0
+pub let TRANSITION: f64 = 0.6
 pub let BEAT: f64 = 0.5
 
 let TAU: f64 = 6.283185307179586
@@ -16,7 +19,7 @@ let TAU: f64 = 6.283185307179586
 ## The pad's chord (MIDI notes) at `seconds`: four chords, two bars each,
 ## resolving to the first for the finale.
 pub fn chord(seconds: f64) -> List[i64]:
-    if seconds >= STARTS[8]:
+    if seconds >= STARTS[STARTS.len() - 1]:
         return [50, 53, 57, 64]
     match i64(seconds / 4.0) % 4:
         0 => [50, 53, 57, 64]
@@ -51,7 +54,8 @@ pub fn compose() -> Track:
     while start < LENGTH:
         # Two bars a chord; the last chord lands on the finale's cut and
         # holds to the end.
-        held := if start >= STARTS[8]: LENGTH - start else: (STARTS[8] - start).min(4.0)
+        last := STARTS[STARTS.len() - 1]
+        held := if start >= last: LENGTH - start else: (last - start).min(4.0)
         for note in chord(start):
             t.tone(start, held + 0.8, midi(note), 0.028, attack=0.5, decay=6.0, harmonics=3, detune=0.003)
         start += held

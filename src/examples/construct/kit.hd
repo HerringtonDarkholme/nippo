@@ -11,6 +11,18 @@ use pkg.style.{MONO, Paint, SANS, Stop, StrokeStyle}
 use pkg.prepare.{FontFace, FontSet}
 use pkg.time.{Ease, now}
 
+## A technique on screen, for the film's corner label: when it shows, in
+## scene milliseconds, what it is (`name`, e.g. "particles"), the real call
+## that does it (`call`, as written in the scene), and a fact about it
+## counted or measured from the scene itself (`fact`, e.g. "9,000 sparks,
+## one draw"), never typed in by hand.
+pub struct Feature:
+    pub from: f64
+    pub to: f64
+    pub name: string
+    pub call: string
+    pub fact: string
+
 ## The film's face, as the scene designs set it: Figtree, a geometric
 ## sans the film brings itself (assets/construct/fonts, SIL Open Font
 ## License). Code stays in the bundled JetBrains Mono.

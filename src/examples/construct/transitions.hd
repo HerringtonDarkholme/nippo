@@ -1,0 +1,10 @@
+## The film's transitions: one GPU shader per cut, combining the outgoing
+## scene's frame and the incoming one's (`Clip.then`'s `With`), each
+## `score.TRANSITION` seconds long from the incoming scene's start.
+
+use pkg.clip.Transition
+
+## The transition into scene `k` (1 to 9, in film order).
+pub fn into(k: usize) -> Transition:
+    _ := k
+    .Cut

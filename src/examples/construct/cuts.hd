@@ -1,0 +1,20 @@
+## Scene 04, Cuts: how a transition works. A transition is a shader whose
+## inputs are two scenes' frames; this scene takes one apart. (Stub: the
+## transitions work fills it in.)
+
+use pkg.prelude.{Child, Drawing, PrepareError}
+use pkg.node.group
+use pkg.prepare.Preparing
+use pkg.examples.construct.kit
+
+pub struct Assets:
+    pub ready: bool
+
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    .Ok(Assets { ready: true })
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    _ := a
+    group:
+        kit.ink_ground()
+        kit.words("A cut is a shader too.", kit.headline(), kit.white(), 150.0, 140.0)
