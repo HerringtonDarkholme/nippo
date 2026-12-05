@@ -70,11 +70,20 @@ fn run!(options: Options, video: Video) -> ExitCode $ Console + Shaper + Gpu + O
     match options.command:
         "check" =>
             findings := verify(&video)._0
+            let errors = 0
             for finding in findings:
+                level := match finding.severity:
+                    .Error => "error"
+                    .Warning => "warning"
+                if finding.severity == .Error:
+                    errors += 1
+                at := match finding.time:
+                    .Some(t) => " at ${t.seconds().to_fixed(2)} s"
+                    .None => ""
                 println(
-                    "${finding.check} ${finding.id}: expected ${finding.expected}, got ${finding.actual}. ${finding.fix}",
+                    "$level: ${finding.check} ${finding.id}$at: expected ${finding.expected}, got ${finding.actual}. ${finding.fix}",
                 )
-            ExitCode(if findings.is_empty(): 0 else: 1)
+            ExitCode(if errors == 0: 0 else: 1)
         "render" =>
             match render!(video, out, .H264(options.preset, options.crf)):
                 .Ok(report) =>

@@ -6,7 +6,7 @@ use pkg.display.{Op, Pass, Program}
 use pkg.geom.{Affine, Point, Rect, Size, rounded_rect}
 use pkg.layout.{Arranged, Flex, Insets, Item, arrange}
 use pkg.native.{SHORT, Shaper, describe}
-use pkg.node.{Extent, Node, Shader, TextNode}
+use pkg.node.{CodeNode, CodeToken, Extent, Node, Shader, TextNode}
 use pkg.style.{Color, StrokeStyle}
 use pkg.time.Time
 use pkg.typeset.{Shaped, decode, extent, line_count, place}
@@ -85,6 +85,13 @@ pub struct Resolver:
     ## the node being walked.
     found: Inspection? = .None
     path: List[string] = []
+    ## Above 0 inside a shader's own input walks, which inspection ignores.
+    quiet: usize = 0
+    ## Above 0 while inspection walks a shader's inputs where they really
+    ## sit: what they hold counts only if nothing draws it directly.
+    effect: usize = 0
+    direct: List[string] = []
+    effect_texts: List[Shown] = []
 
 impl Resolver:
     pub fn new() -> Resolver:
@@ -108,11 +115,16 @@ impl Resolver:
     pub fn inspect(&mut self, node: &Node, time: Time) -> Result[Inspection, ResolveError] $ Shaper:
         self.found = .Some(Inspection { time })
         self.path = []
+        self.direct = []
+        self.effect_texts = []
         let mut ops: List[Op] = []
         walked := self.walk(node, Affine::identity(), Size {}, &mut ops)
-        found := self.found.unwrap_or(Inspection { time })
+        let mut found = self.found.unwrap_or(Inspection { time })
         self.found = .None
         walked?
+        for shown in self.effect_texts:
+            if !found.texts.any(fn(t): t.content == shown.content):
+                found.texts.push(shown)
         .Ok(found)
 
     ## Records a text node an inspection walked past: where it painted, and
@@ -120,7 +132,11 @@ impl Resolver:
     fn note_text(&mut self, text: &TextNode, shaped: &Shaped, transform: Affine):
         let mut found = self.found.unwrap_or(Inspection { time: Time::zero() })
         paint := transformed(extent(shaped, text), transform)
-        found.texts.push(Shown { content: text.content, paint, path: self.path.join("/") })
+        shown := Shown { content: text.content, paint, path: self.path.join("/") }
+        if self.effect > 0:
+            self.effect_texts.push(shown)
+        else:
+            found.texts.push(shown)
         for g in shaped.glyphs:
             if g.id == 0:
                 rest := text.content.slice(g.offset, text.content.len())
@@ -130,6 +146,11 @@ impl Resolver:
                     if !found.missing_glyphs.contains(&missing):
                         found.missing_glyphs.push(missing)
         self.found = .Some(found)
+
+    ## One grid cell of `code`: the font's advance, and 1.5 em of line.
+    fn cell(&mut self, code: &CodeNode) -> Result[Size, ResolveError] $ Shaper:
+        probe := self.shape(&TextNode { content: "0000000000", size: code.size, font: code.font })?
+        .Ok(Size { width: probe.width / 10.0, height: code.size * 1.5 })
 
     fn picture(&self, name: string) -> Result[Picture, ResolveError]:
         match self.pictures.get(name):
@@ -160,9 +181,22 @@ impl Resolver:
                             transform.then(run.transform),
                         ),
                     )
-                if self.found.is_some():
+                if self.found.is_some() && self.quiet == 0:
                     self.note_text(&text, &shaped, transform)
-            .Code(_) => return .Err(.Unsupported("code", "#3"))
+            .Code(code) =>
+                cell := self.cell(&code)?
+                for token in code.tokens:
+                    a := token.opacity * focus_factor(&code, &token)
+                    if a <= 0.0:
+                        continue
+                    text := TextNode {
+                        content: token.text,
+                        size: code.size,
+                        color: token.color.fade(token.color.a * a),
+                        font: code.font,
+                    }
+                    moved := Affine::translate(token.at.x * cell.width, token.at.y * cell.height)
+                    self.walk(&.Text(text), transform.then(moved), Size {}, ops)?
             .Image(name, width, height, _) =>
                 size := self.picture(name)?.fit(width, height)
                 ops.push(.Image(self.picture(name)?.id, size.width, size.height, transform))
@@ -220,7 +254,7 @@ impl Resolver:
                 self.walk(&*child, transform, size, ops)?
                 ops.push(.PopLayer)
             .Named(child, id) =>
-                if self.found.is_none():
+                if self.found.is_none() || self.quiet > 0:
                     self.walk(&*child, transform, given, ops)?
                 else:
                     start := ops.len()
@@ -232,11 +266,28 @@ impl Resolver:
                     paint := paint_bounds(&ops.slice(start, ops.len()))
                         .unwrap_or(Rect { x: layout.x, y: layout.y })
                     let mut found = self.found.unwrap_or(Inspection { time: Time::zero() })
-                    if found.named.contains_key(name) && !found.repeated.contains(&name):
-                        found.repeated.push(name)
-                    found.named[name] = Placed { layout, paint }
+                    if self.effect > 0:
+                        if !found.named.contains_key(name):
+                            found.named[name] = Placed { layout, paint }
+                    else:
+                        if self.direct.contains(&name) && !found.repeated.contains(&name):
+                            found.repeated.push(name)
+                        self.direct.push(name)
+                        found.named[name] = Placed { layout, paint }
                     self.found = .Some(found)
-            .Shaded(shader) => self.shade(&shader, transform, given, ops)?
+            .Shaded(shader) =>
+                if self.found.is_some():
+                    let mut scratch: List[Op] = []
+                    self.effect += 1
+                    for input in shader.inputs:
+                        self.walk(&input, transform, given, &mut scratch)?
+                    self.effect -= 1
+                    self.quiet += 1
+                    shaded := self.shade(&shader, transform, given, ops)
+                    self.quiet -= 1
+                    shaded?
+                else:
+                    self.shade(&shader, transform, given, ops)?
             .Blended(child, blend) =>
                 ops.push(.PushBlend(blend))
                 self.walk(&*child, transform, given, ops)?
@@ -363,7 +414,14 @@ impl Resolver:
                 half := style.width / 2.0
                 .Ok(outline.bounds().grow(half, half, half, half))
             .Text(text) => .Ok(extent(&self.shape(&text)?, &text))
-            .Code(code) => .Ok(Rect { width: code.size.width, height: code.size.height })
+            .Code(code) =>
+                cell := self.cell(&code)?
+                .Ok(
+                    Rect {
+                        width: (code.columns * cell.width).max(code.min_width),
+                        height: code.lines * cell.height,
+                    },
+                )
             .Image(name, width, height, _) =>
                 size := self.picture(name)?.fit(width, height)
                 .Ok(Rect { width: size.width, height: size.height })
@@ -711,3 +769,35 @@ tests:
             match Resolver::new().resolve(&scene, Color::black()):
                 .Err(.Invalid(_, _)) => pass
                 _ => panic("expected Invalid")
+
+## How much `token` keeps after `code`'s focus ranges: 1 inside every
+## focused range (or with no focus), less outside.
+fn focus_factor(code: &CodeNode, token: &CodeToken) -> f64:
+    let kept = 1.0
+    for focus in code.focus:
+        if focus.amount <= 0.0:
+            continue
+        source := match focus.side:
+            .Before => code.before
+            .After => code.after
+        if (
+            token.side != focus.side
+            || !covered(source, focus.text, token.source_start, token.source_end)
+        ):
+            kept *= 1.0 - focus.dim * focus.amount
+    kept
+
+## Whether `[start, end)` lies inside an occurrence of `needle` in `source`.
+fn covered(source: string, needle: string, start: usize, end: usize) -> bool:
+    if needle.is_empty():
+        return false
+    let from = 0
+    while from + needle.len() <= source.len():
+        match source.slice(from, source.len()).find(needle):
+            .Some(at) =>
+                first := from + at
+                if start >= first && end <= first + needle.len():
+                    return true
+                from = first + needle.len()
+            .None => return false
+    false

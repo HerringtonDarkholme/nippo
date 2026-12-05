@@ -1,8 +1,9 @@
 ## Code walkthroughs: highlighted code, and morphs between two versions by
 ## token correspondence, prepared once.
 
+use pkg.geom.Point
 use pkg.style.Color
-use pkg.node.Node
+use pkg.node.{CodeNode, CodeToken, Node, Side}
 use pkg.prepare.{FontSet, PrepareError, Reading}
 
 @derive(Eq, Debug)
@@ -12,8 +13,9 @@ pub struct CodeStyle:
     pub theme: string
 
 impl CodeStyle:
+    ## Light text on a dark panel.
     pub fn dark(size: f64 = 32.0) -> CodeStyle:
-        panic("todo")
+        CodeStyle { size, background: Color { r: 0.063, g: 0.102, b: 0.176 }, theme: "dark" }
 
 ## How tokens of the two versions are matched.
 @derive(Eq, Debug)
@@ -43,19 +45,125 @@ pub struct CodeMorphPlan:
     pub matches: List[(usize, usize)]
     pub width: f64
     pub height: f64
+    style: CodeStyle
+    unmatched: Unmatched
+    from: List[Lexeme]
+    to: List[Lexeme]
+    ## Before tokens whose match was a tie broken by position.
+    ties: List[usize]
 
 impl CodeMorphPlan:
     ## 0 is exactly `before`, 1 exactly `after`. Returns code content, so
     ## `focus_source` still applies.
     pub fn sample(&self, progress: f64) -> Node:
-        panic("todo")
-    ## Tokens matched more than once, for `Check::unique_morph_matches`.
+        p := if progress < 0.0: 0.0 else if progress > 1.0: 1.0 else: progress
+        let mut tokens: List[CodeToken] = []
+        let mut kept_from: List[bool] = [for _ in self.from => false]
+        let mut kept_to: List[bool] = [for _ in self.to => false]
+        for (i, j) in self.matches:
+            kept_from[i] = true
+            kept_to[j] = true
+        # Leaving tokens first, so arriving and moving ones draw over them.
+        for i in 0..self.from.len():
+            if kept_from[i] || p >= 1.0:
+                continue
+            a := self.from[i]
+            out := clamp(1.0 - 2.0 * p)
+            lift := match self.unmatched:
+                .Slide => -0.6 * p
+                .Fade => 0.0
+            tokens.push(a.token(.Before, out, Point { x: a.column, y: a.line + lift }, a.color))
+        for (i, j) in self.matches:
+            a := self.from[i]
+            b := self.to[j]
+            side := if p < 0.5: Side.Before else: Side.After
+            spans := if p < 0.5: a else: b
+            at := Point {
+                x: a.column + (b.column - a.column) * p,
+                y: a.line + (b.line - a.line) * p,
+            }
+            tokens.push(
+                CodeToken {
+                    text: b.text,
+                    at,
+                    color: mix(a.color, b.color, p),
+                    side,
+                    source_start: spans.start,
+                    source_end: spans.end,
+                },
+            )
+        for j in 0..self.to.len():
+            if kept_to[j] || p <= 0.0:
+                continue
+            b := self.to[j]
+            arrive := clamp(2.0 * p - 1.0)
+            drop := match self.unmatched:
+                .Slide => 0.6 * (1.0 - p)
+                .Fade => 0.0
+            tokens.push(b.token(.After, arrive, Point { x: b.column, y: b.line + drop }, b.color))
+        let (columns_from, lines_from) = extent(&self.from)
+        let (columns_to, lines_to) = extent(&self.to)
+        .Code(
+            CodeNode {
+                tokens,
+                columns: columns_from.max(columns_to),
+                lines: lines_from.max(lines_to),
+                size: self.style.size,
+                min_width: self.width,
+                before: self.before,
+                after: self.after,
+            },
+        )
+
+    ## Tokens matched by a tie broken by position, for
+    ## `Check::unique_morph_matches`: before-token indices.
     pub fn ambiguous(&self) -> List[usize]:
-        panic("todo")
+        self.ties
+
+    ## Whether the ends are exactly the two sources: every token of each
+    ## side, in its place, at full opacity.
+    pub fn endpoints_match(&self) -> bool:
+        (
+            ends_at(self.sample(0.0), &self.from, .Before)
+            && ends_at(self.sample(1.0), &self.to, .After)
+        )
+
+    ## Before-token text, for messages.
+    pub fn before_token(&self, i: usize) -> string:
+        self.from[i].text
+
+fn ends_at(node: Node, lexemes: &List[Lexeme], side: Side) -> bool:
+    let .Code(code) = node else:
+        return false
+    shown := [for t in code.tokens if t.opacity > 0.0 => t]
+    if shown.len() != lexemes.len():
+        return false
+    for t in shown:
+        found := lexemes.any(fn(l): l.text == t.text && l.column == t.at.x && l.line == t.at.y)
+        if !found || t.side != side:
+            return false
+    true
 
 ## Highlighted code that doesn't morph.
 pub fn code(source: string, language: string, style: CodeStyle, width: f64 = 0.0) -> Node:
-    panic("todo")
+    lexemes := lex(source, language)
+    let (columns, lines) = extent(&lexemes)
+    .Code(
+        CodeNode {
+            tokens: [for l in lexemes => l.token(
+                .After,
+                1.0,
+                Point { x: l.column, y: l.line },
+                l.color,
+            )],
+            columns,
+            lines,
+            size: style.size,
+            min_width: width,
+            before: source,
+            after: source,
+        },
+    )
 
 pub fn prepare_code_morph!(
     before: string,
@@ -67,4 +175,337 @@ pub fn prepare_code_morph!(
     matching: CodeMatching = .TokensWithContext,
     unmatched: Unmatched = .Fade,
 ) -> Result[CodeMorphPlan, PrepareError] $ Reading:
-    panic("todo")
+    from := lex(before, language)
+    to := lex(after, language)
+    let (matches, ties) = match_tokens(&from, &to, matching)
+    let (_, lines_from) = extent(&from)
+    let (_, lines_to) = extent(&to)
+    .Ok(
+        CodeMorphPlan {
+            before,
+            after,
+            matches,
+            width,
+            height: lines_from.max(lines_to) * style.size * 1.5,
+            style,
+            unmatched,
+            from,
+            to,
+            ties,
+        },
+    )
+
+# ---------------------------------------------------------------- tokens
+
+## A token as read: its text, kind, grid place and source span.
+@derive(Eq, Debug)
+struct Lexeme:
+    text: string
+    kind: Kind
+    column: f64
+    line: f64
+    start: usize
+    end: usize
+    color: Color
+
+impl Lexeme:
+    fn token(&self, side: Side, opacity: f64, at: Point, color: Color) -> CodeToken:
+        CodeToken {
+            text: self.text,
+            at,
+            color,
+            opacity,
+            side,
+            source_start: self.start,
+            source_end: self.end,
+        }
+
+@derive(Eq, Debug)
+enum Kind:
+    Word
+    Keyword
+    Type
+    Call
+    Number
+    Text
+    Comment
+    Mark
+
+## Splits `source` into tokens with grid places. Spaces and newlines only
+## move the place; a tab is four columns.
+fn lex(source: string, language: string) -> List[Lexeme]:
+    chars := [for (at, c) in source.char_indices() => (at, c)]
+    let mut out: List[Lexeme] = []
+    let i = 0
+    let column = 0.0
+    let line = 0.0
+    while i < chars.len():
+        let (at, c) = chars[i]
+        if c == '\n':
+            line += 1.0
+            column = 0.0
+            i += 1
+            continue
+        if c == ' ':
+            column += 1.0
+            i += 1
+            continue
+        if c == '\t':
+            column += 4.0
+            i += 1
+            continue
+        let j = i + 1
+        let kind = Kind.Mark
+        if c.is_alphabetic() || c == '_':
+            while j < chars.len() && (chars[j]._1.is_alphanumeric() || chars[j]._1 == '_'):
+                j += 1
+            kind = .Word
+        else if c.is_ascii_digit():
+            while (
+                j < chars.len()
+                && (chars[j]._1.is_ascii_digit() || chars[j]._1 == '.' || chars[j]._1 == '_')
+            ):
+                j += 1
+            kind = .Number
+        else if c == '"' || c == '\'':
+            while j < chars.len() && chars[j]._1 != c && chars[j]._1 != '\n':
+                if chars[j]._1 == '\\':
+                    j += 1
+                j += 1
+            if j < chars.len() && chars[j]._1 == c:
+                j += 1
+            kind = .Text
+        else if (
+            c == '#' && language != "rust" && language != "ts"
+            || c == '/' && i + 1 < chars.len() && chars[i + 1]._1 == '/'
+        ):
+            while j < chars.len() && chars[j]._1 != '\n':
+                j += 1
+            kind = .Comment
+        else:
+            # Two-character operators stay together: `->`, `+=`, `==`...
+            if j < chars.len() && is_pair(c, chars[j]._1):
+                j += 1
+        end := if j < chars.len(): chars[j]._0 else: source.len()
+        text := source.slice(at, end)
+        if kind == .Word:
+            next := skip_spaces(&chars, j)
+            kind = if is_keyword(text, language):
+                .Keyword
+            else if next < chars.len() && chars[next]._1 == '(':
+                .Call
+            else if text.chars().next().unwrap_or('a').is_uppercase():
+                .Type
+            else:
+                .Word
+        out.push(Lexeme { text, kind, column, line, start: at, end, color: color_of(kind) })
+        column += f64(j - i)
+        i = j
+    out
+
+fn skip_spaces(chars: &List[(usize, char)], from: usize) -> usize:
+    let k = from
+    while k < chars.len() && chars[k]._1 == ' ':
+        k += 1
+    k
+
+fn is_pair(a: char, b: char) -> bool:
+    pair := "$a$b"
+    ["->", "=>", "+=", "-=", "*=", "/=", "==", "!=", "<=", ">=", "&&", "||", "::", ".."].contains(
+        &pair,
+    )
+
+fn is_keyword(word: string, language: string) -> bool:
+    common := [
+        "fn", "let", "mut", "for", "in", "while", "if", "else", "match", "return", "true", "false",
+        "pub", "use", "struct", "enum", "impl", "trait", "break", "continue",
+    ]
+    extra := match language:
+        "python" =>
+            [
+                "def", "class", "import", "from", "None", "True", "False", "and", "or", "not",
+                "lambda", "yield", "with", "as",
+            ]
+        "ts" =>
+            [
+                "function",
+                "const",
+                "var",
+                "class",
+                "import",
+                "export",
+                "from",
+                "new",
+                "this",
+                "null",
+                "undefined",
+                "async",
+                "await",
+                "of",
+            ]
+        "rust" =>
+            [
+                "const", "static", "mod", "self", "Self", "where", "async", "await", "move", "ref",
+                "dyn", "loop",
+            ]
+        _ => ["void", "box", "tests", "it", "pass", "is"]
+    common.contains(&word) || extra.contains(&word)
+
+fn color_of(kind: Kind) -> Color:
+    match kind:
+        .Keyword => hex(0xc792ea)
+        .Type => hex(0xffcb6b)
+        .Call => hex(0x82aaff)
+        .Number => hex(0xf78c6c)
+        .Text => hex(0xc3e88d)
+        .Comment => hex(0x637777)
+        .Mark => hex(0x89ddff)
+        .Word => hex(0xd6deeb)
+
+fn hex(rgb: i64) -> Color:
+    Color {
+        r: f64((rgb >> 16) & 255) / 255.0,
+        g: f64((rgb >> 8) & 255) / 255.0,
+        b: f64(rgb & 255) / 255.0,
+    }
+
+## The grid cells `lexemes` cover: widest line in columns, and lines.
+fn extent(lexemes: &List[Lexeme]) -> (f64, f64):
+    let columns = 0.0
+    let lines = 0.0
+    for l in lexemes:
+        columns = columns.max(l.column + f64(l.text.chars().count()))
+        lines = lines.max(l.line + 1.0)
+    (columns, lines)
+
+fn mix(a: Color, b: Color, t: f64) -> Color:
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+
+fn clamp(v: f64) -> f64:
+    if v < 0.0: 0.0 else if v > 1.0: 1.0 else: v
+
+# ---------------------------------------------------------------- matching
+
+## Matches tokens one to one. First the longest common subsequence of
+## texts, which keeps order; then, for tokens that moved, the same text
+## with the most matching neighbours, ties broken by nearest position.
+fn match_tokens(
+    from: &List[Lexeme],
+    to: &List[Lexeme],
+    matching: CodeMatching,
+) -> (List[(usize, usize)], List[usize]):
+    n := from.len()
+    m := to.len()
+    # lcs[i][j]: the longest common subsequence of from[i..] and to[j..].
+    let mut lcs: List[List[usize]] = [for _ in 0..(n + 1) => [for _ in 0..(m + 1) => 0]]
+    let i = n
+    while i > 0:
+        i -= 1
+        let j = m
+        while j > 0:
+            j -= 1
+            lcs[i][j] = if from[i].text == to[j].text:
+                lcs[i + 1][j + 1] + 1
+            else if lcs[i + 1][j] >= lcs[i][j + 1]:
+                lcs[i + 1][j]
+            else:
+                lcs[i][j + 1]
+    let mut pairs: List[(usize, usize)] = []
+    let mut used_from: List[bool] = [for _ in 0..n => false]
+    let mut used_to: List[bool] = [for _ in 0..m => false]
+    let a = 0
+    let b = 0
+    while a < n && b < m:
+        if from[a].text == to[b].text:
+            pairs.push((a, b))
+            used_from[a] = true
+            used_to[b] = true
+            a += 1
+            b += 1
+        else if lcs[a + 1][b] >= lcs[a][b + 1]:
+            a += 1
+        else:
+            b += 1
+    let mut ties: List[usize] = []
+    for x in 0..n:
+        if used_from[x] || from[x].kind == .Mark:
+            continue
+        let best: usize? = .None
+        let best_score = -1
+        let best_distance = 0.0
+        let tied = false
+        for y in 0..m:
+            if used_to[y] || to[y].text != from[x].text:
+                continue
+            score := match matching:
+                .TokensWithContext => context(from, to, x, y)
+                .Tokens => 0
+            distance := (
+                (from[x].line - to[y].line).abs() * 100.0
+                + (from[x].column - to[y].column).abs()
+            )
+            if score > best_score || score == best_score && distance < best_distance:
+                tied = score == best_score
+                best = .Some(y)
+                best_score = score
+                best_distance = distance
+            else if score == best_score:
+                tied = true
+        match best:
+            .Some(y) =>
+                pairs.push((x, y))
+                used_from[x] = true
+                used_to[y] = true
+                if tied:
+                    ties.push(x)
+            .None => pass
+    (pairs, ties)
+
+## How many of a token's neighbours match across the versions.
+fn context(from: &List[Lexeme], to: &List[Lexeme], x: usize, y: usize) -> i64:
+    let score = 0
+    if x > 0 && y > 0 && from[x - 1].text == to[y - 1].text:
+        score += 1
+    if x + 1 < from.len() && y + 1 < to.len() && from[x + 1].text == to[y + 1].text:
+        score += 1
+    score
+
+tests:
+    it("reads tokens with grid places and kinds"):
+        tokens := lex("fn total(items):\n    sum += 1", "hd")
+        assert_equal(
+            [for t in tokens => t.text],
+            ["fn", "total", "(", "items", ")", ":", "sum", "+=", "1"],
+        )
+        assert_equal(tokens[0].kind, Kind.Keyword)
+        assert_equal(tokens[1].kind, Kind.Call)
+        assert_equal(tokens[6].column, 4.0)
+        assert_equal(tokens[6].line, 1.0)
+
+    it("matches unchanged tokens in order and moved ones by context"):
+        from := lex("a b c", "hd")
+        to := lex("c a b", "hd")
+        let (pairs, _) = match_tokens(&from, &to, .TokensWithContext)
+        assert_equal(pairs.len(), 3)
+
+    it("starts exactly at before and ends exactly at after"):
+        plan := CodeMorphPlan {
+            before: "let x = 1",
+            after: "let y = x + 1",
+            matches: [],
+            width: 0.0,
+            height: 0.0,
+            style: CodeStyle::dark(),
+            unmatched: .Fade,
+            from: lex("let x = 1", "hd"),
+            to: lex("let y = x + 1", "hd"),
+            ties: [],
+        }
+        let (matches, ties) = match_tokens(&plan.from, &plan.to, .TokensWithContext)
+        full := CodeMorphPlan { ...plan, matches, ties }
+        assert(full.endpoints_match())

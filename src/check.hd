@@ -240,6 +240,31 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding]:
                         )
                         break
                     .None => pass
+        .MorphEndpointsEqualSources(plan) =>
+            if !plan.endpoints_match():
+                out.push(
+                    Finding {
+                        severity: .Error,
+                        check: "morph endpoints equal sources",
+                        time: .None,
+                        expected: "progress 0 to show exactly the before code and 1 the after code",
+                        actual: "an end differs",
+                        fix: "prepare the morph again from the two sources",
+                    },
+                )
+        .UniqueMorphMatches(plan) =>
+            for i in plan.ambiguous():
+                out.push(
+                    Finding {
+                        severity: .Warning,
+                        check: "unique morph matches",
+                        id: plan.before_token(i),
+                        time: .None,
+                        expected: "one best match for \"${plan.before_token(i)}\"",
+                        actual: "several equally good; the nearest was used",
+                        fix: "check the morph looks right, or rename one of the repeated tokens",
+                    },
+                )
         other =>
             out.push(
                 Finding {

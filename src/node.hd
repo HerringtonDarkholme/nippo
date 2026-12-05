@@ -110,12 +110,22 @@ pub enum Select:
 
 # ---------------------------------------------------------------- code
 
-## Code that keeps its tokens and their source spans.
+## Code that keeps its tokens and their source spans. Tokens sit on a
+## monospace grid: `at` is `column, line`, and the resolver turns cells
+## into units with the font's own advance and a line height of 1.5 em.
 @derive(Eq, Debug)
 pub struct CodeNode:
-    ## Laid-out tokens: text, position, color, opacity, source span.
     pub tokens: List[CodeToken]
-    pub size: Size
+    ## The grid's extent in cells: the widest line, and how many lines.
+    pub columns: f64
+    pub lines: f64
+    pub size: f64
+    pub font: string = "monospace"
+    ## The layout box is at least this wide, in units.
+    pub min_width: f64 = 0.0
+    ## The sources the tokens' spans index into.
+    pub before: string
+    pub after: string
     pub focus: List[Focus] = []
 
 @derive(Eq, Debug)
@@ -124,6 +134,8 @@ pub struct CodeToken:
     pub at: Point
     pub color: Color
     pub opacity: f64 = 1.0
+    ## Which source the span is in.
+    pub side: Side = .After
     pub source_start: usize
     pub source_end: usize
 
@@ -433,8 +445,31 @@ impl Node:
         opacity: f64 = 1.0,
     ) -> Node:
         self.treat_text(.StyleWords(select, scale, color, opacity))
+    ## Emphasizes the code in `text` (found in the `side` source): every
+    ## other token dims by `dim * amount`. Reaches code through wrappers
+    ## with one child, as `style_words` reaches text.
     pub fn focus_source(self, side: Side, text: string, amount: f64, dim: f64 = 0.35) -> Node:
-        panic("todo")
+        focus := Focus { side, text, amount, dim }
+        match self:
+            .Code(code) => .Code(CodeNode { ...code, focus: [code.focus..., focus] })
+            .Pad(child, insets) => .Pad(box((*child).focus_source(side, text, amount, dim)), insets)
+            .Grow(child, factor) =>
+                .Grow(box((*child).focus_source(side, text, amount, dim)), factor)
+            .Behind(child, backdrop) =>
+                .Behind(box((*child).focus_source(side, text, amount, dim)), backdrop)
+            .Named(child, id) => .Named(box((*child).focus_source(side, text, amount, dim)), id)
+            .Group(children, opacity, transform, centered) if children.len() == 1 =>
+                .Group(
+                    [children[0].focus_source(side, text, amount, dim)],
+                    opacity,
+                    transform,
+                    centered,
+                )
+            _ =>
+                .Invalid(
+                    "focus_source found no code to focus",
+                    "call it on a code node or its wrapper",
+                )
 
     ## Adds `treatment` to the text this node holds, reaching it through
     ## wrappers with one child; past an image operation, an `Invalid` node.
