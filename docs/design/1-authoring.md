@@ -77,7 +77,7 @@ An author uses a polished component, adjusts typed inputs, composes more operati
 2. `video(props, prepared)` builds a pure `Video`: target, rate, duration, fonts, background, a scene function, audio and checks.
 3. The runner samples the scene, resolves layout, renders and exports. Scene functions never touch the network, and repeated or shuffled samples don't advance hidden state.
 
-`FontSet::bundled()` is a pure embedded manifest for pinned regular, bold and monospace fonts, loaded during preparation; there is no implicit system-font lookup.
+A project brings its own fonts, by path (`Project.fonts`, a `FontSet`); `FontSet::bundled()` is the library's defaults, Inter and JetBrains Mono. Fonts are loaded from files before preparation; there is no implicit system-font lookup, so a render doesn't depend on what the machine has installed.
 
 Prepared results are tied to their input props and configuration. Changing narrated text or morph sources requires preparing again; changing only the output target can reuse compatible assets.
 

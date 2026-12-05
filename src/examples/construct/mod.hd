@@ -16,7 +16,7 @@
 
 use pkg.prelude.{Check, Clip, ColorPipeline, FontSet, PrepareError, Rate, Target, Video, hex, ms}
 use pkg.loudness.Loudness
-use pkg.prepare.{AudioClip, Preparing, register_fonts}
+use pkg.prepare.{AudioClip, Preparing}
 use pkg.examples.construct.kit
 use pkg.examples.construct.data
 use pkg.examples.construct.depth
@@ -42,9 +42,6 @@ pub struct Prepared:
     pub finale: finale.Assets
 
 pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
-    # The film's display face first: the wordmarks are outlined from it
-    # while preparing.
-    _ := register_fonts!(&kit.fonts())?
     .Ok(
         Prepared {
             score: score.score(),
@@ -59,6 +56,10 @@ pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
             finale: finale.prepare!()?,
         },
     )
+
+## The film's fonts: the bundled set and its own Figtree.
+pub fn fonts() -> FontSet:
+    kit.fonts()
 
 ## The nine scenes, cut end to end on bar lines (6, 8, 6, 6, 6, 4, 6, 8, 8 s).
 ## Transitions happen inside the outgoing scene, so every join is a cut.

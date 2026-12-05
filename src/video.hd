@@ -195,3 +195,7 @@ pub struct Project:
     pub name: string
     pub about: string
     pub build: fn!() -> Result[List[Video], PrepareError] $ Preparing
+    ## The fonts its text uses: any font files, by path. The CLI hands them
+    ## to the shaper before `build` runs, so text measured or outlined
+    ## while preparing uses them too.
+    pub fonts: FontSet = FontSet::bundled()

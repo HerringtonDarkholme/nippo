@@ -98,14 +98,14 @@ pub fn main!(
     let .Some(project) = find(options.name) else:
         eprintln("nippo: no project called \"${options.name}\"; `nippo list` names them")
         return ExitCode(2)
-    # The bundled fonts go to the shaper first, so text measured while
-    # preparing (particle assemblies) matches the render.
+    # The project's fonts go to the shaper first, so text measured or
+    # outlined while preparing matches the render.
     built := $.with(
         AssetRead=box(FsAssets { root: "." }),
         Speech=box(RecordedSpeech { root: options.speech }),
         Typesetter=box(RetainedMath { root: "math" }),
     ):
-        match register_fonts!(&FontSet::bundled()):
+        match register_fonts!(&project.fonts):
             .Ok(_) => (project.build)!()
             .Err(error) => .Err(error)
     videos := match built:
@@ -116,7 +116,7 @@ pub fn main!(
     let .Some(video) = videos.get(options.variant) else:
         eprintln("nippo: ${project.name} has ${videos.len()} videos")
         return ExitCode(2)
-    if video.fonts != FontSet::bundled():
+    if video.fonts != project.fonts:
         registered := $.with(AssetRead=box(FsAssets { root: "." })):
             register_fonts!(&video.fonts)
         match registered:

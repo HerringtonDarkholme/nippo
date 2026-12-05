@@ -8,7 +8,7 @@
 use std.crypto.sha256.sha256
 use std.encoding.{Deserialize, Serialize}
 use std.encoding.json.decode
-use std.fs.{FsRead, read_bytes}
+use std.fs.{FsRead, FsWrite, MemoryFs, create_dir_all, read_bytes, write_bytes}
 use std.http.Http
 use std.path.Path
 use pkg.math.Typesetter
@@ -133,13 +133,15 @@ pub struct Provenance:
 pub struct FontSet:
     pub faces: List[FontFace]
 
-## One font file: its family name, the file under the asset root, and
-## its SHA-256. A variable font covers every weight with one face.
+## One font file: the family name inside it (what text names), its path
+## (relative to the asset root, or absolute), and optionally its SHA-256,
+## which pins it: a changed file then fails to load. A variable font
+## covers every weight with one face.
 @derive(Eq, Debug)
 pub struct FontFace:
     pub family: string
     pub path: string
-    pub hash: string
+    pub hash: string = ""
 
 impl FontSet:
     ## Inter and JetBrains Mono, from `fonts/`, pinned by hash, so a render
@@ -160,6 +162,10 @@ impl FontSet:
                 },
             ],
         }
+
+    ## Only `faces`, without the bundled ones.
+    pub fn of(faces: List[FontFace]) -> FontSet:
+        FontSet { faces }
 
     ## Another font file after these.
     pub fn with(self, face: FontFace) -> FontSet:
@@ -443,3 +449,14 @@ tests:
         let jpeg: List[u8] = [255, 216, 255, 224, 0, 4, 0, 0, 255, 192, 0, 17, 8, 1, 14, 1, 224, 3]
         assert_equal(image_size(&jpeg), .Some((480u32, 270u32)))
         assert_equal(image_size(&[0u8, 1, 2]), .None)
+
+    it("loads a face from any path, pinned or not"):
+        fs := MemoryFs::new()
+        mine := "/Users/me/Fonts/Mine.otf"
+        $.with(FsWrite=fs, FsRead=fs, AssetRead=box(FsAssets { root: "." })):
+            assert(create_dir_all!(Path("/Users/me/Fonts")).is_ok())
+            assert(write_bytes!(Path(mine), [1u8, 2, 3]).is_ok())
+            unpinned := FontSet::of([FontFace { family: "Mine", path: mine }])
+            assert_equal(load_fonts!(unpinned), .Ok([[1u8, 2, 3]]))
+            pinned := FontSet::of([FontFace { family: "Mine", path: mine, hash: sha256([9u8]).to_hex() }])
+            assert(load_fonts!(pinned).is_err())

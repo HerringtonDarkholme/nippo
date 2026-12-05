@@ -120,6 +120,7 @@ pub fn projects() -> List[Project]:
             name: "construct",
             about: "Particle Construct: the 58 s film from the design spec, particles becoming forms",
             build: build_construct,
+            fonts: construct.fonts(),
         },
         Project {
             name: "construct-source",

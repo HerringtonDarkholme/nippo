@@ -12,8 +12,8 @@ use pkg.prepare.{FontFace, FontSet}
 use pkg.time.{Ease, now}
 
 ## The film's face, as the scene designs set it: Figtree, a geometric
-## sans, bundled under the SIL Open Font License (fonts/Figtree-LICENSE.txt).
-## Code stays in JetBrains Mono.
+## sans the film brings itself (assets/construct/fonts, SIL Open Font
+## License). Code stays in the bundled JetBrains Mono.
 pub let DISPLAY: string = "Figtree"
 
 ## The film's fonts: the bundled set and Figtree.
@@ -21,7 +21,7 @@ pub fn fonts() -> FontSet:
     FontSet::bundled().with(
         FontFace {
             family: DISPLAY,
-            path: "fonts/FigtreeVariable.ttf",
+            path: "assets/construct/fonts/Figtree.ttf",
             hash: "26ad3db9b31ff7dde67a91ff515d022d2f495cd506590699cf264f0bfe6fb714",
         },
     )
