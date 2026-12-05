@@ -32,7 +32,9 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 - Shot packs: `pkg.solid` meshes (extruded outlines with holes, lathed profiles, painted corners), fitted framing and a lit material, over a geometry draw with depth and 4× multisampling. `products` turns a labeled bottle and swings in an extruded title at 259–281 fps, encoder-bound. Its delivery check found textures drawn by geometry going stale in Vello's copy: particles had shown old frames since they landed (`fx-particles` 2.67 levels off at 22 s); draws now mark their targets changed.
 
-All twenty-five projects render and pass their checks.
+- The `showcase`: every part of nippo in 42 s, seven scenes cut on the bars of a 120 BPM score written with `pkg.synth`, with beat-reactive parts driven by the same notes. It delivers at -13.9 LUFS with a -1.1 dBFS peak and renders at 38–60 fps, GPU-bound under a full-frame film finish.
+
+All twenty-six projects render and pass their checks.
 
 ## In progress
 

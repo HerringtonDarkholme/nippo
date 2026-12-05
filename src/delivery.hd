@@ -21,6 +21,10 @@ pub struct Leveling:
     ## The peak ceiling in dBFS, when the gain would cross it.
     pub limit: f64?
 
+## Decibels kept between a limiter and the peak ceiling, for the lossy
+## encoder's overshoot.
+pub let CODEC_HEADROOM: f64 = 1.0
+
 ## The gain `video` needs for `target`, from its mixed sound.
 pub fn leveling!(video: &Video, target: Loudness) -> Result[Leveling, string] $ Media:
     mixed := program!(video)?
@@ -28,8 +32,56 @@ pub fn leveling!(video: &Video, target: Loudness) -> Result[Leveling, string] $ 
     if measured <= -199.0:
         return .Err("the sound is silent or shorter than 400 ms; there's no loudness to set")
     gain := target.target - measured
-    let limit: f64? = if peak(&mixed) + gain > target.peak: .Some(target.peak) else: .None
-    .Ok(Leveling { measured, gain_db: gain, limit })
+    # The encoder's lossy sound can overshoot the samples it was given
+    # (AAC by about half a dB on sharp transients), so the limiter holds
+    # the ceiling less a margin.
+    ceiling := target.peak - CODEC_HEADROOM
+    if peak(&mixed) + gain <= ceiling:
+        return .Ok(Leveling { measured, gain_db: gain, limit: .None })
+    # The limiter takes loudness off the peaks it holds; measure that with
+    # the ceiling applied and make it up, a few times, as it converges.
+    let more = gain
+    for _ in 0..4:
+        short := target.target - integrated(&held(&mixed, more, ceiling))
+        if short.abs() < 0.05:
+            break
+        more += short
+    .Ok(Leveling { measured, gain_db: more, limit: .Some(ceiling) })
+
+## `samples` at `gain_db` through a limiter like the encoder's
+## (`alimiter`: 5 ms lookahead, 50 ms release) holding `ceiling` dBFS:
+## near enough to measure the loudness it leaves.
+fn held(samples: &List[f32], gain_db: f64, ceiling: f64) -> List[f32]:
+    g := 10.0 ** (gain_db / 20.0)
+    top := 10.0 ** (ceiling / 20.0)
+    n := samples.len()
+    # The gain each sample needs on its own.
+    need := [for s in samples => (top / (f64(s) * g).abs().max(1e-9)).min(1.0)]
+    # The least of it over the lookahead, by a sliding minimum.
+    window := usize(0.005 * RATE)
+    let mut ahead: List[f64] = [for _ in 0..n => 1.0]
+    let mut queue: List[usize] = []
+    let head = 0
+    for i in 0..(n + window):
+        if i < n:
+            while queue.len() > head && need[queue[queue.len() - 1]] >= need[i]:
+                _ := queue.pop()
+            queue.push(i)
+        if i >= window:
+            at := i - window
+            while queue[head] < at:
+                head += 1
+            ahead[at] = need[queue[head]]
+    # Instant attack, exponential release.
+    release := 1.0 - (-1.0 / (0.05 * RATE)).exp()
+    let level = 1.0
+    let mut out: List[f32] = []
+    for i in 0..n:
+        level = if ahead[i] < level: ahead[i] else: level + (1.0 - level) * release
+        if level > ahead[i]:
+            level = ahead[i]
+        out.push(f32(f64(samples[i]) * g * level))
+    out
 
 ## The video's sound mixed as the encoder will, mono 48 kHz, as long as
 ## the picture.

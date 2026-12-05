@@ -11,6 +11,7 @@ use pkg.examples.kinetic
 use pkg.examples.gate
 use pkg.examples.explainer
 use pkg.examples.sentence
+use pkg.examples.showcase
 use pkg.examples.transitions
 use pkg.examples.costs
 use pkg.examples.overlay
@@ -106,6 +107,11 @@ pub fn projects() -> List[Project]:
             name: "gate",
             about: "the integration gate: one title through the whole model",
             build: build_gate,
+        },
+        Project {
+            name: "showcase",
+            about: "every part of nippo in one piece, cut to a score written in code",
+            build: build_showcase,
         },
         Project {
             name: "wall",
@@ -227,3 +233,6 @@ fn build_products!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_wall!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([wall.video(wall.prepare!()?)])
+
+fn build_showcase!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([showcase.video(showcase.prepare!()?)])

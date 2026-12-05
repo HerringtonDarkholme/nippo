@@ -137,6 +137,8 @@ The recipe behind `sample` is ordinary hd over `dots`, so a variation such as pe
 
 A liquid neon reveal composes shaped words, staggered progress, an organic mask, a bright boundary rim, glow and settling motion. Changing selection, mask or treatment should produce a new look without another native effect implementation. These are image/motion recipes, not promises of fluid simulation.
 
+**Looks at rest are the node itself.** A reveal or flip at 0 or 1 returns the node (or nothing) instead of resampling it, so finished text stays sharp and costs no pass.
+
 **Glass (built):** `glass(backdrop, shape: Outline, frost, refraction, bevel, shine, sheen, tint, light_x, light_y)` in `pkg.surface`. It clips the backdrop to the panel's bounds grown by 1.5 × frost + refraction, blurs that, and bends it along the slope of the panel's softened edge. The rim catches light from one side and shades on the other. Draw the backdrop, then the glass, then the label (`surfaces`).
 
 **Patterns (built):** `pkg.patterns` has `grid`, `ring` and `along(outline)`, which place `item(i)` copies. Items take any requirement row, so they can animate. `scatter(count, w, h, gap, seed)` gives stable seeded points; `spread(points, origin)` gives distance fractions for outward cascades. `Outline.point_at(fraction)` gives position and heading by length.

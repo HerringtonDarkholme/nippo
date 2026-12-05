@@ -127,7 +127,11 @@ fn kernel(p: vec2<f32>) -> vec4<f32> {
 ## One bright band across the source, kept to its alpha. Identity at 0 and
 ## 1. `width` is a fraction of the source's width; `slant` tilts the band.
 pub fn light_sweep(progress: f64, strength: f64, width: f64 = 0.16, slant: f64 = 0.3) -> Look:
-    fn(node: Node) -> Node: node.shade(SWEEP, params=[progress, strength, width, slant])
+    fn(node: Node) -> Node:
+        if progress <= 0.0 || progress >= 1.0:
+            node
+        else:
+            node.shade(SWEEP, params=[progress, strength, width, slant])
 
 # ---------------------------------------------------------------- space
 
@@ -176,7 +180,14 @@ fn edge_code(edge: Edge) -> f64:
 ## The source swinging into view about its `from` edge, in perspective.
 ## Invisible at 0, the exact source at 1; its layout box doesn't change.
 pub fn card_flip(progress: f64, from: Edge = .Left) -> Look:
-    fn(node: Node) -> Node: node.shade(FLIP, params=[progress, edge_code(from)])
+    # At rest the node itself: resampling it would soften it, and cost a pass.
+    fn(node: Node) -> Node:
+        if progress <= 0.0:
+            group([])
+        else if progress >= 1.0:
+            node
+        else:
+            node.shade(FLIP, params=[progress, edge_code(from)])
 
 # ---------------------------------------------------------------- reveals
 
