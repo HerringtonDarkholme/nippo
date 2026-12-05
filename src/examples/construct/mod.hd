@@ -18,6 +18,8 @@ use pkg.prelude.{Check, Clip, ColorPipeline, FontSet, PrepareError, Rate, Target
 use pkg.loudness.Loudness
 use pkg.prepare.{AudioClip, Preparing}
 use pkg.examples.construct.kit
+## The film's light, shared with its source clip.
+pub use pkg.examples.construct.{light}
 use pkg.examples.construct.data
 use pkg.examples.construct.depth
 use pkg.examples.construct.finale

@@ -1,64 +1,81 @@
-## Scene 04, Surfaces and sound (design spec §4, "04"). Times are milliseconds
-## from the scene's start.
+## Scene 04, Surfaces and sound (design spec §4, "04"; art direction
+## docs/design/showcase/scene-04-surfaces.jpg). Times are milliseconds from
+## the scene's start.
 ##
-## A blue-to-lime ribbon moves across the Ink; a glass panel over it
-## frosts and bends it at its rim; twelve bars inside count the kicks. The
-## kick's analytic envelope (`score.pulse`) drives the panel's scale, blur,
-## bend and rim, and the bars. A Paper burn from the right hands over to
-## Scene 05.
+## A broad grainy sheet of light sweeps up from the lower left, blue, and
+## leaves at the top right, lime. A frosted glass card over it, its rim
+## lit blue to lime, shows the sheet blurred and brightened as a diagonal
+## streak; nine glowing bars inside grow from a dot to tall and pulse with
+## the kick's analytic envelope (`score.pulse`), as do the card's scale,
+## frost and rim. A Paper burn from the right hands over to Scene 05.
+##
+## The spec's score label and "Motion has rhythm." line are not in the art
+## direction, and are dropped; so are its twelve equal bars, for the
+## design's nine rising ones.
 
-use pkg.prelude.{Child, Color, Drawing, Point, PrepareError}
+use pkg.prelude.{Child, Color, Drawing, Point, PrepareError, Rect}
 use pkg.geom.ellipse
 use pkg.looks.blur
-use pkg.node.{Build, Node, add, group, path, rect}
+use pkg.node.{Build, Node, add, group, path}
 use pkg.prepare.Preparing
-use pkg.style.{Paint, Stop}
+use pkg.style.Stop
 use pkg.examples.construct.kit
+use pkg.examples.construct.light
+use pkg.examples.construct.light.{Ribbon}
 use pkg.examples.construct.score
 
-## What this scene prepares once: each beat bar's reach, `30 + 42 h(j, 0)`.
+# The card, from the design: (629, 330) to (1731, 896), radius 32.
+CARD_X := 1180.0
+CARD_Y := 613.0
+CARD_HW := 551.0
+CARD_HH := 283.0
+CARD_R := 32.0
+
+# The bars: nine, 99 px apart from x 798, standing on y 824, growing from
+# a dot to 144 px tall, as the design draws them at rest.
+BARS := 9
+BAR_X := 798.0
+BAR_STEP := 99.0
+BAR_BASE := 824.0
+BAR_HEIGHTS := [5.0, 14.0, 28.0, 41.0, 55.0, 69.0, 90.0, 113.0, 144.0]
+
+## What this scene prepares once: nothing; the type is the kit's.
 pub struct Assets:
-    pub reach: List[f64]
+    pub ready: bool
 
 pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
-    .Ok(Assets { reach: [for j in 0..12 => 30.0 + 42.0 * kit.h(kit.seed(4), u64(j), 0)] })
+    .Ok(Assets { ready: true })
 
-# The ground and the ribbon, one opaque kernel: Ink with its vignette, the
-# ribbon over it (centre `700 − 260q + 90 sin(2πq − 0.8τ)`, half-width
-# `110 + 70 sin²(πq)`, a gaussian cross-section of 0.55 times
-# `param(3)`), and a fixed faint grain. `param(0..1)` place the node's
-# origin on the canvas, `param(2)` is τ in seconds.
-let RIBBON: string = """
-fn kernel(p: vec2<f32>) -> vec4<f32> {
-    let at = unit(p) + vec2<f32>(param(0), param(1));
-    let q = at.x / 1920.0;
-    let center = 700.0 - 260.0 * q + 90.0 * sin(6.2831853 * q - 0.8 * param(2));
-    let s = sin(3.1415927 * q);
-    let k = (at.y - center) / (110.0 + 70.0 * s * s);
-    let a = clamp(0.55 * exp(-k * k) * param(3), 0.0, 1.0);
-    let blue = vec3<f32>(0.4824, 0.5804, 0.9373);
-    let white = vec3<f32>(0.9569, 0.9647, 0.9373);
-    let lime = vec3<f32>(0.7725, 0.9569, 0.4039);
-    var paint = mix(blue, white, clamp(q / 0.55, 0.0, 1.0));
-    if q > 0.55 { paint = mix(white, lime, clamp((q - 0.55) / 0.45, 0.0, 1.0)); }
-    let r = length(at - vec2<f32>(960.0, 540.0)) / 1100.0;
-    let shade = 0.08 * clamp((r - 0.55) / 0.45, 0.0, 1.0);
-    // Composited as the other scenes' paint is, in display (sRGB) values.
-    var c = vec3<f32>(0.0431, 0.0627, 0.0902) * (1.0 - shade);
-    c = mix(c, paint, a);
-    let grain = fract(sin(dot(floor(at), vec2<f32>(12.9898, 78.233))) * 43758.547);
-    c = working(mix(c, vec3<f32>(grain), 0.006));
-    return vec4<f32>(c, 1.0);
+## The headline as the design sets it: heavier and larger than the kit's.
+fn headline_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 800.0, size: 130.0, tracking: -2.0, leading: 140.0 }
+
+# The light ramp of `light.hd`, for the card's rim.
+let RAMP: string = """
+fn ramp(h: f32) -> vec3<f32> {
+    let blue = vec3<f32>(0.20, 0.42, 1.00);
+    let cyan = vec3<f32>(0.22, 0.78, 0.95);
+    let lime = vec3<f32>(0.62, 1.00, 0.22);
+    if h < 0.5 { return mix(blue, cyan, h * 2.0); }
+    return mix(cyan, lime, h * 2.0 - 1.0);
+}
+
+fn grain_hash(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
 }
 """
 
-# The glass over its frosted backdrop (input 0). A rounded rectangle at
-# centre `param(0..1)`, half-size `param(2..3)`, radius `param(4)`, as a
-# signed distance d. Inside, the backdrop bends along the edge normal by
-# `param(5) exp(−|d|/12)`, takes a 0.06 White tint, a 2 px rim at
-# `param(6)` and a 1 px top-left bevel at 0.35. Outside, its shadow: the
-# card 16 down, gaussian sigma 18 at 0.25. All at opacity `param(7)`.
-let GLASS: string = """
+# The glass over the frosted light behind it (input 0: Ink with the
+# light added, blurred). A rounded rectangle at centre `param(0..1)`, half-size
+# `param(2..3)`, radius `param(4)`, as a signed distance d. Inside: a
+# frosted tint lifted off the Ink, the light behind brightened by
+# `param(8)` and bent along the edge normal by `param(5) exp(−|d|/12)`,
+# and fine grain. On the edge: a rim lit blue to lime across the card,
+# brighter to the right, at `param(6)`, with a glow outside it. Below:
+# the card's soft shadow. All at opacity `param(7)`.
+let GLASS: string = (
+    RAMP
+    + """
 fn card(q: vec2<f32>) -> f32 {
     let r = param(4);
     let d = abs(q - vec2<f32>(param(0), param(1))) - vec2<f32>(param(2), param(3)) + vec2<f32>(r);
@@ -69,32 +86,155 @@ fn kernel(p: vec2<f32>) -> vec4<f32> {
     let q = unit(p);
     let d = card(q);
     let inside = clamp(0.5 - d * SCALE, 0.0, 1.0);
-    let below = card(q - vec2<f32>(0.0, 16.0));
-    let shadow = 0.125 * (1.0 - tanh(0.8505 * below / 18.0)) * (1.0 - inside);
-    var out = vec4<f32>(0.0, 0.0, 0.0, shadow);
+    let below = card(q - vec2<f32>(0.0, 18.0));
+    let shadow = 0.22 * (1.0 - smoothstep(-20.0, 36.0, below)) * (1.0 - inside);
+    let across = clamp((q.x - param(0) + param(2)) / (2.0 * param(2)), 0.0, 1.0);
+    let down = clamp((q.y - param(1) + param(3)) / (2.0 * param(3)), 0.0, 1.0);
+    // The rim: a 2 px line and its glow, both ways, brightest top right.
+    let hue = ramp(clamp(across * 1.1 - 0.05, 0.0, 1.0));
+    let strength = param(6) * (0.6 + 0.9 * across * across + 0.4 * (1.0 - down) * across);
+    let line = exp(-pow((d + 1.2) / 1.1, 2.0));
+    let glow = 0.55 * (1.0 - 0.6 * down) * exp(-max(d, 0.0) / 12.0) * smoothstep(-3.0, 0.0, d) + 0.22 * exp(min(d, 0.0) / 14.0);
+    let rim = hue * strength * (glow + 0.9 * line) + vec3<f32>(0.7) * strength * line * 0.5;
+    var rgb = rim;
     if inside > 0.0 {
         let e = vec2<f32>(1.0, 0.0);
         let n = normalize(vec2<f32>(card(q + e.xy) - card(q - e.xy), card(q + e.yx) - card(q - e.yx)) + vec2<f32>(1e-6));
         let bend = param(5) * exp(-abs(d) / 12.0);
         let seen = source(p - n * bend * SCALE);
-        let white = vec3<f32>(0.9569, 0.9647, 0.9373);
-        // Tinted and lit in display values, as the rest of the frame is painted.
-        var c = mix(display(seen.rgb / max(seen.a, 0.0001)), white, 0.06);
-        let rim = clamp(1.5 - abs(d + 1.0) * SCALE, 0.0, 1.0);
-        c = mix(c, white, rim * param(6));
-        let facing = clamp(dot(n, vec2<f32>(-0.7071, -0.7071)), 0.0, 1.0);
-        let bevel = clamp(1.0 - abs(d + 2.5) * SCALE, 0.0, 1.0) * facing;
-        c = mix(c, white, bevel * 0.35);
-        out = vec4<f32>(working(c) * inside, inside) + out;
+        // The frost: Ink lifted toward a cool grey, a touch more at the top left.
+        let frost = working(vec3<f32>(0.10, 0.125, 0.155) + vec3<f32>(0.025, 0.035, 0.05) * (1.0 - across) * (1.0 - down)) - working(vec3<f32>(0.0431, 0.0627, 0.0902)) * param(8);
+        let n1 = grain_hash(floor(p) + vec2<f32>(5.0, 11.0));
+        let grain = 1.0 + 0.10 * (n1 - 0.5);
+        rgb = rgb + (frost + seen.rgb * param(8)) * grain * inside;
     }
-    return out * param(7);
+    return vec4<f32>(rgb, inside + shadow) * param(7);
+}
+"""
+)
+
+# Glowing bars: per instance `x bottom top half_width r g b a`. A capsule
+# with a sharp core and an exponential glow of `param(0)` units holding
+# `param(1)` of its light; the glow adds light.
+let BARS_WGSL: string = """
+fn vertex(vertex: u32, instance: u32) -> Corner {
+    let x = datum(instance, 0u);
+    let bottom = datum(instance, 1u);
+    let top = datum(instance, 2u);
+    let w = datum(instance, 3u);
+    let pad = w + 5.0 * param(0) + 1.0 / SCALE;
+    let q = quad(vertex);
+    let at = vec2<f32>(x + q.x * pad, mix(top - pad, bottom + pad, (q.y + 1.0) * 0.5));
+    let color = vec4<f32>(datum(instance, 4u), datum(instance, 5u), datum(instance, 6u), datum(instance, 7u));
+    return Corner(at, at, color, vec4<f32>(x, bottom, top, w));
+}
+
+fn fragment(c: Corner) -> vec4<f32> {
+    let y = clamp(c.uv.y, c.extra.z, c.extra.y);
+    let d = length(c.uv - vec2<f32>(c.extra.x, y));
+    let w = c.extra.w;
+    let core = clamp((w - d) * SCALE + 0.5, 0.0, 1.0) * c.color.a;
+    let glow = param(1) * c.color.a * exp(-max(d - w, 0.0) / param(0));
+    let light = c.color.rgb * (core + glow) + vec3<f32>(0.5) * core * 0.4;
+    return vec4<f32>(light, 0.0);
 }
 """
 
-## The ground and ribbon over the canvas box at (x, y), `width` by `height`.
-fn field(x: f64, y: f64, width: f64, height: f64, tau: f64, strength: f64) -> Node:
-    Node::shader(RIBBON, [], params=[x, y, tau, strength], extent=.Fixed(width, height))
-        .translate(x, y)
+## The sheets of light at `t`, `shown` of the way in, as the design draws
+## them: a blue sheet rising from the lower left into the card, its lower
+## edge lit and its top a soft hump (a second, dimmer edge whose body
+## reaches back down), and a lime sheet leaving the card's top for the
+## top right, its upper edge lit. Their ends taper behind the glass, where
+## the frost joins them into one streak. Each drifts slowly, so the light
+## under the glass is alive.
+fn sheets(t: f64, shown: f64) -> List[Ribbon]:
+    tau := t / 1000.0
+    wave := 36.0 * (0.8 * tau).sin()
+    swell := 28.0 * (0.6 * tau + 1.2).cos()
+    # The sheets sweep in from below while they appear.
+    rise := 220.0 * (1.0 - shown.min(1.0))
+    [
+        Ribbon {
+            a: Point { x: -900.0, y: 1380.0 + rise },
+            b: Point { x: -61.0, y: 1087.0 + wave + rise },
+            c: Point { x: 731.0, y: 690.0 - wave + rise },
+            d: Point { x: 1500.0, y: 250.0 + swell + rise },
+            width: 270.0,
+            core: 1.2,
+            halo: 34.0,
+            body: 0.5,
+            grain: 0.75,
+            hue_from: -0.4,
+            hue_to: 0.55,
+            opacity: shown,
+        },
+        Ribbon {
+            a: Point { x: -900.0, y: 880.0 + swell + rise },
+            b: Point { x: -110.0, y: 651.0 - wave + rise },
+            c: Point { x: 711.0, y: 605.0 + wave + rise },
+            d: Point { x: 1500.0, y: 380.0 + rise },
+            width: -300.0,
+            core: 0.5,
+            halo: 20.0,
+            body: 0.4,
+            grain: 0.8,
+            hue_from: -0.4,
+            hue_to: 0.55,
+            opacity: 0.85 * shown,
+        },
+        Ribbon {
+            a: Point { x: 800.0, y: 700.0 - swell + rise },
+            b: Point { x: 1300.0, y: 73.0 + wave + rise },
+            c: Point { x: 2177.0, y: 87.0 - wave + rise },
+            d: Point { x: 2900.0, y: 60.0 + rise },
+            width: -300.0,
+            core: 1.2,
+            halo: 34.0,
+            body: 0.55,
+            grain: 0.75,
+            hue_from: 0.8,
+            hue_to: 1.8,
+            opacity: shown,
+        },
+    ]
+
+## The bars at `pulse`, `shown` of the way in: each grows from its rest
+## height by up to a quarter on the kick and glows brighter.
+fn bars(pulse: f64, shown: f64) -> Child $ Build:
+    let mut data: List[f32] = []
+    for j in 0..BARS:
+        grow := kit.progress(shown * 1000.0, 90.0 * f64(j), 400.0, kit.enter())
+        if grow <= 0.0:
+            continue
+        rest := BAR_HEIGHTS[j]
+        height := (rest * (0.82 + 0.3 * pulse) * grow).max(2.0)
+        x := BAR_X + BAR_STEP * f64(j)
+        color := light.ramp(0.1 + 0.9 * f64(j) / f64(BARS - 1))
+        top := BAR_BASE - height + 2.5
+        data.extend(
+            [
+                f32(x),
+                f32(BAR_BASE - 2.5),
+                f32(top),
+                f32(3.0),
+                f32(color.r),
+                f32(color.g),
+                f32(color.b),
+                f32(grow * (0.85 + 0.15 * pulse)),
+            ],
+        )
+    if data.is_empty():
+        return add(Node::group([]))
+    add(
+        Node::geometry(
+            BARS_WGSL,
+            data,
+            8,
+            data.len() / 8,
+            Rect { x: 700.0, y: 600.0, width: 1000.0, height: 280.0 },
+            params=[6.0, 0.5 + 0.3 * pulse],
+        ),
+    )
 
 ## A Paper disk `radius` around `at`, 160 px feathered, with a faint lime
 ## rim on its edge.
@@ -130,56 +270,64 @@ fn burn(at: Point, radius: f64) -> Child $ Build:
         )
 
 pub fn view(a: Assets) -> Child $ Drawing:
+    _ := a
     t := kit.ms_now()
-    tau := t / 1000.0
     # Kicks fall every 500 ms from the scene's start.
     pulse := score.pulse(t - 500.0 * (t / 500.0).floor())
-    strength := (
-        1.0
-        + 0.25 * kit.progress(t, 2500.0, 500.0, kit.move())
-        - 0.25 * kit.progress(t, 3000.0, 500.0, kit.move())
+    # The light sweeps in, then swells 1 → 1.25 → 1 mid-scene.
+    swell := (
+        0.25
+        * (kit.progress(t, 2500.0, 500.0, kit.move()) - kit.progress(t, 3000.0, 500.0, kit.move()))
     )
-    # The glass: entering from 48 px low at 0.94, then breathing with the kick.
+    lit := kit.progress(t, 0.0, 1200.0, kit.enter()) * (1.0 + swell)
+    # The glass: rising 48 px from 0.94 scale, then breathing with the kick.
     shown := kit.progress(t, 0.0, 800.0, kit.enter())
     size := (0.94 + 0.06 * shown) * (1.0 + 0.012 * pulse)
-    center := Point { x: 1236.0, y: 524.0 + 48.0 * (1.0 - shown) }
-    sigma := 18.0 + 4.0 * pulse
-    frosted := field(616.0, 168.0, 1240.0, 712.0, tau, strength).look(blur(2.0 * sigma))
-    lit := kit.progress(t, 800.0, 400.0, kit.enter())
+    cy := CARD_Y + 48.0 * (1.0 - shown)
+    list := sheets(t, lit)
+    # What the glass sees: the same sheets in the card's box, blurred.
+    pad := 80.0
+    behind := Rect {
+        x: CARD_X - CARD_HW - pad,
+        y: cy - CARD_HH - pad,
+        width: 2.0 * (CARD_HW + pad),
+        height: 2.0 * (CARD_HH + pad),
+    }
+    # On an Ink card: an offscreen keeps straight alpha, so light added
+    # with alpha 0 alone would not survive into the blur.
+    frosted := Node::group(
+        [
+            Node::rect(behind.x, behind.y, behind.width, behind.height, kit.ink()),
+            light.ribbons_node(list, bounds=behind),
+        ],
+    )
+        .look(blur(38.0 + 6.0 * pulse))
     group:
-        add(field(0.0, 0.0, 1920.0, 1080.0, tau, strength))
+        kit.ink_ground()
+        add(light.ribbons_node(list))
         add(
             Node::shader(
                 GLASS,
                 [frosted],
                 params=[
-                    center.x,
-                    center.y,
-                    540.0 * size,
-                    276.0 * size,
-                    32.0 * size,
+                    CARD_X,
+                    cy,
+                    CARD_HW * size,
+                    CARD_HH * size,
+                    CARD_R * size,
                     8.0 + 4.0 * pulse,
-                    0.18 + 0.18 * pulse,
+                    1.05 + 0.35 * pulse,
                     shown,
+                    1.15,
                 ],
+                extent=.FromInputs(0.0),
             ),
         )
-        for j in 0..12:
-            height := 16.0 + a.reach[j] * pulse
-            color := kit.mixed(kit.blue(), kit.lime(), f64(j) / 11.0)
-            rect(800.0 + 72.0 * f64(j), 704.0 - height, 8.0, height, color, radius=4.0).opacity(lit)
-        kit.words("120 BPM / GENERATED SCORE", kit.label(), kit.white().fade(0.8), 744.0, 288.0)
-            .opacity(lit)
+        bars(pulse, kit.progress(t, 700.0, 1000.0, .Linear))
         kit.show(
-            kit.words("Light has texture.", kit.headline(), kit.white(), 144.0, 120.0),
+            kit.words("Light has texture.", headline_role(), kit.white(), 143.0, 96.0),
             t,
             0.0,
-            duration=500.0,
-        )
-        kit.show(
-            kit.words("Motion has rhythm.", kit.body(), kit.white(), 144.0, 896.0),
-            t,
-            1200.0,
             duration=500.0,
         )
         if t >= 5600.0:

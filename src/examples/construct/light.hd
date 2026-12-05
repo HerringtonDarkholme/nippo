@@ -18,7 +18,7 @@ SEGMENTS := 96
 ## the glow around it, both in units; `body` the sheet's brightness at the
 ## edge, fading across it; `grain` how much film grain breaks the sheet
 ## up, 0 to 1; `hue_from`/`hue_to` where its ends sit on the blue → cyan →
-## lime ramp; `opacity` scales it all.
+## lime ramp, held at its ends; `opacity` scales it all.
 @derive(Eq, Debug)
 pub struct Ribbon:
     pub a: Point
@@ -107,7 +107,7 @@ fn fragment(c: Corner) -> vec4<f32> {
     let speck = step(0.9975, grain_hash(px + vec2<f32>(17.0, 3.0))) * grain * smoothstep(1.0, 0.2, inside) * 0.9;
     let taper = smoothstep(0.0, 0.18, u) * smoothstep(1.0, 0.82, u);
     let light = (core + halo + body + speck) * taper * c.color.w;
-    let hue = ramp(mix(c.color.y, c.color.z, u));
+    let hue = ramp(clamp(mix(c.color.y, c.color.z, u), 0.0, 1.0));
     let rgb = hue * light + vec3<f32>(0.85) * core * light * 0.35;
     return vec4<f32>(rgb, 0.0);
 }
