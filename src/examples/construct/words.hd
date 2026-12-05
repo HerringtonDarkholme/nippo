@@ -1,26 +1,37 @@
 ## Scene 03, Text (design spec §4, "03"; art direction
 ## docs/design/showcase/scene-03-words.jpg). Times are milliseconds from
-## the scene's start.
+## the scene's start; the scene is 10 s.
 ##
-## "Every frame / is a function of time" becomes "Every pixel / is a
-## shader away", in heavy type about 200 px tall. Every word sits at its
-## own fixed place; the unchanged ones never move. The replaced words
-## morph glyph shape to glyph shape by signed distance (`glyph_morph`),
-## "of time" as one outgoing mask. Once settled, `shader` is filled with
-## a per-pixel field of grains, blue through teal to lime, a wave of
-## light running through them, and dust drifts off to the right; it
-## leaves through a prism split of its own channels.
+## The claim: every pixel is a shader away. "Every frame / is a function
+## of time" becomes "Every pixel / is a shader away", in heavy type about
+## 200 px tall. Every word sits at its own fixed place; the unchanged ones
+## never move. The replaced words morph glyph shape to glyph shape by
+## signed distance (`glyph_morph`), "of time" as one outgoing mask. Once
+## settled, `shader` is filled with a per-pixel field of grains (`GRAIN`,
+## a WGSL kernel in this file), blue through teal to lime, a wave of light
+## running through them, and dust drifts off to the right: the design's
+## held frame.
+##
+## Then the proof, from 5000: the sentence rises and a code card types
+## the kernel that fills `shader`, read from `GRAIN` itself. Its grain
+## spacing is edited on the card (a token morph, `prepare_code_morph`),
+## and at the same moment the word is filled by the edited kernel. The
+## paper's light drifts the whole time.
 ##
 ## At this size "is a function of time" is wider than the frame, so the
 ## first sentence breaks after "function" and "of time" sits on a third
 ## line, from which it contracts into "away". The spec's chapter label and
 ## emphasis rule are left out: the design's held frame is the sentence
-## alone.
+## alone. The scene holds its last frame; the cut's transition takes it.
 
 use pkg.prelude.{Child, Color, Drawing, Outline, Point, PrepareError, Rect, hex}
-use pkg.node.{Build, Node, add, group}
+use pkg.node.{Build, Node, add, group, node, path}
+use pkg.geom.{ellipse, rounded_rect}
 use pkg.prepare.Preparing
+use pkg.style.{Paint, Stop, StrokeStyle}
+use pkg.code.{CodeMorphPlan, CodeStyle, prepare_code_morph}
 use pkg.examples.construct.kit
+use pkg.examples.construct.card
 use pkg.examples.construct.light
 use pkg.examples.construct.glyph_morph.{GlyphMorph, bounds_of, outlines, prepare_glyph_morph}
 
@@ -37,6 +48,40 @@ GAP := 50.0
 RIGHT := 1790.0
 
 TAU := 6.283185307179586
+
+# ---------------------------------------------------------------- timing
+
+# "function" swells, hinting at the change; the words morph; the grains
+# arrive in `shader`; dust follows.
+SWELL := 1600.0
+MORPH := 2100.0
+MORPH_FOR := 1100.0
+GRAINED := 2800.0
+DUST := 2900.0
+# The second beat: the sentence rises, the card types the kernel, its
+# cell line lights, then two edits of it.
+LIFT_AT := 5000.0
+LIFT := 236.0
+CARD_IN := 5300.0
+TYPED := 5600.0
+TYPED_FOR := 900.0
+LIT_AT := 6700.0
+EDITS := [7300.0, 8800.0]
+EDIT_FOR := 500.0
+SCENE := 10000.0
+
+# The grain spacing as written, then after each edit, in units.
+CELLS := [3.1, 8.0, 5.0]
+# The card, under the risen sentence.
+CARD := Rect { x: 149.0, y: 548.0, width: 1070.0, height: 436.0 }
+CODE_SIZE := 24.0
+# How the card colors WGSL: Rust's keywords and comments.
+WGSL := "rust"
+# The loupe beside it: `shader` around a point of its ink, magnified.
+LOUPE := Point { x: 1556.0, y: 768.0 }
+LOUPE_R := 196.0
+ZOOM := 4.0
+DUST_MOTES := 320
 
 ## A word placed: its node, and its ink area.
 pub struct Placed:
@@ -60,6 +105,15 @@ pub struct Assets:
     pub morph_tail: GlyphMorph
     ## `shader`'s glyphs, as one outline.
     pub shader_glyphs: Outline
+    ## The kernel at each grain spacing in `CELLS`: `GRAIN` as written,
+    ## then edited.
+    pub kernels: List[string]
+    ## The card's code: the kernel's excerpt at each spacing.
+    pub sources: List[string]
+    ## Each edit, token by token, from one excerpt to the next.
+    pub edits: List[CodeMorphPlan]
+    ## The excerpt's line that the edits change.
+    pub cell_line: usize
 
 ## `content` in the sentence's type, its baseline at `baseline` and its ink
 ## starting at `x`.
@@ -84,66 +138,13 @@ fn after(p: Placed) -> f64:
 fn shapes!(p: Placed) -> Result[List[Outline], PrepareError] $ Preparing:
     outlines(p.node)
 
-pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
-    every := place!("Every", LEFT, BASE_1)?
-    frame := place!("frame", after(every), BASE_1)?
-    pixel := place!("pixel", after(every), BASE_1)?
-    word_is := place!("is", LEFT, BASE_2)?
-    a := place!("a", after(word_is), BASE_2)?
-    function := place!("function", after(a), BASE_2)?
-    shader := place!("shader", after(a), BASE_2)?
-    away := place!("away", after(shader), BASE_2)?
-    let mut of = place!("of", after(function), BASE_2)?
-    let mut time = place!("time", after(of), BASE_2)?
-    if time.ink.x + time.ink.width > RIGHT:
-        base := BASE_2 + 204.0
-        of = place!("of", LEFT, base)?
-        time = place!("time", after(of), base)?
-    shader_shapes := shapes!(shader)?
-    let mut joined = Outline {}
-    for s in shader_shapes:
-        joined = joined.and(s)
-    reach := 16.0
-    .Ok(
-        Assets {
-            every,
-            frame,
-            pixel,
-            word_is: word_is,
-            a,
-            function,
-            of,
-            time,
-            away,
-            shader,
-            morph_frame: prepare_glyph_morph(
-                shapes!(frame)?,
-                shapes!(pixel)?,
-                cell=2.0,
-                reach=reach,
-            ),
-            morph_function: prepare_glyph_morph(
-                shapes!(function)?,
-                shader_shapes,
-                cell=2.0,
-                reach=reach,
-            ),
-            morph_tail: prepare_glyph_morph(
-                [shapes!(of)?..., shapes!(time)?...],
-                shapes!(away)?,
-                cell=2.0,
-                reach=reach,
-            ),
-            shader_glyphs: joined,
-        },
-    )
-
 # `shader`'s grain, per pixel, clipped to its glyphs by their coverage: a
-# cellular field of round grains about 3 units apart over a darker bed,
+# cellular field of round grains `cell` units apart over a darker bed,
 # colored deep blue, teal, green, lime across the word, a few grains lit
 # bright, and a wave of light running left to right through them.
 # `param(0)`/`param(1)` the word's left and width, `param(2)` the time in
-# seconds, `param(3)` the opacity.
+# seconds, `param(3)` the opacity. The card shows `kernel`, between the
+# `show` marks.
 let GRAIN: string = """
 fn grain_hash(c: vec2<f32>) -> vec2<f32> {
     let q = vec2<f32>(dot(c, vec2<f32>(127.1, 311.7)), dot(c, vec2<f32>(269.5, 183.3)));
@@ -175,46 +176,196 @@ fn grain_noise(q: vec2<f32>) -> f32 {
     return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
 }
 
-fn kernel(p: vec2<f32>) -> vec4<f32> {
-    let cover = source(p).a;
-    if cover <= 0.0 { return vec4<f32>(0.0); }
-    let u = unit(p);
-    let tau = param(2);
-    let cell = 3.1;
-    let g = u / cell;
+// The nearest grain to `g` (in cells): its distance and its hash. Each
+// grain sits at a hashed place in its cell, wobbling with `tau`.
+struct Grain {
+    d: f32,
+    seed: vec2<f32>,
+}
+
+fn nearest(g: vec2<f32>, tau: f32) -> Grain {
     let base = floor(g);
-    var best = 9.0;
-    var pick = vec2<f32>(0.0);
+    var best = Grain(9.0, vec2<f32>(0.0));
     for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
             let c = base + vec2<f32>(f32(i), f32(j));
             let r = grain_hash(c);
             let wobble = 0.12 * vec2<f32>(sin(2.0 * tau + 6.28 * r.x), cos(1.7 * tau + 6.28 * r.y));
             let d = length(g - (c + 0.15 + 0.7 * r + wobble));
-            if d < best { best = d; pick = r; }
+            if d < best.d { best = Grain(d, r); }
         }
     }
-    let radius = 0.34 + 0.16 * pick.y;
-    let dot_in = clamp((radius - best) * cell * SCALE + 0.5, 0.0, 1.0);
-    let hue = grain_hue((u.x - param(0)) / param(1));
-    let wave = pow(0.5 + 0.5 * sin(0.008 * u.x - 1.2 * tau + 1.5 * pick.x), 4.0);
-    let blotch = 0.68 + 0.5 * (0.65 * grain_noise(u / 26.0) + 0.35 * grain_noise(u / 9.0));
-    let f = clamp((u.x - param(0)) / param(1), 0.0, 1.0);
-    let bed = hue * (0.4 + 0.35 * f * f) * blotch;
-    var grain = hue * (0.85 + 0.45 * pick.x + 0.25 * f * f) * blotch;
-    let spark = step(0.8, pick.y) * (0.5 + 0.5 * wave);
-    grain = mix(grain, vec3<f32>(0.80, 0.95, 1.0), 0.55 * spark + 0.25 * wave);
-    let rgb = working(mix(bed, grain, dot_in));
-    let a = cover * param(3);
-    return vec4<f32>(rgb * a, a);
+    return best;
 }
+
+// How far across the word `p` is, 0 to 1, and the light's blotches there.
+fn across(p: vec2<f32>) -> f32 {
+    return clamp((unit(p).x - param(0)) / param(1), 0.0, 1.0);
+}
+
+fn blotch(p: vec2<f32>) -> f32 {
+    let u = unit(p);
+    return 0.68 + 0.5 * (0.65 * grain_noise(u / 26.0) + 0.35 * grain_noise(u / 9.0));
+}
+
+// The darker bed between grains.
+fn bed(p: vec2<f32>) -> vec3<f32> {
+    let f = across(p);
+    return grain_hue(f) * (0.4 + 0.35 * f * f) * blotch(p);
+}
+
+// A grain's own color: brighter across the word, some lit by the wave.
+fn grain(p: vec2<f32>, seed: vec2<f32>) -> vec3<f32> {
+    let f = across(p);
+    let wave = pow(0.5 + 0.5 * sin(0.008 * unit(p).x - 1.2 * param(2) + 1.5 * seed.x), 4.0);
+    let lit = grain_hue(f) * (0.85 + 0.45 * seed.x + 0.25 * f * f) * blotch(p);
+    let spark = step(0.8, seed.y) * (0.5 + 0.5 * wave);
+    return mix(lit, vec3<f32>(0.80, 0.95, 1.0), 0.55 * spark + 0.25 * wave);
+}
+
+// show: grain
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let cover = source(p).a * param(3);
+    let cell = 3.1;
+    let g = nearest(unit(p) / cell, param(2));
+    let r = 0.34 + 0.16 * g.seed.y;
+    let inside = clamp((r - g.d) * cell * SCALE + 0.5, 0.0, 1.0);
+    let rgb = mix(bed(p), grain(p, g.seed), inside);
+    return vec4<f32>(working(rgb) * cover, cover);
+}
+// end: grain
 """
 
-## `shader` in grains at `tau` seconds, at `opacity`.
-fn shader_fill(a: Assets, tau: f64, opacity: f64) -> Node:
+## The kernel's grain spacing line, as written at spacing `cell`.
+fn cell_line(cell: f64) -> string:
+    "let cell = ${cell.to_fixed(1)};"
+
+## `GRAIN` with its grain spacing edited to `cell`.
+fn kernel_at(cell: f64) -> string:
+    GRAIN.replace(cell_line(CELLS[0]), cell_line(cell))
+
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    every := place!("Every", LEFT, BASE_1)?
+    frame := place!("frame", after(every), BASE_1)?
+    pixel := place!("pixel", after(every), BASE_1)?
+    word_is := place!("is", LEFT, BASE_2)?
+    a := place!("a", after(word_is), BASE_2)?
+    function := place!("function", after(a), BASE_2)?
+    shader := place!("shader", after(a), BASE_2)?
+    away := place!("away", after(shader), BASE_2)?
+    let mut of = place!("of", after(function), BASE_2)?
+    let mut time = place!("time", after(of), BASE_2)?
+    if time.ink.x + time.ink.width > RIGHT:
+        base := BASE_2 + 204.0
+        of = place!("of", LEFT, base)?
+        time = place!("time", after(of), base)?
+    shader_shapes := shapes!(shader)?
+    let mut joined = Outline {}
+    for s in shader_shapes:
+        joined = joined.and(s)
+    reach := 16.0
+    kernels := [for c in CELLS => kernel_at(c)]
+    sources := [for c in CELLS => excerpt(kernel_at(c), "grain")?]
+    style := CodeStyle::dark(size=CODE_SIZE).colored(card.palette())
+    let mut edits: List[CodeMorphPlan] = []
+    for k in 1..sources.len():
+        edits.push(prepare_code_morph!(sources[k - 1], sources[k], WGSL, kit.fonts(), style, 0.0)?)
+    let mut line = 0
+    for (k, text) in sources[0].split("\n").enumerate():
+        if text.trim() == cell_line(CELLS[0]):
+            line = k
+    .Ok(
+        Assets {
+            every,
+            frame,
+            pixel,
+            word_is: word_is,
+            a,
+            function,
+            of,
+            time,
+            away,
+            shader,
+            morph_frame: prepare_glyph_morph(
+                shapes!(frame)?,
+                shapes!(pixel)?,
+                cell=2.0,
+                reach=reach,
+            ),
+            morph_function: prepare_glyph_morph(
+                shapes!(function)?,
+                shader_shapes,
+                cell=2.0,
+                reach=reach,
+            ),
+            morph_tail: prepare_glyph_morph(
+                [shapes!(of)?..., shapes!(time)?...],
+                shapes!(away)?,
+                cell=2.0,
+                reach=reach,
+            ),
+            shader_glyphs: joined,
+            kernels,
+            sources,
+            edits,
+            cell_line: line,
+        },
+    )
+
+## The WGSL lines of `wgsl` between `// show: name` and `// end: name`,
+## without their common indentation: the card's code, cut from the
+## kernel the GPU runs.
+fn excerpt(wgsl: string, name: string) -> Result[string, PrepareError]:
+    let mut lines: List[string] = []
+    let inside = false
+    for line in wgsl.split("\n"):
+        mark := line.trim()
+        if mark == "// show: $name":
+            inside = true
+        else if mark == "// end: $name":
+            inside = false
+        else if inside:
+            lines.push(line)
+    if lines.is_empty():
+        return .Err(.Invalid("no `// show: $name` excerpt in the kernel"))
+    let indent = 1000000
+    for line in &lines:
+        if line.trim() != "":
+            lead := line.len() - line.trim_start().len()
+            if lead < indent:
+                indent = lead
+    .Ok(
+        [for line in lines => if line.len() >= indent:
+            line.slice(indent, line.len())
+        else:
+            line.trim()].join("\n")
+    )
+
+## `shader` in grains by `kernel` at `tau` seconds, at `opacity`.
+fn shader_fill(a: Assets, kernel: string, tau: f64, opacity: f64) -> Node:
     area := a.shader.ink
     Node::path(a.shader_glyphs, .Solid(kit.ink()))
-        .shade(GRAIN, params=[area.x, area.width, tau, opacity])
+        .shade(kernel, params=[area.x, area.width, tau, opacity])
+
+## How many edits have begun at `t`, and how far the latest has landed,
+## 0 to 1 (1 before any).
+fn edits_at(t: f64) -> (usize, f64):
+    let n = 0
+    for at in EDITS:
+        if t >= at:
+            n += 1
+    if n == 0:
+        return (0, 1.0)
+    (n, kit.progress(t, EDITS[n - 1], EDIT_FOR, kit.enter()))
+
+## `shader` filled by the kernel as the card has it at `t`: as written,
+## then each edited kernel drawn over the last as it lands.
+fn filled(a: Assets, t: f64, tau: f64, opacity: f64) -> Child $ Build:
+    let (n, landed) = edits_at(t)
+    group:
+        if n > 0 && landed < 1.0:
+            add(shader_fill(a, a.kernels[n - 1], tau, opacity))
+        add(shader_fill(a, a.kernels[n], tau, opacity * landed))
 
 ## Fine colored dust streaming off to the right above "away".
 fn dust(a: Assets, t: f64, opacity: f64) -> Child $ Build:
@@ -222,7 +373,7 @@ fn dust(a: Assets, t: f64, opacity: f64) -> Child $ Build:
     from := a.shader.ink.x + a.shader.ink.width
     tau := t / 1000.0
     let mut data: List[f32] = []
-    for i in 0..320:
+    for i in 0..DUST_MOTES:
         n := u64(i)
         h := fn(c: u64) -> f64: kit.h(seed, n, c)
         period := 3.5 + 2.5 * h(0)
@@ -250,64 +401,148 @@ fn dust(a: Assets, t: f64, opacity: f64) -> Child $ Build:
         ),
     )
 
-# The prism exit: red pulled left, blue right, each smeared along x;
-# `param(0)` the split, `param(1)` the smear, `param(2)` the opacity.
-let SPLIT: string = """
-fn kernel(p: vec2<f32>) -> vec4<f32> {
-    let s = vec2<f32>(param(0) * SCALE, 0.0);
-    let b = param(1) * SCALE;
-    var r = vec4<f32>(0.0);
-    var g = vec4<f32>(0.0);
-    var u = vec4<f32>(0.0);
-    for (var i = -3; i <= 3; i++) {
-        let o = vec2<f32>(b * f32(i) / 3.0, 0.0);
-        r += source(p + s + o);
-        g += source(p + o);
-        u += source(p - s + o);
-    }
-    r = r / 7.0;
-    g = g / 7.0;
-    u = u / 7.0;
-    let a = max(max(r.a, g.a), u.a);
-    return vec4<f32>(r.r, g.g, u.b, a) * param(2);
-}
-"""
+## The paper's light: a soft, brighter pool drifting slowly over it, and
+## the far corner a touch darker, so the ground is never still.
+fn paper_light(t: f64) -> Child $ Build:
+    tau := t / 1000.0
+    at := Point { x: 760.0 + 260.0 * (tau / 3.1).sin(), y: 430.0 + 90.0 * (tau / 2.3 + 1.0).cos() }
+    far := Point { x: 1900.0 - 120.0 * (tau / 2.7).sin(), y: 1080.0 }
+    white := Color { r: 1.0, g: 1.0, b: 1.0, a: 0.55 }
+    shade := Color { r: 0.42, g: 0.45, b: 0.4, a: 0.07 }
+    frame := rounded_rect(0.0, 0.0, 1920.0, 1080.0)
+    group:
+        path(
+            frame,
+            .Radial(
+                at,
+                900.0,
+                [Stop { offset: 0.0, color: white }, Stop { offset: 1.0, color: white.fade(0.0) }],
+            ),
+        )
+        path(
+            frame,
+            .Radial(
+                far,
+                900.0,
+                [Stop { offset: 0.0, color: shade }, Stop { offset: 1.0, color: shade.fade(0.0) }],
+            ),
+        )
+
+# ---------------------------------------------------------------- the card
+
+## The card: the kernel typed on, its cell line lit, then edited in place.
+fn code_card(a: Assets, t: f64) -> Child $ Build:
+    shown := kit.progress(t, CARD_IN, 500.0, kit.enter())
+    if shown <= 0.0:
+        return add(Node::group([]))
+    rise := 24.0 * (1.0 - shown)
+    let (n, landed) = edits_at(t)
+    editing := n > 0 && landed < 1.0
+    source := if editing: "" else: a.sources[n]
+    lit := kit.progress(t, LIT_AT, 400.0, kit.enter())
+    let flash = 1.0
+    for at in EDITS:
+        flash += (
+            0.6
+            * (
+                kit.progress(t, at, 150.0, kit.enter())
+                - kit.progress(t, at + 150.0, 700.0, kit.move())
+            )
+        )
+    whole := group:
+        card.card(
+            source,
+            "words.hd · GRAIN",
+            CARD,
+            t,
+            TYPED,
+            TYPED_FOR,
+            1.0,
+            size=CODE_SIZE,
+            lit=[a.cell_line],
+            lit_amount=lit * flash,
+            language=WGSL,
+        )
+        if editing:
+            u := kit.progress(t, EDITS[n - 1], EDIT_FOR, kit.move())
+            plan := a.edits[n - 1]
+            # Where `card` sets its code: its padding and title band.
+            add(node(fn(): _ := plan.sample(u)).translate(CARD.x + 36.0, CARD.y + 76.0))
+    whole.translate(0.0, rise).opacity(shown)
+
+## The point of `shader`'s ink the loupe looks at, before the rise.
+fn looked_at(a: Assets) -> Point:
+    area := a.shader.ink
+    Point { x: area.x + 0.672 * area.width, y: area.y + 0.42 * area.height }
+
+## The loupe: `shader`'s grains around `looked_at`, `ZOOM` times, so each
+## grain the kernel draws can be counted; a hairline leads to it from the
+## word.
+fn loupe(a: Assets, t: f64, tau: f64, lift: f64) -> Child $ Build:
+    shown := kit.progress(t, CARD_IN + 300.0, 500.0, kit.enter())
+    if shown <= 0.0:
+        return add(Node::group([]))
+    at := looked_at(a)
+    c := LOUPE
+    r := LOUPE_R * (0.9 + 0.1 * shown)
+    disc := ellipse(c.x, c.y, r, r)
+    zoomed := node(fn(): filled(a, t, tau, 1.0))
+        .translate(-at.x, -at.y)
+        .scale(ZOOM, about=.Some(Point { x: 0.0, y: 0.0 }))
+        .translate(c.x, c.y)
+    ring := kit.ink().fade(0.85)
+    from := Point { x: at.x, y: at.y - lift }
+    dx := c.x - from.x
+    dy := c.y - from.y
+    d := (dx * dx + dy * dy).sqrt()
+    to := Point { x: c.x - dx / d * r, y: c.y - dy / d * r }
+    whole := group:
+        add(Node::path(disc, Paint.Solid(kit.white())))
+        add(zoomed.clip_path(disc))
+        add(Node::stroke(disc, StrokeStyle::new(2.0), Paint.Solid(ring)))
+        add(Node::circle(from.x, from.y, 5.0, ring))
+        add(
+            Node::stroke(
+                Outline {}.move_to(from.x, from.y).line_to(to.x, to.y),
+                StrokeStyle::new(1.5),
+                Paint.Solid(ring),
+            ),
+        )
+    whole.opacity(shown)
+
+# ---------------------------------------------------------------- the scene
 
 ## Word `j` in reading order, entering at 200 + 100j: up 32 px as it
 ## fades in.
-fn word(p: Placed, j: f64, t: f64, keep: f64) -> Child $ Build:
-    kit.show(add(p.node), t, 200.0 + 100.0 * j, rise=32.0).opacity(keep)
+fn word(p: Placed, j: f64, t: f64) -> Child $ Build:
+    kit.show(add(p.node), t, 200.0 + 100.0 * j, rise=32.0)
 
-pub fn view(a: Assets) -> Child $ Drawing:
-    t := kit.ms_now()
-    tau := t / 1000.0
-    keep := 1.0 - kit.progress(t, 5800.0, 200.0, kit.exit())
-    gone := 1.0 - keep
-    u := kit.progress(t, 2800.0, 1100.0, kit.move())
-    grained := kit.progress(t, 3500.0, 500.0, kit.enter())
+## The sentence at `t`: the first, the morph, then the second, filled.
+fn sentence_at(a: Assets, t: f64, tau: f64) -> Child $ Build:
+    u := kit.progress(t, MORPH, MORPH_FOR, kit.move())
+    grained := kit.progress(t, GRAINED, 500.0, kit.enter())
     group:
-        kit.paper_ground()
-        word(a.every, 0.0, t, keep)
-        word(a.word_is, 2.0, t, keep)
-        word(a.a, 3.0, t, keep)
-        if t < 2800.0:
-            word(a.frame, 1.0, t, keep)
+        word(a.every, 0.0, t)
+        word(a.word_is, 2.0, t)
+        word(a.a, 3.0, t)
+        if t < MORPH:
+            word(a.frame, 1.0, t)
             swell := (
                 1.0
-                + 0.025 * kit.progress(t, 2000.0, 200.0, kit.enter())
-                - 0.025 * kit.progress(t, 2200.0, 200.0, kit.move())
+                + 0.025 * kit.progress(t, SWELL, 200.0, kit.enter())
+                - 0.025 * kit.progress(t, SWELL + 200.0, 200.0, kit.move())
             )
             area := a.function.ink
-            word(a.function, 4.0, t, keep)
+            word(a.function, 4.0, t)
                 .scale(
                     swell,
                     about=.Some(
                         Point { x: area.x + area.width / 2.0, y: area.y + area.height / 2.0 },
                     ),
                 )
-            word(a.of, 5.0, t, keep)
-            word(a.time, 6.0, t, keep)
-        else if t < 3900.0:
+            word(a.of, 5.0, t)
+            word(a.time, 6.0, t)
+        else if t < MORPH + MORPH_FOR:
             a.morph_frame.draw(u, kit.ink())
             # `shader` takes on its color as it arrives, then its grains.
             v := ((u - 0.45) / 0.55).max(0.0).min(1.0)
@@ -320,14 +555,75 @@ pub fn view(a: Assets) -> Child $ Drawing:
             )
             a.morph_tail.draw(u, kit.ink())
             if grained > 0.0:
-                add(shader_fill(a, tau, grained))
+                add(shader_fill(a, a.kernels[0], tau, grained))
         else:
-            add(a.pixel.node).opacity(keep)
-            add(a.away.node).opacity(keep)
-            filled := shader_fill(a, tau, 1.0)
-            if t >= 5800.0:
-                add(filled.shade(SPLIT, params=[8.0 * gone, 4.0 * gone, keep], reach=16.0))
-            else:
-                add(filled)
-        if t >= 3600.0:
-            dust(a, t - 3600.0, kit.progress(t, 3600.0, 800.0, kit.enter()) * keep)
+            add(a.pixel.node)
+            add(a.away.node)
+            filled(a, t, tau, grained)
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    t := kit.ms_now()
+    tau := t / 1000.0
+    lift := LIFT * kit.progress(t, LIFT_AT, 700.0, kit.move())
+    group:
+        kit.paper_ground()
+        paper_light(t)
+        risen := group:
+            sentence_at(a, t, tau)
+            if t >= DUST:
+                dust(a, t - DUST, kit.progress(t, DUST, 800.0, kit.enter()))
+        risen.translate(0.0, -lift)
+        code_card(a, t)
+        loupe(a, t, tau, lift)
+
+## The techniques on screen, for the film's corner label.
+pub fn features(a: Assets) -> List[kit.Feature]:
+    cells := a.morph_frame.count + a.morph_function.count + a.morph_tail.count
+    area := a.shader.ink
+    let mut out: List[kit.Feature] = [
+        kit.Feature {
+            from: MORPH,
+            to: MORPH + MORPH_FOR,
+            name: "glyph morph",
+            call: "a.morph_function.draw(u, kit.ink())",
+            fact: "${cells} distance-field cells, 3 draws",
+        },
+        kit.Feature {
+            from: GRAINED,
+            to: EDITS[0],
+            name: "shader",
+            call: ".shade(GRAIN, params=[area.x, area.width, tau, opacity])",
+            fact: "one kernel per pixel over ${i64(area.width)} × ${i64(area.height)} px",
+        },
+        kit.Feature {
+            from: DUST,
+            to: LIFT_AT,
+            name: "particles",
+            call: "light.spark(&mut data, Point { x, y }, size, color, …)",
+            fact: "$DUST_MOTES motes, one draw",
+        },
+    ]
+    for k in 0..EDITS.len():
+        out.push(
+            kit.Feature {
+                from: EDITS[k],
+                to: if k + 1 < EDITS.len(): EDITS[k + 1] else: SCENE,
+                name: "live edit",
+                call: cell_line(CELLS[k + 1]),
+                fact: "grain spacing ${CELLS[k].to_fixed(1)} → ${CELLS[k + 1].to_fixed(1)} units",
+            }
+        )
+    out
+
+tests:
+    it("cuts the card's code from the kernel it runs"):
+        code := excerpt(GRAIN, "grain").unwrap()
+        assert(code.starts_with("fn kernel("))
+        assert(code.contains(cell_line(CELLS[0])))
+        assert(code.split("\n").count() <= 9)
+
+    it("edits only the grain spacing"):
+        edited := kernel_at(CELLS[1])
+        assert(edited.contains("let cell = 8.0;"))
+        assert(!edited.contains(cell_line(CELLS[0])))
+        assert_equal(edited.len(), GRAIN.len())

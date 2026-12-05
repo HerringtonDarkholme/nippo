@@ -79,6 +79,8 @@ pub fn palette() -> CodePalette:
 ## comes from) above it, its lines typed on from `typed_from` over
 ## `typed_for` ms of scene time `t`, the whole card shown by `opacity`.
 ## Lines in `lit` (0-based) glow lime at the left edge, by `lit_amount`.
+## `language` picks the keywords: "hd", or "rust" for WGSL, which shares
+## its comments and most of its words.
 pub fn card(
     source: string,
     title: string,
@@ -90,6 +92,7 @@ pub fn card(
     size: f64 = 26.0,
     lit: List[usize] = [],
     lit_amount: f64 = 0.0,
+    language: string = "hd",
 ) -> Child $ Build:
     if opacity <= 0.0:
         return add(Node::group([]))
@@ -140,11 +143,11 @@ pub fn card(
             )
         if shown_lines > 0.0:
             add(
-                node(fn(): code_node(source, size))
+                node(fn(): code_node(source, size, language))
                     .clip(area.width - 2.0 * pad, line * shown_lines)
                     .translate(area.x + pad, body),
             )
     whole.opacity(opacity)
 
-fn code_node(source: string, size: f64) -> void $ Build:
-    _ := code(source, "hd", CodeStyle::dark(size=size).colored(palette()))
+fn code_node(source: string, size: f64, language: string) -> void $ Build:
+    _ := code(source, language, CodeStyle::dark(size=size).colored(palette()))

@@ -103,10 +103,10 @@ pub fn video(p: Prepared) -> Video:
     let features: List[List[kit.Feature]] = [
         intro.features(p.intro),
         pipeline.features(p.pipeline),
+        words.features(p.words),
         [],
-        [],
-        [],
-        [],
+        surfaces.features(p.surfaces),
+        data.features(p.data),
         [],
         [],
         speed.features(p.speed),
