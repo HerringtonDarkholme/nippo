@@ -3,23 +3,25 @@
 
 use std.cli.{Args, Cli, positional}
 use std.console.eprintln
-use std.fs.FsRead
+use std.fs.{FsRead, FsWrite, read_bytes, remove_file}
+use std.path.Path
 use std.http.Http
 use std.process.ExitCode
 use std.time.Clock
-use pkg.check.{key_times, verify}
+use pkg.check.{Finding, key_times, verify}
+use pkg.delivery.check_export
 use pkg.examples.{find, projects}
 use pkg.native.{Gpu, Media, Output, Shaper}
 use pkg.math.{RetainedMath, Typesetter}
 use pkg.prepare.{AssetRead, FontSet, FsAssets, RecordedSpeech, Speech, register_fonts}
-use pkg.render.{ExportProfile, build_only, compile_shaders, render, sheet, still}
-use pkg.time.ms
+use pkg.render.{ExportProfile, Report, build_only, compile_shaders, render, sheet, still}
+use pkg.time.{Time, ms}
 use pkg.video.Video
 
 ## Build, check and render nippo videos
 @derive(Cli)
 struct Options:
-    ## list, check, render, still, sheet or bench
+    ## list, check, render, deliver, still, sheet or bench
     @positional
     command: string
     ## the project to work on
@@ -41,8 +43,13 @@ struct Options:
     speech: string = "speech"
     ## draw effects at half resolution, for quick looks
     draft: bool = false
+    ## h264, hevc, h264-hw, hevc-hw (VideoToolbox), prores (4444, alpha) or vp9 (alpha)
+    codec: string = "h264"
+    ## for hardware codecs: quality from 1 to 100
+    quality: u32 = 65
 
-pub fn main!() -> ExitCode $ Args + Console + FsRead + Http + Shaper + Gpu + Media + Output + Clock:
+pub fn main!(
+) -> ExitCode $ Args + Console + FsRead + FsWrite + Http + Shaper + Gpu + Media + Output + Clock:
     options := match Options::parse_args():
         .Ok(options) => options
         .Err(error) => return error.exit()
@@ -84,36 +91,39 @@ pub fn main!() -> ExitCode $ Args + Console + FsRead + Http + Shaper + Gpu + Med
 fn run!(
     options: Options,
     video: Video,
-) -> ExitCode $ Console + Shaper + Gpu + Media + Output + Clock:
-    out := if options.out != "": options.out else: "${options.name}.mp4"
+) -> ExitCode $ Console + FsRead + FsWrite + Shaper + Gpu + Media + Output + Clock:
+    let .Some((profile, extension)) = profile_of(&options) else:
+        eprintln(
+            "nippo: no codec called \"${options.codec}\"; use h264, hevc, h264-hw, hevc-hw, prores or vp9",
+        )
+        return ExitCode(2)
+    out := if options.out != "": options.out else: "${options.name}.$extension"
     match options.command:
         "check" =>
             let mut findings = verify(&video)._0
             findings.extend(compile_shaders!(&video, &key_times(&video)))
             let errors = 0
             for finding in findings:
-                level := match finding.severity:
-                    .Error => "error"
-                    .Warning => "warning"
                 if finding.severity == .Error:
                     errors += 1
-                at := match finding.time:
-                    .Some(t) => " at ${t.seconds().to_fixed(2)} s"
-                    .None => ""
-                println(
-                    "$level: ${finding.check} ${finding.id}$at: expected ${finding.expected}, got ${finding.actual}. ${finding.fix}",
-                )
+                print_finding(&finding)
             ExitCode(if errors == 0: 0 else: 1)
         "render" =>
-            match render!(video, out, .H264(options.preset, options.crf)):
+            match render!(video, out, profile):
                 .Ok(report) =>
-                    println(
-                        "${report.frames} frames (${report.repeated} repeated) in ${report.seconds_total} s: ${report.fps().to_fixed(1)} fps",
-                    )
-                    println(
-                        "  hd build ${report.seconds_build.to_fixed(3)} s, native ${report.seconds_native.to_fixed(3)} s (gpu ${report.seconds_gpu.to_fixed(3)} s, waiting on the encoder ${report.seconds_encode_wait.to_fixed(3)} s)",
-                    )
+                    print_report(&report)
                     ExitCode(0)
+                .Err(error) =>
+                    eprintln("nippo: $error")
+                    ExitCode(1)
+        "deliver" =>
+            match deliver!(video, out, profile):
+                .Ok(findings) =>
+                    for finding in findings:
+                        print_finding(&finding)
+                    if findings.is_empty():
+                        println("  delivered: frames, size, rate, length and sound check out")
+                    ExitCode(if findings.is_empty(): 0 else: 1)
                 .Err(error) =>
                     eprintln("nippo: $error")
                     ExitCode(1)
@@ -143,3 +153,74 @@ fn run!(
         other =>
             eprintln("nippo: unknown command \"$other\"")
             ExitCode(2)
+
+## The export profile `options` name, and its file extension.
+fn profile_of(options: &Options) -> (ExportProfile, string)?:
+    match options.codec:
+        "h264" => .Some((.H264(options.preset, options.crf), "mp4"))
+        "hevc" => .Some((.Hevc(options.crf), "mp4"))
+        "h264-hw" => .Some((.H264Hardware(options.quality), "mp4"))
+        "hevc-hw" => .Some((.HevcHardware(options.quality), "mp4"))
+        "prores" => .Some((.ProRes4444, "mov"))
+        "vp9" => .Some((.Vp9Alpha, "webm"))
+        _ => .None
+
+fn print_report(report: &Report) -> void $ Console:
+    println(
+        "${report.frames} frames (${report.repeated} repeated) in ${report.seconds_total} s: ${report.fps().to_fixed(1)} fps",
+    )
+    match report.leveling:
+        .Some(l) =>
+            limited := if l.limit.is_some(): ", limited" else: ""
+            println(
+                "  sound measured ${l.measured.to_fixed(1)} LUFS, gain ${l.gain_db.to_fixed(1)} dB$limited",
+            )
+        .None => pass
+    println(
+        "  hd build ${report.seconds_build.to_fixed(3)} s, native ${report.seconds_native.to_fixed(3)} s (gpu ${report.seconds_gpu.to_fixed(3)} s, waiting on the encoder ${report.seconds_encode_wait.to_fixed(3)} s)",
+    )
+
+fn print_finding(finding: &Finding) -> void $ Console:
+    level := match finding.severity:
+        .Error => "error"
+        .Warning => "warning"
+    at := match finding.time:
+        .Some(t) => " at ${t.seconds().to_fixed(2)} s"
+        .None => ""
+    println(
+        "$level: ${finding.check} ${finding.id}$at: expected ${finding.expected}, got ${finding.actual}. ${finding.fix}",
+    )
+
+## Renders, then checks the file: stills of three frames drawn again and
+## compared with the export decoded as a player decodes it, the
+## container's facts, and the sound's loudness against the target.
+fn deliver!(
+    video: Video,
+    out: string,
+    profile: ExportProfile,
+) -> Result[
+    List[Finding],
+    string,
+] $ Console + FsRead + FsWrite + Shaper + Gpu + Media + Output + Clock:
+    report := match render!(video, out, profile):
+        .Ok(r) => r
+        .Err(error) => return .Err("$error")
+    print_report(&report)
+    frames := video.rate.frames_in(video.duration)
+    let mut references: List[(Time, List[u8])] = []
+    for k in 1..4:
+        t := video.rate.at(frames * k / 4)
+        path := "$out.reference-$k.png"
+        match still!(video, t, path):
+            .Ok(_) => pass
+            .Err(error) => return .Err("drawing the reference at ${t.seconds()} s: $error")
+        bytes := match read_bytes!(Path(path)):
+            .Ok(b) => b
+            .Err(error) => return .Err("$error")
+        _ := remove_file!(Path(path))
+        references.push((t, bytes))
+    export := match read_bytes!(Path(out)):
+        .Ok(b) => b
+        .Err(error) => return .Err("$error")
+    alpha := profile == .ProRes4444 || profile == .Vp9Alpha
+    .Ok(check_export!(&video, &export, &references, alpha))

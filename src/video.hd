@@ -2,6 +2,7 @@
 ## to show (one scene clip), with the checks it promises to pass.
 
 use pkg.geom.{Rect, Size}
+use pkg.loudness.Loudness
 use pkg.style.Color
 use pkg.clip.Clip
 use pkg.code.CodeMorphPlan
@@ -134,6 +135,8 @@ pub struct Video:
     pub checks: List[Check] = []
     ## Effects render at this fraction of full resolution (`effect_scale`).
     pub effect_scale: f64 = 1.0
+    ## The integrated loudness the sound is brought to, if any.
+    pub loudness: Loudness? = .None
 
 impl Video:
     pub fn new(
@@ -181,6 +184,11 @@ impl Video:
     ## sharp. 1 for final output; 0.5 is a quick draft.
     pub fn effect_scale(self, scale: f64) -> Video:
         Video { ...self, effect_scale: scale }
+    ## Brings the mixed sound to `target`'s integrated loudness with one
+    ## gain measured before encoding, and a limiter at its peak ceiling
+    ## when the gain would cross it. Dynamics stay as mixed.
+    pub fn loudness(self, target: Loudness) -> Video:
+        Video { ...self, loudness: .Some(target) }
 
 ## A named project the CLI can build: preparation, then one video per variant.
 pub struct Project:

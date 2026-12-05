@@ -1,0 +1,275 @@
+## Delivery (design §5): what a render promises about its file, measured
+## rather than assumed. `program!` mixes a video's sound the way the
+## encoder's audio graph will (start, trim, gain, fade, summed), mono at
+## 48 kHz, so a loudness target becomes one gain known before encoding.
+
+use pkg.check.Finding
+use pkg.loudness.{Loudness, RATE, integrated, peak}
+use pkg.native.{Media, SHORT, describe}
+use pkg.prepare.AudioClip
+use pkg.time.Time
+use pkg.video.Video
+use pkg.wav.decode as decode_wav
+
+## The gain that brings a program to a target, and whether a limiter must
+## hold its peaks.
+@derive(Eq, Debug)
+pub struct Leveling:
+    ## The program as mixed, before the gain.
+    pub measured: f64
+    pub gain_db: f64
+    ## The peak ceiling in dBFS, when the gain would cross it.
+    pub limit: f64?
+
+## The gain `video` needs for `target`, from its mixed sound.
+pub fn leveling!(video: &Video, target: Loudness) -> Result[Leveling, string] $ Media:
+    mixed := program!(video)?
+    measured := integrated(&mixed)
+    if measured <= -199.0:
+        return .Err("the sound is silent or shorter than 400 ms; there's no loudness to set")
+    gain := target.target - measured
+    let limit: f64? = if peak(&mixed) + gain > target.peak: .Some(target.peak) else: .None
+    .Ok(Leveling { measured, gain_db: gain, limit })
+
+## The video's sound mixed as the encoder will, mono 48 kHz, as long as
+## the picture.
+pub fn program!(video: &Video) -> Result[List[f32], string] $ Media:
+    total := video.rate.at(video.rate.frames_in(video.duration)).seconds()
+    length := usize(total * RATE)
+    let mut out: List[f32] = [for _ in 0..length => 0.0f32]
+    for track in video.audio:
+        samples := mono!(&track)?
+        skip := usize((track.from.seconds() * RATE).round())
+        delay := usize((track.start.seconds() * RATE).round())
+        gain := 10.0 ** (track.gain_db / 20.0)
+        fade := track.fade_out.seconds()
+        fade_start := (total - fade) * RATE
+        let i = 0
+        while delay + i < length && skip + i < samples.len():
+            at := delay + i
+            let g = gain
+            if fade > 0.0 && f64(at) > fade_start:
+                g = g * (1.0 - (f64(at) - fade_start) / (fade * RATE)).max(0.0)
+            out[at] = out[at] + f32(f64(samples[skip + i]) * g)
+            i += 1
+    .Ok(out)
+
+## A track's sound from its file's start, mono 48 kHz: WAV read here,
+## anything else decoded by `Media`.
+fn mono!(track: &AudioClip) -> Result[List[f32], string] $ Media:
+    match decode_wav(&track.bytes):
+        .Ok(pcm) =>
+            frames := pcm.data.len() / usize(pcm.channels * 2)
+            let mut samples: List[f32] = []
+            for f in 0..frames:
+                let sum = 0.0
+                for c in 0..usize(pcm.channels):
+                    k := (f * usize(pcm.channels) + c) * 2
+                    v := i64(pcm.data[k]) | (i64(pcm.data[k + 1]) << 8)
+                    sum += f64(if v >= 32768: v - 65536 else: v) / 32768.0
+                samples.push(f32(sum / f64(pcm.channels)))
+            .Ok(resample(&samples, f64(pcm.rate)))
+        .Err(_) => decoded!(&track.bytes, track.provenance.source)
+
+fn decoded!(bytes: &List[u8], name: string) -> Result[List[f32], string] $ Media:
+    let mut info: List[f64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    handle := $.use(Media).open(bytes, &mut info)
+    if handle < 0:
+        return .Err("$name isn't sound ffprobe can read (${describe(handle)})")
+    let capacity = usize(info[4] * RATE) + usize(RATE)
+    while true:
+        let mut samples: List[f32] = [for _ in 0..capacity => 0.0f32]
+        count := $.use(Media).pcm(handle, &mut samples)
+        if count == SHORT:
+            needed := usize(samples[0])
+            capacity = if needed > capacity * 2: needed else: capacity * 2
+            continue
+        if count < 0:
+            return .Err("$name's sound didn't decode (${describe(count)})")
+        samples.truncate(usize(count))
+        return .Ok(samples)
+
+## Linear resampling to 48 kHz: enough for measuring loudness.
+fn resample(samples: &List[f32], rate: f64) -> List[f32]:
+    if rate == RATE || samples.is_empty():
+        return *samples
+    n := usize(f64(samples.len()) * RATE / rate)
+    last := samples.len() - 1
+    [for i in 0..n => sample_at(samples, f64(i) * rate / RATE, last)]
+
+fn sample_at(samples: &List[f32], x: f64, last: usize) -> f32:
+    i := usize(x)
+    if i >= last:
+        return samples[last]
+    f := f32(x - f64(i))
+    samples[i] * (1.0f32 - f) + samples[i + 1] * f
+
+# ---------------------------------------------------------------- export checks
+
+## How far a decoded export may stray from the frame drawn, in 8-bit
+## levels averaged over the frame: chroma subsampling and quantization
+## stay under it, a wrong color matrix doesn't.
+pub let FRAME_TOLERANCE: f64 = 2.5
+
+## Checks an encoded export against the video: its size, rate and
+## length; each reference still (a PNG of the frame drawn at that time)
+## against the export decoded as a player decodes it, alpha included when
+## `alpha`; and its measured loudness against the video's target.
+pub fn check_export!(
+    video: &Video,
+    export: &List[u8],
+    references: &List[(Time, List[u8])],
+    alpha: bool,
+) -> List[Finding] $ Media:
+    let mut out: List[Finding] = []
+    let mut info: List[f64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    handle := $.use(Media).open(export, &mut info)
+    if handle < 0:
+        out.push(
+            problem(
+                "export opens",
+                "a file ffprobe reads",
+                "it didn't open (${describe(handle)})",
+                "look at the encoder's message",
+            ),
+        )
+        return out
+    width := video.target.width
+    height := video.target.height
+    if info[0] != width || info[1] != height:
+        out.push(
+            problem(
+                "export size",
+                "$width×$height",
+                "${info[0]}×${info[1]}",
+                "the encoder changed the size; check its arguments",
+            ),
+        )
+    rate := f64(video.rate.num) / f64(video.rate.den)
+    if info[3] <= 0.0 || (info[2] / info[3] - rate).abs() > 0.01:
+        out.push(
+            problem(
+                "export rate",
+                "$rate fps",
+                "${info[2]}/${info[3]}",
+                "the encoder changed the rate",
+            ),
+        )
+    length := video.duration.seconds()
+    if (info[4] - length).abs() > 1.5 / rate + 0.05:
+        out.push(
+            problem(
+                "export length",
+                "${length.to_fixed(3)} s",
+                "${info[4].to_fixed(3)} s",
+                "frames or sound are missing or padded",
+            ),
+        )
+    if !video.audio.is_empty() && info[5] <= 0.0:
+        out.push(problem("export sound", "a sound stream", "none", "the audio graph failed"))
+    for (t, png) in references:
+        out.extend(compare!(handle, t, &png, usize(width), usize(height), alpha))
+    match video.loudness:
+        .Some(target) if info[5] > 0.0 =>
+            match decoded!(export, "the export"):
+                .Ok(samples) =>
+                    measured := integrated(&samples)
+                    if (measured - target.target).abs() > 1.0:
+                        out.push(
+                            problem(
+                                "export loudness",
+                                "${target.target} LUFS",
+                                "${measured.to_fixed(1)} LUFS",
+                                "the leveling didn't hold; look at the audio graph",
+                            ),
+                        )
+                    top := peak(&samples)
+                    if top > target.peak + 0.5:
+                        out.push(
+                            problem(
+                                "export peak",
+                                "at most ${target.peak} dBFS",
+                                "${top.to_fixed(1)} dBFS",
+                                "the limiter didn't hold",
+                            ),
+                        )
+                .Err(reason) =>
+                    out.push(
+                        problem(
+                            "export loudness",
+                            "sound to measure",
+                            reason,
+                            "look at the audio graph",
+                        ),
+                    )
+        _ => pass
+    out
+
+fn compare!(
+    handle: i32,
+    t: Time,
+    png: &List[u8],
+    width: usize,
+    height: usize,
+    alpha: bool,
+) -> List[Finding] $ Media:
+    let mut out: List[Finding] = []
+    let mut info: List[f64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    still := $.use(Media).open(png, &mut info)
+    size := width * height * 4
+    let mut drawn: List[u8] = [for _ in 0..size => 0u8]
+    let mut shown: List[u8] = [for _ in 0..size => 0u8]
+    micros := t.flicks * 10 / 7056
+    if still < 0 || $.use(Media).pixels(still, 0, &mut drawn) < 0:
+        out.push(
+            problem(
+                "export frames",
+                "the reference still at ${t.seconds()} s",
+                "it didn't decode",
+                "rerun the delivery check",
+            ),
+        )
+        return out
+    got := $.use(Media).pixels(handle, micros, &mut shown)
+    if got < 0:
+        out.push(
+            problem(
+                "export frames",
+                "a frame at ${t.seconds()} s",
+                "none (${describe(got)})",
+                "the export is short or unreadable",
+            ),
+        )
+        return out
+    channels := if alpha: 4 else: 3
+    let mut sums: List[f64] = [0.0, 0.0, 0.0, 0.0]
+    let count = 0
+    let p = 0
+    # Every 7th pixel: a few hundred thousand samples a frame.
+    while p + 3 < size:
+        for c in 0..channels:
+            sums[c] += (f64(drawn[p + c]) - f64(shown[p + c])).abs()
+        count += 1
+        p += 28
+    names := ["red", "green", "blue", "alpha"]
+    for c in 0..channels:
+        error := sums[c] / f64(count)
+        if error > FRAME_TOLERANCE:
+            out.push(
+                Finding {
+                    severity: .Error,
+                    check: "export frames",
+                    time: .Some(t),
+                    expected: "${names[c]} within $FRAME_TOLERANCE levels of the frame drawn",
+                    actual: "${error.to_fixed(2)} levels off on average",
+                    fix: "the export's color conversion or tags don't match what players assume",
+                },
+            )
+    out
+
+fn problem(check: string, expected: string, actual: string, fix: string) -> Finding:
+    Finding { severity: .Error, check, time: .None, expected, actual, fix }
+
+tests:
+    it("resamples to 48 kHz"):
+        assert_equal(resample(&[0.0f32, 1.0f32], 24000.0), [0.0f32, 0.5f32, 1.0f32, 1.0f32])

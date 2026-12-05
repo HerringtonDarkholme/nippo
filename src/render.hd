@@ -4,6 +4,7 @@
 
 use std.time.{Clock, Instant, elapsed, monotonic}
 use pkg.check.Finding
+use pkg.delivery.{Leveling, leveling}
 use pkg.display.Program
 use pkg.geom.{Affine, Size}
 use pkg.native.{BAD_KERNEL, Gpu, Media, Output, Shaper, describe}
@@ -37,6 +38,11 @@ pub enum ExportProfile:
     ## H.264 by x264; `preset` and `crf` as x264 takes them.
     H264(preset: string, crf: u32)
     Hevc(crf: u32)
+    ## H.264 on the media engine (VideoToolbox), at constant quality
+    ## `quality`, 1 to 100: much faster than x264, files a little larger.
+    H264Hardware(quality: u32)
+    ## HEVC on the media engine (VideoToolbox), tagged `hvc1` for Apple players.
+    HevcHardware(quality: u32)
     ## ProRes 4444 with alpha.
     ProRes4444
     ## VP9 in WebM with alpha.
@@ -57,6 +63,8 @@ pub struct Report:
     pub seconds_gpu: f64 = 0.0
     pub seconds_encode_wait: f64 = 0.0
     pub findings: List[Finding] = []
+    ## The gain a loudness target asked for, as measured before encoding.
+    pub leveling: Leveling? = .None
 
 impl Report:
     pub fn fps(&self) -> f64:
@@ -67,7 +75,7 @@ fn rate_arg(rate: Rate) -> string:
 
 ## The ffmpeg filter graph that delays, fades and mixes the video's audio
 ## into `[aout]`, padded or cut to the video's length. Track `i` is input `i + 1`.
-pub fn audio_graph(video: &Video) -> string:
+pub fn audio_graph(video: &Video, level: Leveling? = .None) -> string:
     let mut parts: List[string] = []
     total := video.rate.at(video.rate.frames_in(video.duration)).seconds()
     for (i, track) in video.audio.iter().enumerate():
@@ -83,12 +91,27 @@ pub fn audio_graph(video: &Video) -> string:
         parts.push("[${i + 1}:a]${steps.join(",")}[a$i]")
     inputs := [for i in 0..video.audio.len() => "[a$i]"].join("")
     mix := if video.audio.len() > 1: "amix=inputs=${video.audio.len()}:normalize=0," else: ""
-    parts.push("$inputs${mix}apad,atrim=end=${total.to_fixed(3)}[aout]")
+    # One gain for the whole program, then a limiter only if the gain
+    # would cross the peak ceiling; it compensates its own delay.
+    leveled := match level:
+        .Some(l) =>
+            limiter := match l.limit:
+                .Some(ceiling) =>
+                    ",alimiter=limit=${(10.0 ** (ceiling / 20.0)).to_fixed(4)}:level=false:latency=true"
+                .None => ""
+            "volume=${l.gain_db.to_fixed(3)}dB$limiter,"
+        .None => ""
+    parts.push("$inputs${mix}${leveled}apad,atrim=end=${total.to_fixed(3)}[aout]")
     parts.join(";")
 
 ## The ffmpeg arguments that read raw frames and encode `profile`.
 ## `inputs` are the output's numbers for the audio files, in order.
-pub fn encoder_args(video: &Video, profile: ExportProfile, inputs: List[i32] = []) -> List[string]:
+pub fn encoder_args(
+    video: &Video,
+    profile: ExportProfile,
+    inputs: List[i32] = [],
+    level: Leveling? = .None,
+) -> List[string]:
     input := [
         "-y",
         "-loglevel",
@@ -111,7 +134,7 @@ pub fn encoder_args(video: &Video, profile: ExportProfile, inputs: List[i32] = [
         audio.extend(
             [
                 "-filter_complex",
-                audio_graph(video),
+                audio_graph(video, level=level),
                 "-map",
                 "0:v",
                 "-map",
@@ -122,11 +145,26 @@ pub fn encoder_args(video: &Video, profile: ExportProfile, inputs: List[i32] = [
                 "192k",
             ],
         )
+    # Rec. 709, limited range: the matrix the pixels are converted with
+    # and the tags players read, so they decode the colors drawn.
+    color := [
+        "-vf",
+        "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-colorspace",
+        "bt709",
+        "-color_range",
+        "tv",
+    ]
     match profile:
         .H264(preset, crf) =>
             [
                 input...,
                 audio...,
+                color...,
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -144,6 +182,7 @@ pub fn encoder_args(video: &Video, profile: ExportProfile, inputs: List[i32] = [
             [
                 input...,
                 audio...,
+                color...,
                 "-c:v",
                 "libx265",
                 "-crf",
@@ -155,10 +194,45 @@ pub fn encoder_args(video: &Video, profile: ExportProfile, inputs: List[i32] = [
                 "-f",
                 "mp4",
             ]
+        .H264Hardware(quality) =>
+            [
+                input...,
+                audio...,
+                color...,
+                "-c:v",
+                "h264_videotoolbox",
+                "-q:v",
+                "$quality",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+            ]
+        .HevcHardware(quality) =>
+            [
+                input...,
+                audio...,
+                color...,
+                "-c:v",
+                "hevc_videotoolbox",
+                "-q:v",
+                "$quality",
+                "-pix_fmt",
+                "yuv420p",
+                "-tag:v",
+                "hvc1",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+            ]
         .ProRes4444 =>
             [
                 input...,
                 audio...,
+                color...,
                 "-c:v",
                 "prores_ks",
                 "-profile:v",
@@ -171,7 +245,17 @@ pub fn encoder_args(video: &Video, profile: ExportProfile, inputs: List[i32] = [
                 "mov",
             ]
         .Vp9Alpha =>
-            [input..., audio..., "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-f", "webm"]
+            [
+                input...,
+                audio...,
+                color...,
+                "-c:v",
+                "libvpx-vp9",
+                "-pix_fmt",
+                "yuva420p",
+                "-f",
+                "webm",
+            ]
         .Png => [input..., "-frames:v", "1", "-update", "1", "-c:v", "png", "-f", "image2"]
 
 ## The geometry shaders a program draws, each once, in order of first use.
@@ -324,18 +408,27 @@ impl Painter:
         .Ok(())
 
 ## Hands the audio to the output, starts it, and opens the GPU on it.
-fn start(
+fn start!(
     video: &Video,
     profile: ExportProfile,
     path: string,
-) -> Result[Painter, RenderError] $ Gpu + Output:
+) -> Result[Painter, RenderError] $ Gpu + Output + Media:
+    let level: Leveling? = match video.loudness:
+        .Some(target) if profile != .Png && !video.audio.is_empty() =>
+            match leveling!(video, target):
+                .Ok(l) => .Some(l)
+                .Err(reason) => return .Err(.Native("set the loudness", reason))
+        _ => .None
     let mut inputs: List[i32] = []
     if profile != .Png:
         for track in video.audio:
             number := $.use(Output).input(&track.bytes)
             check(number, "add an audio track")?
             inputs.push(number)
-    session := $.use(Output).start(encoder_args(video, profile, inputs=inputs).join("\u{1f}"), path)
+    session := $.use(Output).start(
+        encoder_args(video, profile, inputs=inputs, level=level).join("\u{1f}"),
+        path,
+    )
     check(session, "start the encoder")?
     check(
         $.use(Gpu).open(u32(video.target.width), u32(video.target.height), session),
@@ -355,6 +448,7 @@ fn start(
         Painter {
             resolver: Resolver::with_pictures(pictures).at_effect_scale(video.effect_scale),
             linear: video.color == .LinearToSdr,
+            report: Report { leveling: level },
         },
     )
 
@@ -382,7 +476,7 @@ pub fn render!(
     profile: ExportProfile,
 ) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
-    let mut painter = start(&video, profile, path)?
+    let mut painter = start!(&video, profile, path)?
     for index in 0..video.rate.frames_in(video.duration):
         painter.paint(&video, index)?
     finish!(painter, started)
@@ -395,7 +489,7 @@ pub fn interval!(
     profile: ExportProfile,
 ) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
-    let mut painter = start(&video, profile, path)?
+    let mut painter = start!(&video, profile, path)?
     first := span.start.frame_index(video.rate)
     end := video.rate.frames_in(span.end)
     total := video.rate.frames_in(video.duration)
@@ -411,7 +505,7 @@ pub fn still!(
     path: string,
 ) -> Result[void, RenderError] $ Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
-    let mut painter = start(&video, .Png, path)?
+    let mut painter = start!(&video, .Png, path)?
     painter.paint(&video, time.frame_index(video.rate))?
     _ := finish!(painter, started)?
     .Ok(())

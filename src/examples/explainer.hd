@@ -2,6 +2,7 @@
 ## narration cue, each with its own local time, so no beat computes
 ## absolute windows. Captions and the title run the whole length.
 
+use pkg.loudness.Loudness
 use pkg.prelude.{
     glow,
     CaptionStyle,
@@ -174,6 +175,7 @@ pub fn video(p: Props, a: Prepared) -> Video:
     Video::new(target, rate, duration, hex("#0b1020"), a.fonts)
         .picture(picture)
         .audio(a.voice.audio().gain_db(-1.0))
+        .loudness(Loudness::podcast())
         .verify(
             [
                 Check::no_missing_glyphs(),

@@ -55,6 +55,10 @@ pub trait Media:
     fn frame(&mut self, handle: i32, pts: i64, id: i32) -> i32
     ## Decoded PCM samples of the audio stream, for analysis.
     fn pcm(&mut self, handle: i32, out: &mut List[f32]) -> i32
+    ## The RGBA pixels of the frame showing at `pts`, as a player would
+    ## decode them (by the stream's color tags), into `out`: width × height
+    ## × 4 bytes. For checking what an export holds.
+    fn pixels(&mut self, handle: i32, pts: i64, out: &mut List[u8]) -> i32
 
 ## Encodes frames and audio into a file the program was granted.
 @host

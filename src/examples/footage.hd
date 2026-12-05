@@ -3,6 +3,7 @@
 ## inset shows the same file at half speed, on its own clock; rings pulse
 ## on onsets found in the file's sound, which plays underneath.
 
+use pkg.loudness.Loudness
 use pkg.prelude.{
     Check,
     Clip,
@@ -106,6 +107,7 @@ pub fn video(a: Prepared) -> Video:
     )
         .scene(fn(): scene(a, slow))
         .audio(a.clip.sound().gain_db(-12.0))
+        .loudness(Loudness::broadcast())
         .images([a.poster])
         .verify(
             [

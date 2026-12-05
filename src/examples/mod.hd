@@ -13,6 +13,7 @@ use pkg.examples.explainer
 use pkg.examples.sentence
 use pkg.examples.transitions
 use pkg.examples.costs
+use pkg.examples.overlay
 use pkg.examples.social
 use pkg.examples.surfaces
 use pkg.examples.walkthrough
@@ -69,6 +70,11 @@ pub fn projects() -> List[Project]:
             build: build_footage,
         },
         Project { name: "formula", about: "Typst math as outlines", build: build_formula },
+        Project {
+            name: "overlay",
+            about: "a lower third on transparency, for alpha delivery",
+            build: build_overlay,
+        },
         Project {
             name: "kinetic",
             about: "the motion library showcase: patterns, trails, blur, transitions, glass",
@@ -159,6 +165,9 @@ fn build_footage!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_formula!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([formula.video(formula.prepare!()?)])
+
+fn build_overlay!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([overlay.video()])
 
 fn build_kinetic!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([kinetic.video()])
