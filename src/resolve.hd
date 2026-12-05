@@ -9,7 +9,7 @@ use pkg.native.{SHORT, Shaper, describe}
 use pkg.node.{CodeNode, CodeToken, Extent, Node, Shader, TextNode}
 use pkg.style.{Color, StrokeStyle}
 use pkg.time.Time
-use pkg.typeset.{Shaped, decode, extent, line_count, place}
+use pkg.typeset.{Shaped, decode, extent, line_count, place, word_origins as origins_of}
 
 # What one shader pass may take: the native uniform record holds 16
 # parameters, and binds input 0 plus three more.
@@ -149,6 +149,17 @@ impl Resolver:
                         out.push(shape.transformed(moved))
                 _ => pass
         .Ok(out)
+
+    ## The box `text` takes once laid out, from its origin.
+    pub fn text_box(&mut self, text: &TextNode) -> Result[Rect, ResolveError] $ Shaper:
+        shaped := self.shape(text)?
+        .Ok(extent(&shaped, text))
+
+    ## Where each word of `text` starts once laid out: left edge and
+    ## baseline, in the text's units.
+    pub fn word_origins(&mut self, text: &TextNode) -> Result[List[Point], ResolveError] $ Shaper:
+        shaped := self.shape(text)?
+        .Ok(origins_of(&shaped, text))
 
     ## One glyph's outline from the shaper, at the origin, y down.
     fn glyph(&mut self, font: u32, glyph: u32, size: f64) -> Result[Outline, ResolveError] $ Shaper:

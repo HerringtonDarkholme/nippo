@@ -33,6 +33,8 @@ Use scoped data keys, source spans and prepared particle IDs. Reused components 
 | Text/code morph | Match source/token spans; shape both endpoints; deterministic tie-breaking | Fade unmatched parts and allow match overrides |
 | Path morph | Align contours, winding, start points and compatible segments | Error or explicit crossfade when topology is incompatible |
 
+**Text morphs (built):** `prepare_text_morph!(before, after)` lays out two `text(...)` nodes once, aligns them in a box as wide as the wider by their own alignment, and pairs words with equal text (longest common subsequence, then the nearest equal word left over). `sample(progress)` draws both texts with word treatments: matched words of the first `shift_words` toward their place in the second; the first's other words fade out over the first half, the second's fade in over the second half; the ends are the exact texts. `TextMorph.width` is the shared box (`sentence`).
+
 FLIP-style animation resolves declared endpoints, not the previous rendered frame. Reflow across aspect ratios may require endpoint text-layout morphs; stretching glyphs is not an automatic substitute. Code matching is semantic token correspondence, not a claim of a general AST transformation. Math should expose named subexpressions alongside exported geometry. [Shiki Magic Move](https://shiki.style/packages/magic-move), [maintainer explanation](https://antfu.me/posts/shiki-magic-move), [Manim matching TeX](https://docs.manim.community/en/stable/reference/manim.animation.transform_matching_parts.TransformMatchingTex.html).
 
 ## Typography, math and captions

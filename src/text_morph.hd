@@ -1,0 +1,185 @@
+## Text morphs (design §3 "Identity and morphing"): one sentence becoming
+## another. Words are matched by their text, in order first (longest
+## common subsequence), then any equal word left over. Matched words glide
+## from where the first text sets them to where the second does; the
+## first text's other words fade out, the second's fade in. Both texts are
+## laid out once, in preparation, and every sample draws the two texts
+## with word treatments, so the ends are exactly the source texts. The two
+## are aligned in a box as wide as the wider, by their own alignment, so a
+## centered sentence stays centered as it changes length.
+
+use pkg.geom.Point
+use pkg.native.Shaper
+use pkg.node.{Node, Select, group}
+use pkg.prepare.PrepareError
+use pkg.resolve.Resolver
+use pkg.typeset.word_spans
+
+## A prepared morph between two text nodes drawn at the same origin.
+@derive(Eq, Debug)
+pub struct TextMorph:
+    before: Node
+    after: Node
+    ## For each word of `before`: the word of `after` it becomes, if any.
+    pairs: List[usize?]
+    ## For each word of `after`: whether a word of `before` becomes it.
+    taken: List[bool]
+    ## Where each word of `before` must move to reach its match.
+    moves: List[Point]
+    ## The width both texts are aligned in.
+    pub width: f64
+
+impl TextMorph:
+    ## The morph at `progress` (0 to 1, eased by the caller).
+    pub fn sample(&self, progress: f64) -> Node:
+        u := progress.max(0.0).min(1.0)
+        if u <= 0.0:
+            return self.before
+        if u >= 1.0:
+            return self.after
+        let leaving = self.before
+        for (i, pair) in self.pairs.iter().enumerate():
+            match pair:
+                .Some(_) =>
+                    leaving = leaving.shift_words(
+                        .Index(i),
+                        self.moves[i].x * u,
+                        self.moves[i].y * u,
+                    )
+                .None => leaving = leaving.style_words(.Index(i), opacity=1.0 - fade(u * 2.0))
+        let arriving = self.after
+        for (j, taken) in self.taken.iter().enumerate():
+            arriving = arriving.style_words(
+                .Index(j),
+                opacity=if taken: 0.0 else: fade(u * 2.0 - 1.0)
+            )
+        group([leaving, arriving])
+
+    ## How many words of the first text found a partner.
+    pub fn matched(&self) -> usize:
+        let n = 0
+        for pair in self.pairs:
+            if pair.is_some():
+                n += 1
+        n
+
+## Leaving words fade out over the first half and arriving words in over
+## the second, so the two never crowd the same place at once.
+fn fade(u: f64) -> f64:
+    v := u.max(0.0).min(1.0)
+    v * v * (3.0 - 2.0 * v)
+
+## Lays both texts out and matches their words. Each must be a `text(...)`
+## node; place the morph's result where the texts belong.
+pub fn prepare_text_morph!(before: Node, after: Node) -> Result[TextMorph, PrepareError] $ Shaper:
+    let .Text(from) = before else:
+        return .Err(.Invalid("a text morph starts from a text(...) node"))
+    let .Text(to) = after else:
+        return .Err(.Invalid("a text morph ends at a text(...) node"))
+    let mut resolver = Resolver::new()
+    let (from_box, to_box) = match (resolver.text_box(&from), resolver.text_box(&to)):
+        (.Ok(x), .Ok(y)) => (x, y)
+        _ => return .Err(.Invalid("couldn't lay out the morph's texts"))
+    wide := from_box.width.max(to_box.width)
+    share := match from.align:
+        .Start => 0.0
+        .Center => 0.5
+        .End => 1.0
+    from_left := (wide - from_box.width) * share
+    to_left := (wide - to_box.width) * share
+    start := match resolver.word_origins(&from):
+        .Ok(p) => p
+        .Err(error) => return .Err(.Invalid("laying out \"${from.content}\": $error"))
+    end := match resolver.word_origins(&to):
+        .Ok(p) => p
+        .Err(error) => return .Err(.Invalid("laying out \"${to.content}\": $error"))
+    a := words(from.content)
+    b := words(to.content)
+    pairs := match_words(&a, &b)
+    let mut taken: List[bool] = [for _ in b => false]
+    let mut moves: List[Point] = [for _ in a => Point { x: 0.0, y: 0.0 }]
+    for (i, pair) in pairs.iter().enumerate():
+        match pair:
+            .Some(j) =>
+                taken[j] = true
+                moves[i] = Point {
+                    x: end[j].x + to_left - (start[i].x + from_left),
+                    y: end[j].y - start[i].y,
+                }
+            .None => pass
+    .Ok(
+        TextMorph {
+            before: before.translate(from_left, 0.0),
+            after: after.translate(to_left, 0.0),
+            pairs,
+            taken,
+            moves,
+            width: wide,
+        },
+    )
+
+fn words(content: string) -> List[string]:
+    [for (s, e) in word_spans(content) => content.slice(s, e)]
+
+## Pairs words with equal text: the longest common subsequence keeps
+## order, then each word left over takes the nearest equal word left over.
+pub fn match_words(a: &List[string], b: &List[string]) -> List[usize?]:
+    n := a.len()
+    m := b.len()
+    # lengths[i][j]: the common subsequence of a[i..] and b[j..].
+    let mut lengths: List[List[usize]] = [for _ in 0..(n + 1) => [for _ in 0..(m + 1) => 0]]
+    let i = n
+    while i > 0:
+        i -= 1
+        let j = m
+        while j > 0:
+            j -= 1
+            lengths[i][j] = if a[i] == b[j]:
+                lengths[i + 1][j + 1] + 1
+            else if lengths[i + 1][j] >= lengths[i][j + 1]:
+                lengths[i + 1][j]
+            else:
+                lengths[i][j + 1]
+    let mut pairs: List[usize?] = [for _ in 0..n => .None]
+    let mut used: List[bool] = [for _ in 0..m => false]
+    let x = 0
+    let y = 0
+    while x < n && y < m:
+        if a[x] == b[y]:
+            pairs[x] = .Some(y)
+            used[y] = true
+            x += 1
+            y += 1
+        else if lengths[x + 1][y] >= lengths[x][y + 1]:
+            x += 1
+        else:
+            y += 1
+    for k in 0..n:
+        if pairs[k].is_some():
+            continue
+        let best: usize? = .None
+        for l in 0..m:
+            if !used[l] && a[k] == b[l]:
+                closer := match best:
+                    .Some(c) => distance(l, k) < distance(c, k)
+                    .None => true
+                if closer:
+                    best = .Some(l)
+        match best:
+            .Some(l) =>
+                pairs[k] = .Some(l)
+                used[l] = true
+            .None => pass
+    pairs
+
+fn distance(p: usize, q: usize) -> usize:
+    if p > q: p - q else: q - p
+
+tests:
+    it("matches words in order, then moved words"):
+        a := ["the", "cache", "is", "fast"]
+        b := ["fast", "is", "the", "cache"]
+        assert_equal(match_words(&a, &b), [.Some(2), .Some(3), .Some(1), .Some(0)])
+        c := ["a", "slow", "path"]
+        d := ["a", "fast", "path"]
+        assert_equal(match_words(&c, &d), [.Some(0), .None, .Some(2)])

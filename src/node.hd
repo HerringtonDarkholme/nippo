@@ -98,6 +98,8 @@ pub enum TextTreatment:
     RevealWords(time: Time, start: Time, stagger: Time, fade: Time, rise: f64)
     ## Scales selected words about their own centers, recolors, fades.
     StyleWords(select: Select, scale: f64, color: Color?, opacity: f64)
+    ## Moves selected words by `x, y` after layout, without reflow.
+    ShiftWords(select: Select, x: f64, y: f64)
 
 ## Which words a treatment selects.
 @derive(Eq, Debug)
@@ -448,6 +450,10 @@ impl Node:
         opacity: f64 = 1.0,
     ) -> Node:
         self.treat_text(.StyleWords(select, scale, color, opacity))
+    ## Moves the selected words by `x, y` after layout; the text's box and
+    ## the other words stay where they are.
+    pub fn shift_words(self, select: Select, x: f64, y: f64) -> Node:
+        self.treat_text(.ShiftWords(select, x, y))
     ## Emphasizes the code in `text` (found in the `side` source): every
     ## other token dims by `dim * amount`. Reaches code through wrappers
     ## with one child, as `style_words` reaches text.

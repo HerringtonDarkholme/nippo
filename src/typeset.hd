@@ -151,6 +151,7 @@ fn word_of(spans: &List[(usize, usize)], offset: usize) -> usize?:
 struct Look:
     opacity: f64 = 1.0
     rise: f64 = 0.0
+    shift: f64 = 0.0
     scale: f64 = 1.0
     color: Color?
 
@@ -178,6 +179,10 @@ fn look(text: &TextNode, index: usize, count: usize, word: string, span: (usize,
                 u := Span { start: begins, end: begins + fade }.progress(time)
                 out.opacity *= u
                 out.rise += rise * (1.0 - u)
+            .ShiftWords(select, x, y) =>
+                if selected(&select, index, count, word, span):
+                    out.shift += x
+                    out.rise += y
             .StyleWords(select, scale, color, opacity) =>
                 if selected(&select, index, count, word, span):
                     out.scale *= scale
@@ -221,7 +226,7 @@ pub fn place(shaped: &Shaped, text: &TextNode) -> List[Run]:
                         color = styled.color.unwrap_or(text.color)
                         color = color.fade(color.a * styled.opacity)
                         center := word_center(shaped, &xs, &ys, line, span)
-                        transform = Affine::translate(0.0, styled.rise)
+                        transform = Affine::translate(styled.shift, styled.rise)
                             .then(Affine::about(Affine::scale(styled.scale, styled.scale), center))
                     .None => pass
             last := runs.len()
@@ -235,6 +240,26 @@ pub fn place(shaped: &Shaped, text: &TextNode) -> List[Run]:
             at := runs.len() - 1
             runs[at].glyphs.extend([f32(g.id), f32(xs[i]), f32(ys[i])])
     runs
+
+## Where each word of the text starts: its first glyph's left edge and
+## baseline, in the text's own units, as `place` lays it out.
+pub fn word_origins(shaped: &Shaped, text: &TextNode) -> List[Point]:
+    words := word_spans(text.content)
+    let mut out: List[Point?] = [for _ in words => .None]
+    placed := lines(shaped, text)
+    area := extent(shaped, text)
+    for (number, line) in placed.iter().enumerate():
+        origin := shaped.glyphs[line.first].x
+        left := (area.width - line.width) * fraction(text.align)
+        baseline := shaped.ascent + line_height(shaped) * f64(number)
+        for i in line.first..line.last:
+            g := shaped.glyphs[i]
+            match word_of(&words, g.offset):
+                .Some(w) =>
+                    if out[w].is_none():
+                        out[w] = .Some(Point { x: left + g.x - origin, y: baseline + g.y })
+                .None => pass
+    [for p in out => p.unwrap_or(Point { x: 0.0, y: 0.0 })]
 
 ## The center of the word covering `span` on `line`.
 fn word_center(
