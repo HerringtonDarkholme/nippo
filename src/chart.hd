@@ -1,0 +1,67 @@
+## Data: typed tables, scales and charts. Values stay apart from the
+## coordinates they animate to, and keep their source for checks.
+
+use pkg.style.Color
+use pkg.node.{Node, NumberFormat}
+
+@derive(Eq, Debug)
+pub enum Column:
+    Text(name: string, values: List[string])
+    Numbers(name: string, values: List[f64])
+
+impl Column:
+    pub fn text(name: string, values: List[string]) -> Column:
+        .Text(name, values)
+    pub fn numbers(name: string, values: List[f64]) -> Column:
+        .Numbers(name, values)
+
+## Columns of equal length.
+@derive(Eq, Debug)
+pub struct Table:
+    pub columns: List[Column]
+
+impl Table:
+    pub fn columns(columns: List[Column]) -> Table:
+        # Equal lengths are checked here; preparation validates first.
+        Table { columns }
+    pub fn rows(&self) -> usize:
+        panic("todo")
+
+## A bar chart keyed by a column of unique categories.
+@derive(Eq, Debug)
+pub struct BarChart:
+    table: Table
+    category: string
+    value: string
+    key: string
+    low: f64 = 0.0
+    high: f64 = 0.0
+    width: f64 = 800.0
+    height: f64 = 480.0
+    x_title: string = ""
+    y_title: string = ""
+    labels: NumberFormat? = .None
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+    reveal: f64 = 1.0
+
+impl BarChart:
+    pub fn new(table: Table, category: string, value: string, key: string) -> BarChart:
+        BarChart { table, category, value, key }
+    ## The value axis; bars start at `low`, normally 0.
+    pub fn domain(self, low: f64, high: f64) -> BarChart:
+        BarChart { ...self, low, high }
+    ## The whole chart's size, axes and labels included.
+    pub fn size(self, width: f64, height: f64) -> BarChart:
+        BarChart { ...self, width, height }
+    pub fn axis_titles(self, x: string, y: string) -> BarChart:
+        BarChart { ...self, x_title: x, y_title: y }
+    pub fn value_labels(self, format: NumberFormat) -> BarChart:
+        BarChart { ...self, labels: .Some(format) }
+    pub fn color(self, color: Color) -> BarChart:
+        BarChart { ...self, color }
+    ## Bars grow from the baseline; the domain and labels don't move.
+    pub fn reveal(self, progress: f64) -> BarChart:
+        BarChart { ...self, reveal: progress }
+    ## The chart as content: keyed marks, axes and labels.
+    pub fn node(&self) -> Node:
+        panic("todo")

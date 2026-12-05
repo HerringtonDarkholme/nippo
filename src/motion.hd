@@ -1,0 +1,83 @@
+## Motion: values that change over time. Most views need only
+## `f.progress(...)` and `mix`; `Track` adds keyframed curves, `Spring` an
+## analytical spring, and `stagger` spreads one motion over many elements.
+
+use pkg.geom.Point
+use pkg.style.Color
+use pkg.time.{Ease, Time}
+
+## A value that can be blended: what a tween or a track animates.
+pub trait Lerp:
+    fn lerp(&self, to: &Self, t: f64) -> Self
+
+impl Lerp for f64:
+    fn lerp(&self, to: &f64, t: f64) -> f64:
+        *self + (*to - *self) * t
+
+impl Lerp for Point:
+    fn lerp(&self, to: &Point, t: f64) -> Point:
+        panic("todo")
+
+impl Lerp for Color:
+    fn lerp(&self, to: &Color, t: f64) -> Color:
+        panic("todo")
+
+## `from` blended toward `to` by `t`.
+pub fn mix[T < Lerp](from: T, to: T, t: f64) -> T:
+    from.lerp(&to, t)
+
+## What a track does before its first key and after its last.
+@derive(Eq, Debug)
+pub enum Extrapolate:
+    Hold
+    Loop
+    PingPong
+
+## One key of a track: from here to the next key, ease with `ease`.
+@derive(Eq, Debug)
+pub struct Key[T]:
+    pub at: Time
+    pub value: T
+    pub ease: Ease = .Linear
+
+## An immutable keyframed curve. Sampling it is pure.
+@derive(Eq, Debug)
+pub struct Track[T]:
+    pub keys: List[Key[T]]
+    pub before: Extrapolate = .Hold
+    pub after: Extrapolate = .Hold
+
+impl[T < Lerp] Track[T]:
+    pub fn new(keys: List[Key[T]]) -> Track[T]:
+        Track { keys }
+    pub fn sample(&self, t: Time) -> T:
+        panic("todo")
+    ## The time the last key is reached.
+    pub fn end(&self) -> Time:
+        panic("todo")
+
+## An analytical spring from 0 to 1. It has no exact physical end, so it
+## settles by `settle`: when it stays within `tolerance` of 1.
+@derive(Eq, Debug)
+pub struct Spring:
+    pub stiffness: f64 = 170.0
+    pub damping: f64 = 26.0
+    pub mass: f64 = 1.0
+    pub tolerance: f64 = 0.001
+
+impl Spring:
+    ## The spring's value `elapsed` after it starts.
+    pub fn at(&self, elapsed: Time) -> f64:
+        panic("todo")
+    ## When it settles within its tolerance.
+    pub fn settle(&self) -> Time:
+        panic("todo")
+
+## Element `index`'s start when each starts `step` after the one before.
+pub fn stagger(start: Time, step: Time, index: i64) -> Time:
+    start + step * index
+
+## Where a sequence of `count` staggered motions ends.
+pub fn stagger_end(start: Time, step: Time, count: i64, each: Time) -> Time:
+    let gaps: i64 = if count > 0: count - 1 else: 0
+    start + step * gaps + each

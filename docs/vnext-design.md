@@ -367,6 +367,23 @@ Test a fresh agent with a constrained versioned reference. Ask it to create a na
 
 **Status:** All `nippo.vnext` names in this reference and the four accompanying examples are proposed. The examples have not been compiled or rendered. The prelude is a design specification, not a published package. Existing hd conventions—ordinary functions, typed records, `:=`, named arguments, `List[T]`, fallible `!` calls and `?`—remain the authoring language.
 
+### Changes from type-checking the skeleton
+
+The skeleton in `src/` type-checks these signatures, and `src/examples/` holds the four §10 examples rewritten against them. Writing them in real hd changed the API in these places:
+
+- **`Time` counts flicks** (1/705,600,000 s) as an `i64`. Every common video and audio rate, NTSC rates included, lands on whole flicks. Boundaries are exact without a general rational type, and times order, add and hash as integers.
+- **No implicit conversion.** hd has no implicit `TextNode → Node`. `text(...)` returns a `Node` with a `Text` variant. `reveal_words`, `style_words` and `focus_source` are `Node` methods that reach text or code through layout and paint wrappers. Past an image operation they give an `Invalid` node, which preflight reports with a fix. This check happens at preflight, not in the type checker.
+- **Echo is a `Clip` method** (`clip.echo(count, spacing, decay, tail)`), not `Fx::echo`. The signature alone shows that echo needs a clip. `clip.fx(effect)` lifts an image effect over every sample.
+- **A clip is data, not a closure of closures.** `Clip` is a tree with a view function at each leaf, plus retime, lift, echo, blur and placement nodes. It can be inspected and cached by its structure.
+- **`series`, `parallel`, `at` and `clip.then(...)` are free functions and methods**, not `Composition::...`.
+- **`Target.inset()` and `.safe_social()` return a `Target`** with a new safe area. `.safe()` returns the `Rect`. This fixes the mismatch in §10.3 and §10.4.
+- **`captions(..., area=...)`**: `box` is a prelude name in hd and can't be a parameter.
+- **`validate(ok, message)` is a plain call.** `!` marks waiting in hd, and validation doesn't wait.
+- **Provider traits declare their rows.** `AssetRead.read!` needs `$ FsRead`, and `Speech.speak!` needs `$ Http + FsRead`. Preparation uses the row aliases `Reading` and `Speaking`.
+- **The native boundary is `Shaper`, `Gpu`, `Media` and `Output`**, as `@host` traits in `src/native/mod.hd`. `Output.finish!` returns a byte count; the encoder writes the granted file itself.
+- **A `Project`** pairs a name with `build!: fn!() -> Result[List[Video], PrepareError] $ Speaking + Reading`. The CLI finds projects in a registry.
+- **The explainer uses one clip per narration cue.** Each beat counts its own local time, and the title and caption layers span the whole video. The other three examples are single continuous shots and stay single views.
+
 ### Ordinary functions are the entry point
 
 A reusable video component is a function returning a node:
@@ -556,7 +573,7 @@ Deliberately exclude a visual editor/timeline, browser fidelity, external editor
 
 ## 10. Four complete example videos
 
-These are complete project specifications against the proposed `nippo.vnext` prelude. They include project props, preparation, helper functions and video construction. They have not been compiled or rendered against the current Nippo checkout. Standard-library operations and font manifests are specified in section 7; the native/framework capabilities are specified in section 8.
+Type-checked versions of these four live in `src/examples/` and follow the changes listed in §7. The listings below are the original proposals. These are complete project specifications against the proposed `nippo.vnext` prelude. They include project props, preparation, helper functions and video construction. They have not been compiled or rendered against the current Nippo checkout. Standard-library operations and font manifests are specified in section 7; the native/framework capabilities are specified in section 8.
 
 The explainer and social promo require a configured `narrator` or a recorded fake speech fixture. No external provider was called in this research. The code walkthrough embeds its source strings. The data story uses explicitly synthetic data and renders three authored aspect variants. Verification declarations are intended checks, not claims that rendering passed.
 

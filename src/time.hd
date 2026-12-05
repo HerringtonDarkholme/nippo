@@ -1,0 +1,222 @@
+## Time: exact instants and spans, frame rates, the local `Frame` a view
+## receives, easing, and maps from one clock to another.
+##
+## `Time` counts flicks, 1/705,600,000 of a second. Every common video rate
+## (24, 25, 30, 48, 50, 60, 120, and 24000/1001, 30000/1001, 60000/1001) and
+## audio rate (8 to 192 kHz) lands on whole flicks, so frame boundaries are
+## exact without a general rational type, and times order and add as
+## integers. A time computed by a speed curve rounds to the nearest flick.
+
+use std.contract.require
+use std.ops.{Add, Mul, Neg, Sub}
+
+pub let FLICKS_PER_SECOND: i64 = 705600000
+
+## An instant or a span, in flicks. Spans may be negative (shutter offsets).
+@derive(Eq, PartialOrd, Ord, Hash, Debug)
+pub struct Time:
+    pub flicks: i64
+
+pub fn ms(n: i64) -> Time:
+    Time { flicks: n * (FLICKS_PER_SECOND / 1000) }
+
+pub fn sec(n: i64) -> Time:
+    Time { flicks: n * FLICKS_PER_SECOND }
+
+impl Time:
+    pub fn zero() -> Time:
+        Time { flicks: 0 }
+    pub fn from_seconds(seconds: f64) -> Time:
+        panic("todo")
+    pub fn seconds(&self) -> f64:
+        f64(self.flicks) / f64(FLICKS_PER_SECOND)
+    pub fn max(self, other: Time) -> Time:
+        (if self >= other: self else: other)
+    pub fn min(self, other: Time) -> Time:
+        (if self <= other: self else: other)
+    ## Rounds up to the next boundary of `rate`'s frame grid.
+    pub fn ceil_to_frame(self, rate: Rate) -> Time:
+        panic("todo")
+    ## The index of the frame at this time on `rate`'s grid, rounding down.
+    pub fn frame_index(self, rate: Rate) -> i64:
+        panic("todo")
+
+impl Add for Time:
+    type Out = Time
+    fn add(self, rhs: Time) -> Time:
+        Time { flicks: self.flicks + rhs.flicks }
+
+impl Sub for Time:
+    type Out = Time
+    fn sub(self, rhs: Time) -> Time:
+        Time { flicks: self.flicks - rhs.flicks }
+
+impl Neg for Time:
+    type Out = Time
+    fn neg(self) -> Time:
+        Time { flicks: -self.flicks }
+
+## A span repeated: `stagger * word_index`.
+impl Mul[i64] for Time:
+    type Out = Time
+    fn mul(self, rhs: i64) -> Time:
+        Time { flicks: self.flicks * rhs }
+
+## A span scaled, rounded to the nearest flick.
+impl Mul[f64] for Time:
+    type Out = Time
+    fn mul(self, rhs: f64) -> Time:
+        panic("todo")
+
+## Frames per second as a ratio: `Rate::new(30000, 1001)` is 29.97.
+@derive(Eq, Hash, Debug)
+pub struct Rate:
+    pub num: i64
+    pub den: i64
+
+impl Rate:
+    pub fn new(num: i64, den: i64) -> Rate:
+        require("a rate is positive"):
+            num > 0 && den > 0
+        Rate { num, den }
+    ## The length of one frame.
+    pub fn frame(&self) -> Time:
+        panic("todo")
+    ## The start of frame `index`.
+    pub fn at(&self, index: i64) -> Time:
+        panic("todo")
+    ## How many frames cover `duration`, rounding up.
+    pub fn frames_in(&self, duration: Time) -> i64:
+        panic("todo")
+
+## A half-open interval of time, `[start, end)`.
+@derive(Eq, Hash, Debug)
+pub struct Span:
+    pub start: Time
+    pub end: Time
+
+impl Span:
+    pub fn new(start: Time, end: Time) -> Span:
+        require("a span doesn't end before it starts"):
+            start <= end
+        Span { start, end }
+    pub fn duration(&self) -> Time:
+        self.end - self.start
+    pub fn contains(&self, t: Time) -> bool:
+        t >= self.start && t < self.end
+    ## Where `t` is through the span, 0 to 1, clamped outside it.
+    pub fn progress(&self, t: Time) -> f64:
+        panic("todo")
+
+## How a value moves from 0 to 1.
+@derive(Eq, Debug)
+pub enum Ease:
+    Linear
+    EaseIn
+    EaseOut
+    EaseInOut
+    ## A CSS-style cubic Bézier through (0, 0), (x1, y1), (x2, y2), (1, 1).
+    Bezier(x1: f64, y1: f64, x2: f64, y2: f64)
+    ## Holds 0 until the end, then jumps to 1.
+    Step
+
+impl Ease:
+    pub fn bezier(x1: f64, y1: f64, x2: f64, y2: f64) -> Ease:
+        .Bezier(x1, y1, x2, y2)
+    ## The eased value of `u`, which is clamped to 0..1 first.
+    pub fn apply(&self, u: f64) -> f64:
+        panic("todo")
+
+## The sample a view is drawing, as a requirement: a view or builder that
+## animates has `$ Frame` in its row and reads `now()` or `progress(...)`.
+## Nothing passes a frame around. A clip installs its own `Frame` for its
+## children, so a delayed, retimed or echoed child sees its own clock.
+##
+## The row is also a fact the renderer uses: a builder without `$ Frame`
+## can't change over time, so its result can be cached across frames.
+pub trait Frame:
+    fn sample(&self) -> Sample
+
+## One sample: its mapped local time, and facts about its delivery.
+## `local` is not the output index divided by a rate.
+@derive(Eq, Debug)
+pub struct Sample:
+    pub local: Time
+    ## The clip's declared length, when it has one.
+    pub length: Time?
+    ## The local frame grid, when samples are uniform (not retimed).
+    pub grid: Rate?
+    ## The output frame this sample belongs to, for reports only.
+    pub output_index: i64
+    ## A signed sub-frame offset, when a shutter samples between frames.
+    pub shutter_offset: Time = Time { flicks: 0 }
+
+impl Frame for Sample:
+    fn sample(&self) -> Sample:
+        *self
+
+impl Sample:
+    ## The same sample at another local time, for clips that remap time.
+    pub fn at(self, local: Time) -> Sample:
+        Sample { ...self, local }
+
+## The local time of the sample being drawn.
+pub fn now() -> Time $ Frame:
+    $.use(Frame).sample().local
+
+## 0 before `start`, 1 after `end`, eased in between. `start < end`.
+pub fn progress(start: Time, end: Time, ease: Ease = .Linear) -> f64 $ Frame:
+    require("progress needs start < end"):
+        start < end
+    panic("todo")
+
+## The declared length of the clip being drawn, when it has one.
+pub fn clip_length() -> Time? $ Frame:
+    $.use(Frame).sample().length
+
+## The last sample on a uniform local grid: where a progress bar should
+## reach 1. Panics when the grid isn't uniform.
+pub fn last_sample_time() -> Time $ Frame:
+    panic("todo")
+
+## The output frame being drawn, for reports and diagnostics.
+pub fn output_index() -> i64 $ Frame:
+    $.use(Frame).sample().output_index
+
+## Maps a destination time to the source time it shows. Maps compose; a
+## freeze or loop has no unique inverse, so captions and cues can't be
+## mapped back through one.
+@derive(Eq, Debug)
+pub enum TimeMap:
+    Identity
+    ## Shows the source from `from`, so destination 0 is source `from`.
+    Offset(from: Time)
+    ## Constant speed: source = destination * factor.
+    Speed(factor: f64)
+    ## A speed curve, integrated: source = ∫ speed.
+    Ramp(points: List[RampPoint])
+    ## Source runs backwards from `from`.
+    Reverse(from: Time)
+    ## Holds the source at `at`.
+    Freeze(at: Time)
+    ## Repeats the source's first `period`.
+    Loop(period: Time)
+    PingPong(period: Time)
+    ## Applies `first`, then `then` to its result.
+    Then(first: *TimeMap, then: *TimeMap)
+
+## One point of a speed curve: from `at`, play at `speed`.
+@derive(Eq, Debug)
+pub struct RampPoint:
+    pub at: Time
+    pub speed: f64
+    pub ease: Ease = .Linear
+
+impl TimeMap:
+    pub fn source(&self, destination: Time) -> Time:
+        panic("todo")
+    ## True when each source time appears at most once, so cues map back.
+    pub fn invertible(&self) -> bool:
+        panic("todo")
+    pub fn then(self, next: TimeMap) -> TimeMap:
+        .Then(box(self), box(next))

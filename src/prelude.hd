@@ -1,0 +1,69 @@
+## Everything a video project uses, in one import: `use pkg.prelude.*`
+## style lists are long, so projects write `use pkg.prelude.{...}` for what
+## they need, or import the modules directly.
+
+pub use pkg.captions.{CaptionStyle, captions}
+pub use pkg.chart.{BarChart, Column, Table}
+pub use pkg.clip.{Clip, Outside, Placement, Tail, Transition, at, parallel, series}
+pub use pkg.code.{CodeMatching, CodeMorphPlan, CodeStyle, Unmatched, code, prepare_code_morph}
+pub use pkg.geom.{Point, Rect, Size}
+pub use pkg.looks.{Background, Palette, Title}
+pub use pkg.motion.{Key, Spring, Track, mix, stagger}
+pub use pkg.node.{
+    Edge,
+    FilmPreset,
+    Fx,
+    Mask,
+    Node,
+    NumberFormat,
+    Reveal,
+    Select,
+    Side,
+    canvas,
+    circle,
+    column,
+    image,
+    number,
+    rect,
+    row,
+    spacer,
+    stack,
+    text,
+}
+pub use pkg.particles.{
+    Amount,
+    ParticleAssembly,
+    ParticleEffect,
+    particles,
+    prepare_particle_assembly,
+}
+pub use pkg.prepare.{
+    AssetRead,
+    AudioClip,
+    FontSet,
+    PrepareError,
+    Reading,
+    Speaking,
+    Speech,
+    SpeechSegment,
+    Voice,
+    VoiceTrack,
+    validate,
+    voiceover,
+}
+pub use pkg.style.{Color, hex}
+pub use pkg.time.{
+    Ease,
+    Frame,
+    Rate,
+    Span,
+    Time,
+    TimeMap,
+    clip_length,
+    last_sample_time,
+    ms,
+    now,
+    progress,
+    sec,
+}
+pub use pkg.video.{Check, ColorPipeline, Marker, Target, Video}

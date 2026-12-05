@@ -1,0 +1,148 @@
+## Clips: views with a duration, which can be sampled at any time. A clip is
+## a tree of data with a view function at each leaf, not a closure built
+## from closures, so it can be inspected (durations, ids, the times an
+## effect requests) and cached by structure. Build clips once, when
+## assembling a video, never inside a view.
+
+use pkg.node.{Edge, Fx, Node, Reveal}
+use pkg.time.{Frame, Rate, Time, TimeMap}
+
+## A bounded pure frame source.
+pub struct Clip:
+    pub duration: Time
+    tree: ClipTree
+
+## How a clip is made.
+enum ClipTree:
+    View(view: fn() -> Node $ Frame, outside: Outside)
+    ## `clip`'s source time through `map`.
+    Retimed(clip: *Clip, map: TimeMap)
+    ## An image operation on each sample.
+    Lifted(clip: *Clip, fx: Fx)
+    ## `count` delayed copies under the current sample, copy k at `t - k*spacing`
+    ## with weight `decay^k`, composited oldest first.
+    Echo(clip: *Clip, count: usize, spacing: Time, decay: f64)
+    ## Samples across a shutter interval, averaged.
+    Blur(clip: *Clip, shutter: f64, samples: usize)
+    ## Children at their starts, later on top; transitions where they overlap.
+    Placed(children: List[Placement])
+
+## What a clip shows when asked for a time outside `[0, duration)`.
+@derive(Eq, Debug)
+pub enum Outside:
+    Transparent
+    Hold
+    Loop
+    ## A preflight error: nothing should ask.
+    Error
+
+## Whether an effect's tail extends the clip.
+@derive(Eq, Debug)
+pub enum Tail:
+    ## The declared duration stays; the tail is cut.
+    Preserve
+    ## Duration grows by the tail.
+    Include
+
+## One child of a composition: where it starts, and how it enters over
+## what is already showing.
+pub struct Placement:
+    pub start: Time
+    pub clip: Clip
+    pub enter: Transition = .Cut
+    pub overlap: Time = Time { flicks: 0 }
+
+## How the incoming clip replaces the outgoing one where they overlap. A
+## transition combines two samples already taken; the composition picks
+## both source times.
+@derive(Eq, Debug)
+pub enum Transition:
+    Cut
+    Fade
+    Slide(from: Edge)
+    Wipe(reveal: Reveal)
+    FilmBurn(seed: u64)
+    Whip(from: Edge)
+
+impl Transition:
+    pub fn film_burn(seed: u64) -> Transition:
+        .FilmBurn(seed)
+
+## Combines the outgoing sample `a` and incoming `b` at `progress`, 0 to 1.
+pub fn transition(a: Node, b: Node, effect: Transition, progress: f64) -> Node:
+    panic("todo")
+
+impl Clip:
+    pub fn from_view(
+        duration: Time,
+        view: fn() -> Node $ Frame,
+        outside: Outside = .Transparent,
+    ) -> Clip:
+        Clip { duration, tree: .View(view, outside) }
+
+    ## The sample at local time `t`, on `grid` when the caller's grid is uniform.
+    pub fn sample(&self, t: Time, grid: Rate?, output_index: i64) -> Node:
+        panic("todo")
+
+    ## This clip inside a view, at the current local time: the view's own
+    ## clock is the clip's clock.
+    pub fn show(&self) -> Node $ Frame:
+        panic("todo")
+
+    # Time: each of these maps destination time to source time.
+    pub fn retime(self, map: TimeMap, duration: Time) -> Clip:
+        panic("todo")
+    pub fn trim(self, from: Time, duration: Time) -> Clip:
+        panic("todo")
+    pub fn speed(self, factor: f64) -> Clip:
+        panic("todo")
+    pub fn reverse(self) -> Clip:
+        panic("todo")
+    pub fn freeze(self, at: Time, duration: Time) -> Clip:
+        panic("todo")
+    pub fn loop_for(self, duration: Time) -> Clip:
+        panic("todo")
+    ## The clip, then its last sample held for `extra`.
+    pub fn hold(self, extra: Time) -> Clip:
+        panic("todo")
+
+    # Effects.
+    ## An image operation on every sample.
+    pub fn fx(self, effect: Fx) -> Clip:
+        Clip { duration: self.duration, tree: .Lifted(box(self), effect) }
+    ## Echo needs other times, so it takes a clip, never a sampled node.
+    pub fn echo(self, count: usize, spacing: Time, decay: f64, tail: Tail = .Preserve) -> Clip:
+        panic("todo")
+    ## Motion blur over `shutter` of a frame (0.5 is a 180° shutter).
+    pub fn motion_blur(self, shutter: f64 = 0.5, samples: usize = 8) -> Clip:
+        panic("todo")
+
+    # Composition.
+    ## This clip, then `next`, starting `overlap` before this one ends.
+    pub fn then(
+        self,
+        next: Clip,
+        overlap: Time = Time { flicks: 0 },
+        transition: Transition = .Cut,
+    ) -> Clip:
+        panic("todo")
+
+    ## Ids, durations and requested times, for checks and caching.
+    pub fn describe(&self) -> string:
+        panic("todo")
+
+## Clips one after another; each starts `overlap` before the last ends.
+## The duration is the sum minus the overlaps.
+pub fn series(
+    clips: List[Clip],
+    overlap: Time = Time { flicks: 0 },
+    transition: Transition = .Cut,
+) -> Clip:
+    panic("todo")
+
+## Clips at their own starts; the duration is the latest end.
+pub fn parallel(children: List[Placement]) -> Clip:
+    panic("todo")
+
+pub fn at(start: Time, clip: Clip) -> Placement:
+    Placement { start, clip }

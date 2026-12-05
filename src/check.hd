@@ -1,0 +1,39 @@
+## Checks: what a video declares it must satisfy, run before and while
+## rendering. Findings name the source, the id, the time, what was expected
+## and what to change.
+
+use pkg.native.Shaper
+use pkg.time.Time
+use pkg.video.Video
+
+@derive(Eq, Debug)
+pub enum Severity:
+    Error
+    Warning
+
+@derive(Eq, Debug)
+pub struct Finding:
+    pub severity: Severity
+    pub check: string
+    pub id: string = ""
+    pub time: Time?
+    pub expected: string
+    pub actual: string
+    pub fix: string
+
+## Which times a check looked at: cuts, cues, first/last frames, extremes.
+@derive(Eq, Debug)
+pub struct Coverage:
+    pub times: List[Time]
+
+## Static checks: ids, ranges, durations, invalid nodes at key times.
+pub fn preflight(video: &Video) -> List[Finding] $ Shaper:
+    panic("todo")
+
+## The video's declared checks at the times that matter for each.
+pub fn verify(video: &Video) -> (List[Finding], Coverage) $ Shaper:
+    panic("todo")
+
+## Times worth inspecting: cuts, cue edges, first and last samples, morph ends.
+pub fn key_times(video: &Video) -> List[Time]:
+    panic("todo")

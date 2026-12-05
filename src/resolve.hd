@@ -1,0 +1,51 @@
+## Resolves a sampled node into a display program: shapes text, lays boxes
+## out, applies text treatments, and flattens groups, keeping isolation
+## only where an image operation needs it.
+
+use pkg.geom.Rect
+use pkg.native.Shaper
+use pkg.style.Color
+use pkg.display.Program
+use pkg.node.Node
+use pkg.time.Time
+
+@error
+@derive(Eq, Debug)
+pub enum ResolveError:
+    @error("cannot shape \"$text\": $reason")
+    Shape(text: string, reason: string)
+    @error("there is no image called \"$name\"")
+    NoImage(name: string)
+    @error("$message. $fix")
+    Invalid(message: string, fix: string)
+
+## What the resolver learned about a sample: for checks, not drawing.
+@derive(Eq, Debug)
+pub struct Inspection:
+    pub time: Time
+    ## Each named node's layout box and painted bounds, in frame pixels.
+    pub named: Map[string, Placed] = {}
+    pub missing_glyphs: List[string] = []
+    ## Text whose lines exceed its `max_lines`.
+    pub overflowing: List[string] = []
+
+@derive(Eq, Debug)
+pub struct Placed:
+    pub layout: Rect
+    pub paint: Rect
+
+## Keeps shaping and layout caches between frames.
+pub struct Resolver:
+    shaped: Map[string, List[f32]] = {}
+
+impl Resolver:
+    pub fn new() -> Resolver:
+        Resolver {}
+    pub fn resolve(
+        &mut self,
+        node: &Node,
+        background: Color,
+    ) -> Result[Program, ResolveError] $ Shaper:
+        panic("todo")
+    pub fn inspect(&mut self, node: &Node, time: Time) -> Result[Inspection, ResolveError] $ Shaper:
+        panic("todo")

@@ -1,0 +1,179 @@
+## Preparation: everything that reads, generates or analyzes, done once
+## before rendering. Its results are immutable, hashed and locked, so a view
+## never reaches the network or a file, and a re-render reuses them.
+##
+## Each outside service is an effect trait: a real provider in `main`, a
+## recorded fixture in tests.
+
+use std.fs.FsRead
+use std.http.Http
+use pkg.time.{Span, Time}
+
+@error
+@derive(Eq, Debug)
+pub enum PrepareError:
+    @error("cannot read asset \"$path\": $reason")
+    Asset(path: string, reason: string)
+    @error("speech failed for segment \"$segment\": $reason")
+    Speech(segment: string, reason: string)
+    @error("no cue \"$id\"; the segments are $known")
+    NoCue(id: string, known: string)
+    @error("$message")
+    Invalid(message: string)
+
+## Reads asset bytes under the project's grants.
+pub trait AssetRead:
+    fn read!(&mut self, path: string) -> Result[List[u8], string] $ FsRead
+
+## Turns text into audio with word timing. An adapter wraps a provider
+## (a TTS API, or a recorded fixture); the framework depends on neither.
+## A real provider calls a service; a fixture reads recorded results.
+pub trait Speech:
+    fn speak!(&mut self, voice: string, text: string) -> Result[Spoken, string] $ Http + FsRead
+
+## What preparation that reads assets needs.
+pub type Reading = $ AssetRead + FsRead
+## What preparation that speaks needs.
+pub type Speaking = $ Speech + Http + FsRead
+
+## Reads assets from the project folder.
+pub struct FsAssets:
+    pub root: string
+
+impl AssetRead for FsAssets:
+    fn read!(&mut self, path: string) -> Result[List[u8], string] $ FsRead:
+        panic("todo")
+
+## Replays speech recorded under `root`, one file per segment text hash.
+## Tests and offline renders use it; a provider adapter records into it.
+pub struct RecordedSpeech:
+    pub root: string
+
+impl Speech for RecordedSpeech:
+    fn speak!(&mut self, voice: string, text: string) -> Result[Spoken, string] $ Http + FsRead:
+        panic("todo")
+
+## What a speech provider returns.
+@derive(Eq, Debug)
+pub struct Spoken:
+    ## Encoded audio, kept as bytes.
+    pub audio: List[u8]
+    pub duration: Time
+    ## Word timing relative to the start of this audio.
+    pub words: List[Word]
+
+## Hashes and provenance kept with every prepared result.
+@derive(Eq, Debug)
+pub struct Provenance:
+    pub source: string
+    pub hash: string
+    pub settings: string = ""
+
+# ---------------------------------------------------------------- fonts
+
+## A pinned set of fonts. `bundled()` is pure: a manifest, not a file read.
+@derive(Eq, Debug)
+pub struct FontSet:
+    pub faces: List[FontFace]
+
+@derive(Eq, Debug)
+pub struct FontFace:
+    pub family: string
+    pub weight: f64
+    pub path: string
+    pub hash: string
+
+impl FontSet:
+    pub fn bundled() -> FontSet:
+        panic("todo")
+
+## The bytes of every face, checked against their hashes.
+pub fn load_fonts!(fonts: FontSet) -> Result[List[List[u8]], PrepareError] $ Reading:
+    panic("todo")
+
+# ---------------------------------------------------------------- narration
+
+@derive(Eq, Debug)
+pub struct Voice:
+    pub name: string
+
+impl Voice:
+    ## A voice configured for the speech provider, by name.
+    pub fn configured(name: string) -> Voice:
+        Voice { name }
+
+## A named piece of narration; its id becomes a cue.
+@derive(Eq, Debug)
+pub struct SpeechSegment:
+    pub id: string
+    pub text: string
+
+## A spoken word: what was said, what to show, and when.
+@derive(Eq, Debug)
+pub struct Word:
+    pub spoken: string
+    pub display: string
+    pub span: Span
+    pub confidence: f64 = 1.0
+
+## Narration, prepared: audio, its length, word timing and named cues.
+@derive(Eq, Debug)
+pub struct VoiceTrack:
+    pub duration: Time
+    pub words: List[Word]
+    cues: Map[string, Span]
+    audio: AudioClip
+
+impl VoiceTrack:
+    ## The span of segment `id`. Missing ids fail in preparation, so this
+    ## lookup only panics on a cue the video never declared.
+    pub fn cue(&self, id: string) -> Span:
+        panic("todo")
+    pub fn audio(&self) -> AudioClip:
+        self.audio
+
+## Speaks each segment in order and records cues and word timing.
+pub fn voiceover!(
+    voice: Voice,
+    segments: List[SpeechSegment],
+    gap: Time = Time { flicks: 0 },
+) -> Result[VoiceTrack, PrepareError] $ Speaking:
+    panic("todo")
+
+# ---------------------------------------------------------------- audio
+
+## Prepared audio: bytes plus where they play. Separate from picture clips.
+@derive(Eq, Debug)
+pub struct AudioClip:
+    pub bytes: List[u8]
+    pub provenance: Provenance
+    pub start: Time = Time { flicks: 0 }
+    pub gain_db: f64 = 0.0
+    pub fade_out: Time = Time { flicks: 0 }
+
+impl AudioClip:
+    pub fn gain_db(self, db: f64) -> AudioClip:
+        AudioClip { ...self, gain_db: db }
+    pub fn at(self, start: Time) -> AudioClip:
+        AudioClip { ...self, start }
+    pub fn fade_out(self, span: Time) -> AudioClip:
+        AudioClip { ...self, fade_out: span }
+
+pub fn audio_file!(path: string) -> Result[AudioClip, PrepareError] $ Reading:
+    panic("todo")
+
+## Loudness, beats and an envelope, computed once.
+@derive(Eq, Debug)
+pub struct AudioAnalysis:
+    pub rms: List[f32]
+    pub hop: Time
+    pub onsets: List[Time]
+
+pub fn analyze_audio!(clip: AudioClip) -> Result[AudioAnalysis, PrepareError]:
+    panic("todo")
+
+# ---------------------------------------------------------------- validation
+
+## Fails preparation with `message` unless `ok`.
+pub fn validate(ok: bool, message: string) -> Result[void, PrepareError]:
+    if ok: .Ok(()) else: .Err(.Invalid(message))

@@ -1,0 +1,147 @@
+## A video: what to deliver (target, rate, duration, color, audio) and what
+## to show (one scene clip), with the checks it promises to pass.
+
+use pkg.geom.Rect
+use pkg.style.Color
+use pkg.clip.Clip
+use pkg.code.CodeMorphPlan
+use pkg.node.Node
+use pkg.prepare.{AudioClip, FontSet, PrepareError, Reading, Speaking}
+use pkg.time.{Frame, Rate, Time}
+
+## Output size and the area content should stay inside.
+@derive(Eq, Debug)
+pub struct Target:
+    pub width: f64
+    pub height: f64
+    ## Where content is safe from crops and platform overlays.
+    safe_area: Rect
+
+impl Target:
+    pub fn landscape_1080p() -> Target:
+        Target::sized(1920.0, 1080.0)
+    pub fn portrait_1080p() -> Target:
+        Target::sized(1080.0, 1920.0)
+    pub fn square_1080p() -> Target:
+        Target::sized(1080.0, 1080.0)
+    pub fn sized(width: f64, height: f64) -> Target:
+        Target { width, height, safe_area: Rect { width, height } }
+    ## The same target with its safe area `margin` in from every edge.
+    pub fn inset(self, margin: f64) -> Target:
+        panic("todo")
+    ## The same target with a versioned social-app safe area (captions, buttons).
+    pub fn safe_social(self) -> Target:
+        panic("todo")
+    ## The safe area.
+    pub fn safe(&self) -> Rect:
+        self.safe_area
+    pub fn portrait(&self) -> bool:
+        self.height > self.width
+
+## A named moment, for reports, stills and chapter marks.
+@derive(Eq, Debug)
+pub struct Marker:
+    pub id: string
+    pub time: Time
+
+## The working space and output transform. One final transform, explicit.
+@derive(Eq, Debug)
+pub enum ColorPipeline:
+    ## Draws and blends in sRGB-encoded values; the fast default.
+    SrgbDirect
+    ## Linear working space, converted once to SDR Rec.709 for output.
+    LinearToSdr
+
+impl ColorPipeline:
+    pub fn linear_working_to_sdr() -> ColorPipeline:
+        .LinearToSdr
+
+## An expectation the runner checks; failing ones stop a render.
+@derive(Eq, Debug)
+pub enum Check:
+    NoMissingGlyphs
+    TextInsideCanvas
+    TextInsideSafeArea
+    CaptionsInsideSafeArea
+    CaptionsCoverSpeech
+    NoSilentAssetFailures
+    ## The named nodes' painted bounds don't overlap at inspected times.
+    NoOverlap(a: string, b: string)
+    StableLayout(id: string)
+    MorphEndpointsEqualSources(plan: CodeMorphPlan)
+    UniqueMorphMatches(plan: CodeMorphPlan)
+    ChartLabelsDoNotOverlap(id: string)
+    ChartDomainContainsData(id: string)
+    ## Frames sampled shuffled, repeated and reversed match within tolerance.
+    SameResultForShuffledFrames
+
+impl Check:
+    pub fn no_missing_glyphs() -> Check:
+        .NoMissingGlyphs
+    pub fn text_inside_canvas() -> Check:
+        .TextInsideCanvas
+    pub fn text_inside_safe_area() -> Check:
+        .TextInsideSafeArea
+    pub fn captions_inside_safe_area() -> Check:
+        .CaptionsInsideSafeArea
+    pub fn captions_cover_speech() -> Check:
+        .CaptionsCoverSpeech
+    pub fn no_silent_asset_failures() -> Check:
+        .NoSilentAssetFailures
+    pub fn no_overlap(a: string, b: string) -> Check:
+        .NoOverlap(a, b)
+    pub fn stable_layout(id: string) -> Check:
+        .StableLayout(id)
+    pub fn morph_endpoints_equal_sources(plan: CodeMorphPlan) -> Check:
+        .MorphEndpointsEqualSources(plan)
+    pub fn unique_morph_matches(plan: CodeMorphPlan) -> Check:
+        .UniqueMorphMatches(plan)
+    pub fn chart_labels_do_not_overlap(id: string) -> Check:
+        .ChartLabelsDoNotOverlap(id)
+    pub fn chart_domain_contains_data(id: string) -> Check:
+        .ChartDomainContainsData(id)
+    pub fn same_result_for_shuffled_frames() -> Check:
+        .SameResultForShuffledFrames
+
+## Everything the runner needs to deliver a movie.
+pub struct Video:
+    pub target: Target
+    pub rate: Rate
+    pub duration: Time
+    pub background: Color
+    pub fonts: FontSet
+    pub picture: Clip
+    pub audio: List[AudioClip] = []
+    pub markers: List[Marker] = []
+    pub color: ColorPipeline = .SrgbDirect
+    pub checks: List[Check] = []
+
+impl Video:
+    pub fn new(
+        target: Target,
+        rate: Rate,
+        duration: Time,
+        background: Color,
+        fonts: FontSet,
+    ) -> Video:
+        panic("todo")
+    ## The whole picture as one view over the video's duration.
+    pub fn scene(self, view: fn() -> Node $ Frame) -> Video:
+        panic("todo")
+    ## The picture as a composed clip; the video's duration must cover it.
+    pub fn picture(self, clip: Clip) -> Video:
+        Video { ...self, picture: clip }
+    pub fn audio(self, track: AudioClip) -> Video:
+        panic("todo")
+    pub fn markers(self, markers: List[Marker]) -> Video:
+        Video { ...self, markers }
+    pub fn color(self, pipeline: ColorPipeline) -> Video:
+        Video { ...self, color: pipeline }
+    pub fn verify(self, checks: List[Check]) -> Video:
+        Video { ...self, checks }
+
+## A named project the CLI can build: preparation, then one video per variant.
+pub struct Project:
+    pub name: string
+    pub about: string
+    pub build: fn!() -> Result[List[Video], PrepareError] $ Speaking + Reading

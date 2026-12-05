@@ -1,0 +1,85 @@
+## Particles: analytic, seeded, and directly sampleable. Emitters assign
+## births and lifetimes; assemblies gather points into a prepared shape.
+
+use pkg.geom.Point
+use pkg.style.Color
+use pkg.node.Node
+use pkg.prepare.PrepareError
+use pkg.time.{Frame, Time}
+
+## One prepared point: where it starts, where it lands, and what it belongs to.
+@derive(Eq, Debug)
+pub struct ParticlePoint:
+    pub id: u32
+    pub start: Point
+    pub target: Point
+    pub word_index: i64
+
+## Stable points sampled from a source's fill, with the source kept exact
+## for the final handoff.
+@derive(Eq, Debug)
+pub struct ParticleAssembly:
+    pub points: List[ParticlePoint]
+    pub source: Node
+    pub width: f64
+    pub height: f64
+    pub word_count: i64
+
+impl ParticleAssembly:
+    ## Points fly to their targets over `duration` from `start`; the last
+    ## 200 ms cross-fade to the exact source.
+    pub fn sample(&self, start: Time, duration: Time, color: Color, radius: f64) -> Node $ Frame:
+        panic("todo")
+
+## Samples `count` points from `source`'s fill. The source is a node already
+## laid out; the points follow its words when it is text.
+pub fn prepare_particle_assembly!(
+    source: Node,
+    count: usize,
+    scatter_radius: f64,
+    seed: u64,
+) -> Result[ParticleAssembly, PrepareError]:
+    panic("todo")
+
+## Draws `points`, each placed by `position`, in one batch.
+pub fn particles(
+    points: List[ParticlePoint],
+    position: fn(ParticlePoint) -> Point $ Frame,
+    radius: f64,
+    color: Color,
+) -> Node $ Frame:
+    panic("todo")
+
+@derive(Eq, Debug)
+pub enum Amount:
+    Subtle
+    Normal
+    Lavish
+
+## Finite emitters: everything is gone by `birth + emit_for + life`.
+pub struct ParticleEffect:
+    pass
+
+impl ParticleEffect:
+    ## `.Subtle` is 96 sparks. Each exists only while `0 <= age < life`.
+    pub fn sparks(
+        birth: Time,
+        emit_for: Time,
+        life: Time,
+        seed: u64,
+        amount: Amount,
+        origin: Point,
+        color: Color,
+    ) -> Node $ Frame:
+        panic("todo")
+    pub fn confetti(
+        birth: Time,
+        emit_for: Time,
+        life: Time,
+        seed: u64,
+        amount: Amount,
+        origin: Point,
+    ) -> Node $ Frame:
+        panic("todo")
+    pub fn dust(seed: u64, amount: Amount, width: f64, height: f64, color: Color) -> Node $ Frame:
+        panic("todo")

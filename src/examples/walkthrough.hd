@@ -1,0 +1,112 @@
+## The code walkthrough (design §10.2): one continuous shot, so one view.
+## A prepared token morph runs from 3 to 5 s, then the reduction is focused.
+
+use pkg.prelude.{
+    Check,
+    CodeMatching,
+    CodeMorphPlan,
+    CodeStyle,
+    Color,
+    Ease,
+    FontSet,
+    Frame,
+    Fx,
+    Marker,
+    Node,
+    Point,
+    PrepareError,
+    Rate,
+    Reading,
+    Side,
+    Target,
+    Video,
+    canvas,
+    column,
+    hex,
+    last_sample_time,
+    now,
+    prepare_code_morph,
+    progress,
+    rect,
+    sec,
+    text,
+}
+
+BEFORE := "fn total(items: List[f64]) -> f64:\n    let sum = 0.0\n    for item in items:\n        sum += item\n    sum"
+AFTER := "fn total(items: List[f64]) -> f64:\n    items.iter().fold(0.0, fn(sum, item): sum + item)"
+
+pub struct Props:
+    pub title: string = "Keep the intent; remove the loop"
+
+pub struct Prepared:
+    pub morph: CodeMorphPlan
+    pub fonts: FontSet
+
+pub fn prepare!(p: Props) -> Result[Prepared, PrepareError] $ Reading:
+    fonts := FontSet::bundled()
+    morph := prepare_code_morph!(
+        BEFORE,
+        AFTER,
+        "hd",
+        fonts,
+        CodeStyle::dark(size=34.0),
+        1600.0,
+        matching=CodeMatching::tokens_with_context(),
+        unmatched=.Fade,
+    )?
+    .Ok(Prepared { morph, fonts })
+
+fn scene(p: Props, a: Prepared) -> Node $ Frame:
+    morph_at := progress(sec(3), sec(5), ease=Ease::bezier(0.3, 0.0, 0.2, 1.0))
+    focus := progress(sec(6), sec(7), ease=.EaseOut)
+    panel := a.morph.sample(morph_at)
+        .focus_source(.After, "fold", focus, dim=0.35)
+        .pad(40.0)
+        .background(hex("#101a2d"), radius=28.0)
+        .id("code")
+        .fx(Fx::shadow(Point { x: 0.0, y: 14.0 }, 30.0, hex("#00000080")))
+    label := if now() < sec(5): "Explicit iteration" else: "A single reduction"
+    canvas(
+        1920.0,
+        1080.0,
+        [
+            column(
+                [
+                    text(p.title, size=66.0, weight=700.0, color=Color::white()),
+                    panel,
+                    text(label, size=38.0, color=hex("#a5b4fc")).id("explanation"),
+                    text(
+                        "Token identity carries the reader through the change.",
+                        size=32.0,
+                        color=hex("#94a3b8"),
+                    )
+                        .opacity(focus),
+                ],
+                gap=42.0,
+                align=.Center,
+            )
+                .center_in(1920.0, 1080.0),
+            rect(0.0, 1068.0, 1920.0 * progress(sec(0), last_sample_time()), 12.0, hex("#22d3ee"))
+                .id("progress"),
+        ],
+    )
+
+pub fn video(p: Props, a: Prepared) -> Video:
+    Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(10), hex("#070b15"), a.fonts)
+        .scene(fn(): scene(p, a))
+        .markers(
+            [
+                Marker { id: "before", time: sec(1) },
+                Marker { id: "morph", time: sec(4) },
+                Marker { id: "after", time: sec(7) },
+            ],
+        )
+        .verify(
+            [
+                Check::no_missing_glyphs(),
+                Check::text_inside_canvas(),
+                Check::morph_endpoints_equal_sources(a.morph),
+                Check::unique_morph_matches(a.morph),
+                Check::stable_layout("code"),
+            ],
+        )

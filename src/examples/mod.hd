@@ -1,0 +1,55 @@
+## The example projects, by name: the CLI's registry.
+
+use pkg.examples.data_story
+use pkg.examples.explainer
+use pkg.examples.social
+use pkg.examples.walkthrough
+use pkg.examples.data_story.{Props as DataStoryProps}
+use pkg.examples.explainer.{Props as ExplainerProps}
+use pkg.examples.social.{Props as SocialProps}
+use pkg.examples.walkthrough.{Props as WalkthroughProps}
+use pkg.prepare.{PrepareError, Reading, Speaking}
+use pkg.video.{Project, Video}
+
+pub fn projects() -> List[Project]:
+    [
+        Project {
+            name: "explainer",
+            about: "a narrated cache explainer, one clip per cue",
+            build: build_explainer,
+        },
+        Project {
+            name: "walkthrough",
+            about: "a code morph between two versions",
+            build: build_walkthrough,
+        },
+        Project {
+            name: "data-story",
+            about: "a bar chart in three aspect ratios",
+            build: build_data_story,
+        },
+        Project { name: "social", about: "a 9:16 promo with finished looks", build: build_social },
+    ]
+
+pub fn find(name: string) -> Project?:
+    projects().find(fn(p): p.name == name)
+
+fn build_explainer!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    props := ExplainerProps {}
+    prepared := explainer.prepare!(props)?
+    .Ok([explainer.video(props, prepared)])
+
+fn build_walkthrough!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    props := WalkthroughProps {}
+    prepared := walkthrough.prepare!(props)?
+    .Ok([walkthrough.video(props, prepared)])
+
+fn build_data_story!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    props := DataStoryProps {}
+    prepared := data_story.prepare(props)?
+    .Ok(data_story.variants(props, prepared))
+
+fn build_social!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    props := SocialProps {}
+    prepared := social.prepare!(props)?
+    .Ok([social.video(props, prepared)])

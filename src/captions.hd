@@ -1,0 +1,37 @@
+## Captions from prepared word timing: grouped into readable lines, kept
+## inside a box, and kept outside finishing effects so they stay sharp.
+
+use pkg.geom.Rect
+use pkg.style.Color
+use pkg.node.Node
+use pkg.prepare.Word
+use pkg.time.{Frame, Time}
+
+## A versioned caption look.
+@derive(Eq, Debug)
+pub struct CaptionStyle:
+    pub size: f64
+    pub weight: f64
+    pub color: Color
+    ## The word being spoken.
+    pub active: Color
+    pub max_lines: usize = 2
+    ## A line holds at most this long before it moves on.
+    pub dwell: Time
+
+impl CaptionStyle:
+    pub fn explainer() -> CaptionStyle:
+        panic("todo")
+    pub fn social() -> CaptionStyle:
+        panic("todo")
+
+## The caption showing now, wrapped inside `area`. Lines break at
+## punctuation and dwell time; words keep their source correspondence.
+pub fn captions(words: List[Word], style: CaptionStyle, area: Rect) -> Node $ Frame:
+    panic("todo")
+
+## The same words as SubRip and WebVTT text, for export beside the video.
+pub fn srt(words: List[Word], style: CaptionStyle) -> string:
+    panic("todo")
+pub fn vtt(words: List[Word], style: CaptionStyle) -> string:
+    panic("todo")

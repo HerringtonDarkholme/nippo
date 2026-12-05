@@ -1,10 +1,11 @@
 [package]
-name = "motion"
+name = "nippo"
 
 [host]
 "native.Shaper" = { c = "hd_motion" }
-"native.Canvas" = { c = "hd_motion" }
-"native.Encoder" = { c = "hd_motion" }
+"native.Gpu" = { c = "hd_motion" }
+"native.Media" = { c = "hd_motion" }
+"native.Output" = { c = "hd_motion" }
 
 [capabilities]
 Console = true
@@ -12,9 +13,11 @@ Args = true
 Clock = true
 FsWrite = true
 FsRead = true
+Http = true
 "pkg.native.Shaper" = true
-"pkg.native.Canvas" = true
-"pkg.native.Encoder" = true
+"pkg.native.Gpu" = true
+"pkg.native.Media" = true
+"pkg.native.Output" = true
 
 [dev-capabilities]
 Process = true

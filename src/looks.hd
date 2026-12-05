@@ -1,0 +1,35 @@
+## Finished looks: named recipes over the public operations, with a small
+## set of artistic controls. Each is ordinary hd to read and adapt.
+
+use pkg.geom.Size
+use pkg.style.Color
+use pkg.node.Node
+use pkg.time.{Frame, Time}
+
+@derive(Eq, Debug)
+pub enum Palette:
+    MidnightCyan
+    Ember
+    Paper
+
+pub struct Background:
+    pass
+
+impl Background:
+    ## Opaque, slowly moving color fields covering `size`; a direct function of time.
+    pub fn aurora(size: Size, palette: Palette, seed: u64) -> Node $ Frame:
+        panic("todo")
+    pub fn grid(size: Size, color: Color, spacing: f64 = 64.0) -> Node:
+        panic("todo")
+
+pub struct Title:
+    pass
+
+impl Title:
+    ## Bold text with a bounded neon glow. More than `max_lines` is a
+    ## preflight error. Returns pixels: word motion goes before this.
+    pub fn neon(content: string, size: f64, max_width: f64, max_lines: usize, color: Color) -> Node:
+        panic("todo")
+    ## A name and a role, sliding in from the left and holding.
+    pub fn lower_third(name: string, role: string, start: Time, accent: Color) -> Node $ Frame:
+        panic("todo")

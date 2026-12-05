@@ -1,0 +1,70 @@
+## Code walkthroughs: highlighted code, and morphs between two versions by
+## token correspondence, prepared once.
+
+use pkg.style.Color
+use pkg.node.Node
+use pkg.prepare.{FontSet, PrepareError, Reading}
+
+@derive(Eq, Debug)
+pub struct CodeStyle:
+    pub size: f64
+    pub background: Color
+    pub theme: string
+
+impl CodeStyle:
+    pub fn dark(size: f64 = 32.0) -> CodeStyle:
+        panic("todo")
+
+## How tokens of the two versions are matched.
+@derive(Eq, Debug)
+pub enum CodeMatching:
+    ## Same text, preferring the same neighbours; ties break by position.
+    TokensWithContext
+    ## Same text only.
+    Tokens
+
+impl CodeMatching:
+    pub fn tokens_with_context() -> CodeMatching:
+        .TokensWithContext
+
+## What happens to a token with no match.
+@derive(Eq, Debug)
+pub enum Unmatched:
+    Fade
+    Slide
+
+## Two shaped versions and their token correspondence. Its bounds are the
+## union of both ends, so the panel doesn't resize mid-morph.
+@derive(Eq, Debug)
+pub struct CodeMorphPlan:
+    pub before: string
+    pub after: string
+    ## Pairs of token indices, before to after.
+    pub matches: List[(usize, usize)]
+    pub width: f64
+    pub height: f64
+
+impl CodeMorphPlan:
+    ## 0 is exactly `before`, 1 exactly `after`. Returns code content, so
+    ## `focus_source` still applies.
+    pub fn sample(&self, progress: f64) -> Node:
+        panic("todo")
+    ## Tokens matched more than once, for `Check::unique_morph_matches`.
+    pub fn ambiguous(&self) -> List[usize]:
+        panic("todo")
+
+## Highlighted code that doesn't morph.
+pub fn code(source: string, language: string, style: CodeStyle, width: f64 = 0.0) -> Node:
+    panic("todo")
+
+pub fn prepare_code_morph!(
+    before: string,
+    after: string,
+    language: string,
+    fonts: FontSet,
+    style: CodeStyle,
+    width: f64,
+    matching: CodeMatching = .TokensWithContext,
+    unmatched: Unmatched = .Fade,
+) -> Result[CodeMorphPlan, PrepareError] $ Reading:
+    panic("todo")

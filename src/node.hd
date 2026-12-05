@@ -1,0 +1,358 @@
+## Node: what one sample shows. A node is an immutable value: builders make
+## one, modifiers return a new one. It keeps meaning (text words, code
+## tokens, ids) until an image operation needs pixels.
+##
+## Semantic operations (`reveal_words`, `style_words`, `focus_source`) reach
+## text and code through layout and paint wrappers (`pad`, `translate`,
+## `id`, ...), and stop at image operations (`fx`, `mask`, `reveal`): past
+## those, they produce an `Invalid` node that preflight reports with a fix.
+## hd has no implicit conversion from a `TextNode` to a `Node`, so this is
+## checked when the frame is inspected, not by the type checker.
+
+use pkg.geom.{Affine, Outline, Point, Rect, Size}
+use pkg.layout.{Align, Flex, Insets, Justify}
+use pkg.style.{Color, Paint}
+use pkg.time.{Frame, Time, now}
+
+## A name for matching and diagnostics, scoped by the component instance.
+@derive(Eq, Hash, Debug)
+pub struct Id:
+    pub scope: List[string] = []
+    pub name: string
+
+## One element of a sample.
+@derive(Eq, Debug)
+pub enum Node:
+    Empty
+    Fill(outline: Outline, paint: Paint)
+    Stroke(outline: Outline, width: f64, paint: Paint)
+    Text(text: TextNode)
+    Code(code: CodeNode)
+    ## An image or a decoded video frame the video prepared, by name.
+    Image(name: string, width: f64, height: f64, source_time: Time?)
+    ## Children drawn in order. Opacity applies to the group as a whole.
+    Group(children: List[Node], opacity: f64, transform: Affine, centered: bool)
+    Flex(flex: Flex, children: List[Node])
+    Canvas(size: Size, children: List[Node])
+    Pad(child: *Node, insets: Insets)
+    Grow(child: *Node, factor: f64)
+    Behind(child: *Node, backdrop: Backdrop)
+    Named(child: *Node, id: Id)
+    ## An image operation over `child`'s combined pixels, isolated as needed.
+    Effect(child: *Node, fx: Fx)
+    ## `child` shown through `mask`.
+    Masked(child: *Node, mask: Mask)
+    ## Several samples composited oldest first: echo and motion blur.
+    Samples(layers: List[Weighted])
+    ## A batch of particles, drawn in one call.
+    Particles(batch: ParticleBatch)
+    ## An operation that couldn't apply; preflight reports it.
+    Invalid(message: string, fix: string)
+
+## One layer of a `Samples` node.
+@derive(Eq, Debug)
+pub struct Weighted:
+    pub node: Node
+    pub weight: f64
+
+## What `background` draws behind a box.
+@derive(Eq, Debug)
+pub struct Backdrop:
+    pub fill: Paint
+    pub radius: f64 = 0.0
+    pub border: f64 = 0.0
+    pub border_color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+
+## Particles as flat arrays, so a frame crosses to the GPU once, not once per particle.
+@derive(Eq, Debug)
+pub struct ParticleBatch:
+    ## `x y radius` per particle.
+    pub points: List[f32]
+    ## `r g b a` per particle.
+    pub colors: List[f32]
+
+# ---------------------------------------------------------------- text
+
+## Text that keeps its words, shaped clusters and source spans until it
+## becomes pixels.
+@derive(Eq, Debug)
+pub struct TextNode:
+    pub content: string
+    pub size: f64 = 32.0
+    pub weight: f64 = 400.0
+    pub color: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+    pub font: string = "sans"
+    pub max_width: f64 = 0.0
+    ## More lines than this is a preflight error, not a silent shrink.
+    pub max_lines: usize = 0
+    pub align: Align = .Start
+    pub tabular: bool = false
+    ## Treatments applied after layout, in order. None of them reflows.
+    pub treatments: List[TextTreatment] = []
+
+## A change to selected words after layout.
+@derive(Eq, Debug)
+pub enum TextTreatment:
+    ## Each word fades and rises in, `stagger` after the one before.
+    RevealWords(time: Time, start: Time, stagger: Time, fade: Time, rise: f64)
+    ## Scales selected words about their own centers, recolors, fades.
+    StyleWords(select: Select, scale: f64, color: Color?, opacity: f64)
+
+## Which words a treatment selects.
+@derive(Eq, Debug)
+pub enum Select:
+    All
+    First
+    Last
+    Index(i: usize)
+    ## Words whose text equals `word`.
+    Word(word: string)
+    ## Words overlapping a byte range of the source.
+    Source(start: usize, end: usize)
+
+# ---------------------------------------------------------------- code
+
+## Code that keeps its tokens and their source spans.
+@derive(Eq, Debug)
+pub struct CodeNode:
+    ## Laid-out tokens: text, position, color, opacity, source span.
+    pub tokens: List[CodeToken]
+    pub size: Size
+    pub focus: List[Focus] = []
+
+@derive(Eq, Debug)
+pub struct CodeToken:
+    pub text: string
+    pub at: Point
+    pub color: Color
+    pub opacity: f64 = 1.0
+    pub source_start: usize
+    pub source_end: usize
+
+## Which side of a morph a focus range is in.
+@derive(Eq, Debug)
+pub enum Side:
+    Before
+    After
+
+## Emphasis on a source range; the rest dims by `dim * amount`. Layout doesn't change.
+@derive(Eq, Debug)
+pub struct Focus:
+    pub side: Side
+    pub text: string
+    pub amount: f64
+    pub dim: f64
+
+# ---------------------------------------------------------------- image operations
+
+## An image operation. Each declares its bounds growth, alpha handling and
+## cost tier in its documentation; none needs shader code from its user.
+@derive(Eq, Debug)
+pub enum Fx:
+    ## A halo around the source. No color follows the source's own.
+    Glow(radius: f64, strength: f64, color: Color?)
+    ## A soft shadow behind the source.
+    Shadow(offset: Point, radius: f64, color: Color)
+    Blur(radius: f64)
+    ## One bright band across the source, respecting its alpha. Identity at 0 and 1.
+    LightSweep(progress: f64, strength: f64, width: f64)
+    ## Invisible at 0, the exact front-facing source at 1. Layout box unchanged.
+    CardFlip(progress: f64, from: Edge)
+    ## Contrast, vignette and grain. Grain changes on a 24 Hz grid.
+    FilmFinish(preset: FilmPreset, time: Time, seed: u64)
+
+@derive(Eq, Debug)
+pub enum Edge:
+    Left
+    Right
+    Top
+    Bottom
+
+@derive(Eq, Debug)
+pub enum FilmPreset:
+    CleanCinematic
+    Analog
+
+impl Fx:
+    pub fn glow(radius: f64, strength: f64, color: Color? = .None) -> Fx:
+        .Glow(radius, strength, color)
+    pub fn shadow(offset: Point, radius: f64, color: Color) -> Fx:
+        .Shadow(offset, radius, color)
+    pub fn blur(radius: f64) -> Fx:
+        .Blur(radius)
+    pub fn light_sweep(progress: f64, strength: f64, width: f64 = 0.16) -> Fx:
+        .LightSweep(progress, strength, width)
+    pub fn card_flip(progress: f64, from: Edge) -> Fx:
+        .CardFlip(progress, from)
+    ## Grain follows the sample being drawn.
+    pub fn film_finish(preset: FilmPreset, seed: u64) -> Fx $ Frame:
+        .FilmFinish(preset, now(), seed)
+    ## How far the effect's pixels reach past the source's, on each side.
+    pub fn reach(&self) -> f64:
+        panic("todo")
+
+## What a mask keeps.
+@derive(Eq, Debug)
+pub enum Mask:
+    ## Another node's alpha, or its luminance.
+    Alpha(node: *Node, invert: bool)
+    Luma(node: *Node, invert: bool)
+    ## A procedural reveal: 0 hides everything, 1 shows the exact source.
+    Reveal(reveal: Reveal)
+
+@derive(Eq, Debug)
+pub enum Reveal:
+    Wipe(progress: f64, from: Edge, feather: f64)
+    Ink(progress: f64, seed: u64)
+    Liquid(progress: f64, seed: u64)
+
+impl Reveal:
+    pub fn wipe(progress: f64, from: Edge = .Left, feather: f64 = 40.0) -> Reveal:
+        .Wipe(progress, from, feather)
+    pub fn ink(progress: f64, seed: u64) -> Reveal:
+        .Ink(progress, seed)
+    pub fn liquid(progress: f64, seed: u64) -> Reveal:
+        .Liquid(progress, seed)
+
+# ---------------------------------------------------------------- numbers
+
+@derive(Eq, Debug)
+pub enum NumberFormat:
+    Integer
+    Fixed(digits: usize, suffix: string)
+
+impl NumberFormat:
+    pub fn integer() -> NumberFormat:
+        .Integer
+    pub fn fixed(digits: usize, suffix: string = "") -> NumberFormat:
+        .Fixed(digits, suffix)
+    pub fn format(&self, value: f64) -> string:
+        panic("todo")
+
+# ---------------------------------------------------------------- builders
+
+pub fn rect(x: f64, y: f64, width: f64, height: f64, paint: Color, radius: f64 = 0.0) -> Node:
+    panic("todo")
+
+pub fn circle(cx: f64, cy: f64, radius: f64, paint: Color) -> Node:
+    panic("todo")
+
+pub fn path(outline: Outline, paint: Paint) -> Node:
+    .Fill(outline, paint)
+
+pub fn text(
+    content: string,
+    size: f64 = 32.0,
+    weight: f64 = 400.0,
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
+    max_width: f64 = 0.0,
+    max_lines: usize = 0,
+    font: string = "sans",
+    align: Align = .Start,
+) -> Node:
+    .Text(TextNode { content, size, weight, color, font, max_width, max_lines, align })
+
+## A number in `format`; `tabular` keeps every digit the same width.
+pub fn number(
+    value: f64,
+    format: NumberFormat = .Integer,
+    size: f64 = 32.0,
+    weight: f64 = 400.0,
+    tabular: bool = true,
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
+) -> Node:
+    .Text(TextNode { content: format.format(value), size, weight, color, tabular })
+
+pub fn image(name: string, width: f64 = 0.0, height: f64 = 0.0) -> Node:
+    .Image(name, width, height, .None)
+
+pub fn row(
+    children: List[Node],
+    gap: f64 = 0.0,
+    align: Align = .Start,
+    justify: Justify = .Start,
+) -> Node:
+    .Flex(Flex { flow: .Row, gap, align, justify }, children)
+
+pub fn column(
+    children: List[Node],
+    gap: f64 = 0.0,
+    align: Align = .Start,
+    justify: Justify = .Start,
+) -> Node:
+    .Flex(Flex { flow: .Column, gap, align, justify }, children)
+
+## Children on top of each other, aligned in one box.
+pub fn stack(children: List[Node], align: Align = .Center) -> Node:
+    panic("todo")
+
+## Children at their own coordinates in a `width` by `height` box, drawn in order.
+pub fn canvas(width: f64, height: f64, children: List[Node]) -> Node:
+    .Canvas(Size { width, height }, children)
+
+pub fn spacer(factor: f64 = 1.0) -> Node:
+    .Grow(box(Node.Empty), factor)
+
+# ---------------------------------------------------------------- modifiers
+
+impl Node:
+    # Layout: these change boxes.
+    pub fn pad(self, amount: f64) -> Node:
+        .Pad(box(self), Insets::all(amount))
+    pub fn background(self, fill: Color, radius: f64 = 0.0) -> Node:
+        .Behind(box(self), Backdrop { fill: .Solid(fill), radius })
+    pub fn center_in(self, width: f64, height: f64) -> Node:
+        panic("todo")
+    pub fn grow(self, factor: f64 = 1.0) -> Node:
+        .Grow(box(self), factor)
+
+    # Paint: these move pixels after layout and never move neighbours.
+    pub fn opacity(self, amount: f64) -> Node:
+        panic("todo")
+    pub fn translate(self, x: f64, y: f64) -> Node:
+        panic("todo")
+    ## About the center of the box, unless `about` is given.
+    pub fn scale(self, s: f64, about: Point? = .None) -> Node:
+        panic("todo")
+    pub fn rotate(self, radians: f64, about: Point? = .None) -> Node:
+        panic("todo")
+
+    # Identity.
+    pub fn id(self, name: string) -> Node:
+        .Named(box(self), Id { name })
+
+    # Image operations: these consume the node's combined pixels.
+    pub fn fx(self, effect: Fx) -> Node:
+        .Effect(box(self), effect)
+    pub fn mask(self, mask: Mask) -> Node:
+        .Masked(box(self), mask)
+    pub fn reveal(self, reveal: Reveal) -> Node:
+        .Masked(box(self), .Reveal(reveal))
+
+    # Semantic operations: these reach text and code through wrappers.
+    pub fn reveal_words(
+        self,
+        start: Time,
+        stagger: Time,
+        fade: Time,
+        rise: f64 = 24.0,
+    ) -> Node $ Frame:
+        self.treat_text(.RevealWords(now(), start, stagger, fade, rise))
+    pub fn style_words(
+        self,
+        select: Select,
+        scale: f64 = 1.0,
+        color: Color? = .None,
+        opacity: f64 = 1.0,
+    ) -> Node:
+        self.treat_text(.StyleWords(select, scale, color, opacity))
+    pub fn focus_source(self, side: Side, text: string, amount: f64, dim: f64 = 0.35) -> Node:
+        panic("todo")
+
+    ## Adds `treatment` to the text this node holds, or an `Invalid` node.
+    fn treat_text(self, treatment: TextTreatment) -> Node:
+        panic("todo")
+
+    ## The node's words, when it is (or wraps) text: for selectors and checks.
+    pub fn words(&self) -> List[string]:
+        panic("todo")

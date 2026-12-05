@@ -1,0 +1,73 @@
+## The runner: samples a video's picture, resolves each frame, draws it on
+## the GPU and encodes it, with the audio mix. Also stills, contact sheets
+## and short interval renders for review.
+
+use pkg.native.Shaper
+use pkg.check.Finding
+use pkg.native.{Gpu, Output}
+use pkg.time.{Span, Time}
+use pkg.video.Video
+
+@error
+@derive(Eq, Debug)
+pub enum RenderError:
+    @error("checks failed: $count findings")
+    Checks(count: usize)
+    @error("the GPU failed: $reason")
+    Gpu(reason: string)
+    @error("the encoder failed: $reason")
+    Output(reason: string)
+
+## Codec, container and pixel format, checked together.
+@derive(Eq, Debug)
+pub enum ExportProfile:
+    ## H.264 by x264; `preset` and `crf` as x264 takes them.
+    H264(preset: string, crf: u32)
+    Hevc(crf: u32)
+    ## ProRes 4444 with alpha.
+    ProRes4444
+    ## VP9 in WebM with alpha.
+    Vp9Alpha
+
+## Where time went, per stage, plus the frames a cache or repeat skipped.
+@derive(Eq, Debug)
+pub struct Report:
+    pub frames: i64
+    pub repeated: i64
+    pub seconds_total: f64
+    pub seconds_build: f64
+    pub seconds_gpu: f64
+    pub seconds_encode: f64
+    pub findings: List[Finding] = []
+
+pub fn render!(
+    video: Video,
+    path: string,
+    profile: ExportProfile,
+) -> Result[Report, RenderError] $ Gpu + Output + Shaper:
+    panic("todo")
+
+## One frame as a PNG.
+pub fn still!(
+    video: Video,
+    time: Time,
+    path: string,
+) -> Result[void, RenderError] $ Gpu + Output + Shaper:
+    panic("todo")
+
+## Frames every `every`, in a grid, as one PNG an agent can read at a glance.
+pub fn sheet!(
+    video: Video,
+    every: Time,
+    columns: usize,
+    path: string,
+) -> Result[void, RenderError] $ Gpu + Output + Shaper:
+    panic("todo")
+
+## A short piece of the video, for motion review.
+pub fn interval!(
+    video: Video,
+    span: Span,
+    path: string,
+) -> Result[Report, RenderError] $ Gpu + Output + Shaper:
+    panic("todo")

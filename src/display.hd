@@ -1,0 +1,54 @@
+## The display program: one frame as flat drawing operations in pixels,
+## plus the isolated regions image operations need. Plain data: compared to
+## skip repeated frames, hashed for caches, checked in tests without a GPU.
+##
+## An `Isolate` renders its operations into an offscreen texture of
+## `region` (in the scope's own units, times `scale` pixels per unit),
+## applies `fx`, and draws the result back under `transform`. So a glow's
+## radius is measured in the scope's units, and scaling a finished glow
+## scales its halo, as the compositing laws require.
+
+use pkg.geom.{Affine, Outline, Rect}
+use pkg.style.{Color, Paint}
+use pkg.node.{Fx, Reveal}
+
+@derive(Eq, Debug)
+pub enum Op:
+    Fill(outline: Outline, paint: Paint, transform: Affine)
+    Stroke(outline: Outline, width: f64, paint: Paint, transform: Affine)
+    ## `[glyph, x, y]` triples of shaped font `font`.
+    Glyphs(font: u32, size: f64, glyphs: List[f32], color: Color, transform: Affine)
+    Image(id: u32, width: f64, height: f64, transform: Affine)
+    ## `x y radius r g b a` per particle.
+    Particles(data: List[f32], transform: Affine)
+    PushLayer(opacity: f64)
+    PushClip(outline: Outline, transform: Affine)
+    PopLayer
+    ## Begins an offscreen scope; ends at the matching `EndIsolate`.
+    Isolate(region: Rect, scale: f64, transform: Affine, fx: Fx)
+    EndIsolate
+    ## The ops until `EndMask` are the mask; then the masked content until `EndMasked`.
+    BeginMask(region: Rect, scale: f64, transform: Affine, luma: bool, invert: bool)
+    ## A procedural mask needs no ops of its own.
+    BeginReveal(region: Rect, scale: f64, transform: Affine, reveal: Reveal)
+    EndMask
+    EndMasked
+    ## Several weighted samples of one scope, accumulated: echo, motion blur.
+    BeginSamples(region: Rect, scale: f64, transform: Affine)
+    NextSample(weight: f64)
+    EndSamples
+
+## A whole frame.
+@derive(Eq, Debug)
+pub struct Program:
+    pub background: Color
+    pub ops: List[Op] = []
+
+impl Program:
+    ## True when no op needs an offscreen pass: the fast vector-only path.
+    pub fn vector_only(&self) -> bool:
+        panic("todo")
+
+## Packs a program into the one buffer the GPU host decodes per frame.
+pub fn encode(program: &Program) -> List[f32]:
+    panic("todo")

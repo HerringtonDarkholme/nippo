@@ -1,8 +1,10 @@
 ## The native capabilities, each its own trait so that tests fake each one.
 ##
-## A C-ABI library provides all three (see `native/provider`). It binds them
-## and decides nothing: every choice is made in hd, and every file the user
-## names is read and written by hd, under its grants.
+## A C-ABI library provides them (see `native/provider`). Native code
+## executes; it decides nothing. `Gpu` grows out of the old `Canvas` (one
+## device for Vello and the packaged effect kernels), `Output` out of the
+## old `Encoder` (it writes the granted file itself), and `Media` is new.
+## The provider still implements the old tables; issues #1 and #6 move it.
 
 ## Sets text in a font: the one thing hd can't do from font files alone.
 @host
@@ -19,36 +21,37 @@ pub trait Shaper:
         out: &mut List[f32],
     ) -> i32
 
-## Draws frames on the GPU and hands their pixels to the encoder.
+## Draws display programs and runs the effect passes they name.
 @host
-pub trait Canvas:
-    ## Prepares frames of `width` x `height` pixels, handed to the encoder
-    ## session `encoder` that `Encoder.start` returned.
-    fn open(&mut self, width: u32, height: u32, encoder: i32) -> i32
-    ## Draws one display list, encoded by `pkg.display.encode`, and gives its
-    ## pixels to the encoder.
-    fn draw(&mut self, list: &List[f32]) -> i32
-    ## Gives the encoder the last frame's pixels again, without drawing.
+pub trait Gpu:
+    fn open(&mut self, width: u32, height: u32, output: i32) -> i32
+    ## One encoded `Program`. Returns before readback finishes.
+    fn draw(&mut self, program: &List[f32]) -> i32
     fn repeat(&mut self) -> i32
-    ## Waits for frames still on the GPU and gives them to the encoder. A
-    ## draw returns before its frame is read back, so call this before finishing.
     fn flush(&mut self) -> i32
-    ## Decodes a PNG or JPEG and keeps it to draw. Writes its width and height
-    ## into `size` and returns its id.
+    ## Keeps decoded image bytes; returns its id and writes its size.
     fn image(&mut self, bytes: &List[u8], size: &mut List[f32]) -> i32
+    ## Nanoseconds spent per stage since the last call: render, effects, readback.
+    fn timings(&mut self, out: &mut List[f64]) -> i32
 
-## Turns frames into a video or an image file.
+## Decodes footage: probe once, then frames at presentation times.
 @host
-pub trait Encoder:
-    ## Keeps an input file, such as an audio track, for the next `start`, and
-    ## returns its number. In `start`'s arguments, `{inputN}` stands for its path.
+pub trait Media:
+    ## Opens prepared media bytes; writes stream facts into `info`. Returns a handle.
+    fn open(&mut self, bytes: &List[u8], info: &mut List[f64]) -> i32
+    ## Makes the frame showing at `pts` available to the GPU as image `id`.
+    fn frame(&mut self, handle: i32, pts: i64, id: i32) -> i32
+    ## Decoded PCM samples of the audio stream, for analysis.
+    fn pcm(&mut self, handle: i32, out: &mut List[f32]) -> i32
+
+## Encodes frames and audio into a file the program was granted.
+@host
+pub trait Output:
     fn input(&mut self, bytes: &List[u8]) -> i32
-    ## Starts `ffmpeg` with `args`, separated by U+001F, reading raw RGBA frames.
-    ## The library adds the file it writes to. Returns the session a canvas
-    ## opens with to draw into it.
-    fn start(&mut self, args: string) -> i32
-    ## Waits for the encoder and gives back what it wrote.
-    fn finish!(&mut self) -> Result[List[u8], i32]
+    ## Starts an encoder with `args`, writing to `path`.
+    fn start(&mut self, args: string, path: string) -> i32
+    ## Waits for the encoder; returns the bytes it wrote to `path`.
+    fn finish!(&mut self) -> Result[i64, i32]
 
 ## The codes a native call returns besides success (0 or more).
 pub let NO_GPU: i32 = -1
