@@ -1,0 +1,244 @@
+## Text layout in hd: the native shaper gives one line of positioned glyphs,
+## and this module wraps, aligns and reveals them.
+
+use pkg.geom.{Point, Rect}
+use pkg.layout.Align
+use pkg.scene.{Label, Span}
+use pkg.style.Color
+
+## One shaped glyph. `offset` is the byte in the text it came from.
+@derive(Eq, Debug)
+pub struct Glyph:
+    pub font: u32
+    pub id: u32
+    pub x: f64
+    pub y: f64
+    pub advance: f64
+    pub offset: usize
+
+## A line of text as the shaper set it, unbroken.
+@derive(Eq, Debug)
+pub struct Shaped:
+    pub ascent: f64
+    pub descent: f64
+    pub width: f64
+    pub glyphs: List[Glyph] = []
+
+## Reads what the native shaper wrote: `ascent, descent, width`, then six numbers a glyph.
+pub fn decode(out: &List[f32], count: usize) -> Shaped:
+    glyphs := [for i in 0..count => Glyph {
+        font: u32(out[3 + i * 6]),
+        id: u32(out[4 + i * 6]),
+        x: f64(out[5 + i * 6]),
+        y: f64(out[6 + i * 6]),
+        advance: f64(out[7 + i * 6]),
+        offset: usize(out[8 + i * 6]),
+    }]
+    Shaped { ascent: f64(out[0]), descent: f64(out[1]), width: f64(out[2]), glyphs }
+
+## Glyphs of one font and color, as the canvas draws them: `[glyph, x, y]` triples.
+@derive(Eq, Debug)
+pub struct Run:
+    pub font: u32
+    pub color: Color
+    pub glyphs: List[f32] = []
+
+## The color of the byte at `offset`.
+fn color_at(label: &Label, offset: usize) -> Color:
+    for span in label.spans:
+        if offset < span.end:
+            return span.color
+    label.color
+
+LINE_SPACING := 1.2
+
+fn fraction(align: Align) -> f64:
+    match align:
+        .Start => 0.0
+        .Center => 0.5
+        .End => 1.0
+
+## The byte where the first `fraction` of the characters of `content` end.
+fn reveal_end(content: string, fraction: f64) -> usize:
+    if fraction >= 1.0:
+        return content.len()
+    let chars: List[char] = content.chars().collect()
+    shown := usize((f64(chars.len()) * fraction.max(0.0)).floor())
+    let bytes = 0
+    for i in 0..shown:
+        bytes += utf8_len(chars[i])
+    bytes
+
+fn utf8_len(c: char) -> usize:
+    code := c.to_u32()
+    if code < 0x80: 1 else if code < 0x800: 2 else if code < 0x10000: 3 else: 4
+
+## Splits shaped glyphs into lines no wider than `max_width`, breaking after spaces.
+## Each line is the range of glyphs it holds.
+pub fn break_lines(shaped: &Shaped, content: string, max_width: f64) -> List[(usize, usize)]:
+    count := shaped.glyphs.len()
+    if max_width <= 0.0 || count == 0:
+        return [(0, count)]
+    bytes := content.to_utf8()
+    let mut lines: List[(usize, usize)] = []
+    let start = 0
+    let last_space: usize? = .None
+    for i in 0..count:
+        g := shaped.glyphs[i]
+        if g.offset < bytes.len() && bytes[g.offset] == 32u8:
+            last_space = .Some(i)
+        overflow := g.x + g.advance - shaped.glyphs[start].x > max_width
+        if overflow && i > start:
+            match last_space:
+                .Some(space) if space >= start =>
+                    lines.push((start, space))
+                    start = space + 1
+                _ =>
+                    lines.push((start, i))
+                    start = i
+            last_space = .None
+    lines.push((start, count))
+    lines
+
+## A line of a label: its glyphs, and its width without trailing spaces.
+struct Line:
+    first: usize
+    last: usize
+    width: f64
+
+fn lines(shaped: &Shaped, label: &Label) -> List[Line]:
+    bytes := label.content.to_utf8()
+    let mut out: List[Line] = []
+    for (first, last) in break_lines(shaped, label.content, label.max_width):
+        if first >= last:
+            continue
+        let visible_end = last
+        while visible_end > first + 1 && bytes[shaped.glyphs[visible_end - 1].offset] == 32u8:
+            visible_end -= 1
+        end := shaped.glyphs[visible_end - 1]
+        out.push(Line { first, last, width: end.x + end.advance - shaped.glyphs[first].x })
+    out
+
+fn line_height(shaped: &Shaped) -> f64:
+    (shaped.ascent + shaped.descent) * LINE_SPACING
+
+## The top of a label's first line.
+fn top(shaped: &Shaped, label: &Label, count: usize) -> f64:
+    block := if count == 0:
+        0.0
+    else:
+        line_height(shaped) * f64(count - 1) + shaped.ascent + shaped.descent
+    label.at.y - block * fraction(label.valign)
+
+## The box a label takes, in its own coordinates. It is the same at every
+## `reveal`, so text that types on doesn't move its neighbours.
+pub fn extent(shaped: &Shaped, label: &Label) -> Rect:
+    placed := lines(shaped, label)
+    if placed.is_empty():
+        return Rect { x: label.at.x, y: label.at.y }
+    let widest = 0.0
+    for line in placed:
+        widest = widest.max(line.width)
+    count := placed.len()
+    Rect {
+        x: label.at.x - widest * fraction(label.align),
+        y: top(shaped, label, count),
+        width: widest,
+        height: line_height(shaped) * f64(count - 1) + shaped.ascent + shaped.descent,
+    }
+
+## Places a label's glyphs: the runs to draw, in the label's own coordinates.
+pub fn place(shaped: &Shaped, label: &Label) -> List[Run]:
+    placed := lines(shaped, label)
+    first_top := top(shaped, label, placed.len())
+    end := reveal_end(label.content, label.reveal)
+    let mut runs: List[Run] = []
+    for (number, line) in placed.iter().enumerate():
+        origin := shaped.glyphs[line.first].x
+        left := label.at.x - line.width * fraction(label.align)
+        baseline := first_top + shaped.ascent + line_height(shaped) * f64(number)
+        for i in line.first..line.last:
+            g := shaped.glyphs[i]
+            if g.offset >= end:
+                continue
+            color := color_at(label, g.offset)
+            if (
+                runs.is_empty()
+                || runs[runs.len() - 1].font != g.font
+                || runs[runs.len() - 1].color != color
+            ):
+                runs.push(Run { font: g.font, color })
+            at := runs.len() - 1
+            runs[at].glyphs.extend([f32(g.id), f32(left + g.x - origin), f32(baseline + g.y)])
+    runs
+
+tests:
+    # "ab cd": five glyphs, each 10 wide, one a byte.
+    fn sample() -> Shaped:
+        Shaped {
+            ascent: 8.0,
+            descent: 2.0,
+            width: 50.0,
+            glyphs: [for i in 0..5 => Glyph {
+                font: 0,
+                id: u32(i),
+                x: f64(i) * 10.0,
+                y: 0.0,
+                advance: 10.0,
+                offset: i,
+            }],
+        }
+
+    it("keeps one line when nothing limits the width"):
+        assert_equal(break_lines(&sample(), "ab cd", 0.0), [(0, 5)])
+
+    it("breaks after the space"):
+        assert_equal(break_lines(&sample(), "ab cd", 30.0), [(0, 2), (3, 5)])
+
+    it("centres each line on the anchor"):
+        label := Label {
+            content: "ab cd",
+            at: Point { x: 100.0, y: 0.0 },
+            align: .Center,
+            max_width: 30.0,
+        }
+        runs := place(&sample(), &label)
+        assert_equal(runs.len(), 1)
+        # line 1 "ab" is 20 wide: starts at 90; line 2 "cd" also starts at 90, one line lower.
+        assert_equal(
+            runs[0].glyphs,
+            [0.0f32, 90.0, 8.0, 1.0, 100.0, 8.0, 3.0, 90.0, 20.0, 4.0, 100.0, 20.0],
+        )
+
+    it("measures a label's box the same at every reveal"):
+        label := Label {
+            content: "ab cd",
+            at: Point { x: 100.0, y: 0.0 },
+            align: .Center,
+            max_width: 30.0,
+            reveal: 0.2,
+        }
+        # two lines 20 wide: 10 + 12 + 10 tall
+        assert_equal(extent(&sample(), &label), Rect { x: 90.0, y: 0.0, width: 20.0, height: 22.0 })
+
+    it("splits runs where the color changes"):
+        red := Color { r: 1.0, g: 0.0, b: 0.0 }
+        label := Label {
+            content: "ab cd",
+            at: Point { x: 0.0, y: 0.0 },
+            spans: [Span { end: 2, color: red }],
+        }
+        runs := place(&sample(), &label)
+        assert_equal([for run in runs => run.color], [red, Color::white()])
+        assert_equal(runs[0].glyphs.len(), 6)
+
+    it("reveals text a character at a time"):
+        label := Label { content: "ab cd", at: Point { x: 0.0, y: 0.0 }, reveal: 0.4 }
+        assert_equal(place(&sample(), &label)[0].glyphs.len(), 6)
+
+    it("decodes the shaper's numbers"):
+        let out: List[f32] = [8.0, 2.0, 10.0, 1.0, 36.0, 0.0, 0.0, 10.0, 0.0]
+        assert_equal(
+            decode(&out, 1).glyphs,
+            [Glyph { font: 1, id: 36, x: 0.0, y: 0.0, advance: 10.0, offset: 0 }],
+        )

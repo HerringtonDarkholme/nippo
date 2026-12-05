@@ -1,0 +1,462 @@
+## Turns compositions into files: resolves each frame to a display list,
+## draws it in one native call, and writes what the encoder made.
+
+use pkg.time.{Clip, Frame, length, series}
+use pkg.display.{DisplayList, encode}
+use pkg.geom.{Affine, Size}
+use pkg.lint.{Report, check as lint_check, gather}
+use pkg.native.{Canvas, Encoder, Shaper, describe}
+use pkg.resolve.{Picture, ResolveError, Resolver}
+use pkg.scene.{Node, canvas, group, rect, text}
+use pkg.style.{Color, hex}
+use std.fs.{FsError, FsRead, FsWrite, read_bytes, write_bytes}
+use std.path.Path
+
+## A file the composition loads before it renders, by the name views use.
+@derive(Eq, Debug)
+pub struct Asset:
+    pub name: string
+    pub path: string
+
+## An audio file played under the video.
+@derive(Eq, Debug)
+pub struct Track:
+    pub path: string
+    ## The frame it starts at.
+    pub at: i32 = 0
+    pub volume: f64 = 1.0
+    ## Frames it fades in over, from its start.
+    pub fade_in: i32 = 0
+    ## Frames it fades out over, up to the video's end.
+    pub fade_out: i32 = 0
+
+## A video: its size, rate and length, and the view that builds each frame.
+pub struct Composition:
+    pub width: u32 = 1920
+    pub height: u32 = 1080
+    pub fps: u32 = 30
+    pub frames: i32
+    pub background: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
+    pub view: fn(Frame) -> Node
+    ## Images, loaded before the first frame; `image(name)` draws one.
+    pub images: List[Asset] = []
+    ## Audio under the video, mixed by ffmpeg.
+    pub audio: List[Track] = []
+
+impl Composition:
+    ## A video made of `clips` played in a row; its length is theirs.
+    pub fn series(
+        clips: List[Clip],
+        background: Color = Color { r: 0.0, g: 0.0, b: 0.0 },
+    ) -> Composition:
+        Composition { frames: length(&clips), background, view: fn(f): series(f, clips) }
+
+    ## The frame numbered `index`, as the view sees it.
+    pub fn frame(&self, index: i32) -> Frame:
+        Frame { index, count: self.frames, fps: f64(self.fps) }
+
+@error
+@derive(Eq, Debug)
+pub enum RenderError:
+    @error("$error")
+    Resolve(
+        @from
+        error: ResolveError,
+    )
+    @error("cannot $step: $reason")
+    Native(step: string, reason: string)
+    @error("there is no frame $index; the video has $frames")
+    NoFrame(index: i32, frames: i32)
+    @error("cannot read or write a file: $error")
+    Write(
+        @from
+        error: FsError,
+    )
+
+fn check(code: i32, step: string) -> Result[void, RenderError]:
+    if code < 0: .Err(.Native(step, describe(code))) else: .Ok(())
+
+## What the encoder makes: a video, or one still image.
+@derive(Eq, Debug)
+pub enum Output:
+    ## `preset` is x264's: ultrafast, veryfast, medium, slow and others; slower is smaller.
+    Video(crf: u32, preset: string)
+    Still
+
+fn seconds(frames: i32, fps: u32) -> string:
+    (f64(frames) / f64(fps)).to_fixed(3)
+
+## The ffmpeg filter graph that delays, fades and mixes `comp`'s audio into
+## `[aout]`, padded with silence or cut to the video's length. Track `i` is
+## ffmpeg's input `i + 1`, after the frames.
+pub fn audio_graph(comp: &Composition) -> string:
+    let mut parts: List[string] = []
+    for (i, track) in comp.audio.iter().enumerate():
+        delay := (f64(track.at) / f64(comp.fps) * 1000.0).round()
+        let mut steps: List[string] = ["adelay=${i64(delay)}:all=1", "volume=${track.volume}"]
+        if track.fade_in > 0:
+            steps.push(
+                "afade=t=in:st=${seconds(track.at, comp.fps)}:d=${seconds(track.fade_in, comp.fps)}",
+            )
+        if track.fade_out > 0:
+            start := comp.frames - track.fade_out
+            steps.push(
+                "afade=t=out:st=${seconds(start, comp.fps)}:d=${seconds(track.fade_out, comp.fps)}",
+            )
+        parts.push("[${i + 1}:a]${steps.join(",")}[a$i]")
+    inputs := [for i in 0..comp.audio.len() => "[a$i]"].join("")
+    mix := if comp.audio.len() > 1: "amix=inputs=${comp.audio.len()}:normalize=0," else: ""
+    parts.push("$inputs${mix}apad,atrim=end=${seconds(comp.frames, comp.fps)}[aout]")
+    parts.join(";")
+
+## The ffmpeg arguments that read raw frames of `comp` and encode `output`.
+## `inputs` are the encoder's numbers for the audio tracks' files, in order.
+## The native layer adds the file ffmpeg writes to.
+pub fn encoder_args(comp: &Composition, output: Output, inputs: List[i32] = []) -> List[string]:
+    input := [
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        "${comp.width}x${comp.height}",
+        "-r",
+        "${comp.fps}",
+        "-i",
+        "-",
+    ]
+    let mut audio: List[string] = []
+    if !inputs.is_empty():
+        for number in inputs:
+            audio.extend(["-i", "{input$number}"])
+        audio.extend(
+            [
+                "-filter_complex",
+                audio_graph(comp),
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+            ],
+        )
+    match output:
+        .Video(crf, preset) =>
+            [
+                input...,
+                audio...,
+                "-c:v",
+                "libx264",
+                "-preset",
+                preset,
+                "-crf",
+                "$crf",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+            ]
+        .Still => [input..., "-frames:v", "1", "-update", "1", "-c:v", "png", "-f", "image2"]
+
+## What a render did.
+@derive(Eq, Debug)
+pub struct Stats:
+    ## Frames drawn on the GPU.
+    pub drawn: i32 = 0
+    ## Frames equal to the one before, so encoded again without drawing.
+    pub repeated: i32 = 0
+
+## Loads `comp`'s images into the canvas.
+fn load_images!(comp: &Composition) -> Result[Map[string, Picture], RenderError] $ Canvas + FsRead:
+    let mut pictures: Map[string, Picture] = {}
+    for asset in comp.images:
+        bytes := read_bytes!(Path(asset.path))?
+        let mut size: List[f32] = [0.0f32, 0.0]
+        id := $.use(Canvas).image(&bytes, &mut size)
+        check(id, "load the image ${asset.path}")?
+        pictures[asset.name] = Picture {
+            id: u32(id),
+            size: Size { width: f64(size[0]), height: f64(size[1]) },
+        }
+    .Ok(pictures)
+
+## Hands `comp`'s audio files to the encoder; returns their numbers.
+fn load_audio!(comp: &Composition) -> Result[List[i32], RenderError] $ Encoder + FsRead:
+    let mut numbers: List[i32] = []
+    for track in comp.audio:
+        bytes := read_bytes!(Path(track.path))?
+        number := $.use(Encoder).input(&bytes)
+        check(number, "add the audio ${track.path}")?
+        numbers.push(number)
+    .Ok(numbers)
+
+## Draws frames one after another, repeating a frame equal to the last.
+struct Painter:
+    resolver: Resolver
+    last: DisplayList? = .None
+    stats: Stats = Stats {}
+
+impl Painter:
+    fn paint(
+        &mut self,
+        comp: &Composition,
+        index: i32,
+    ) -> Result[void, RenderError] $ Canvas + Shaper:
+        scene := (comp.view)(comp.frame(index))
+        list := self.resolver.resolve(&scene, comp.background)?
+        if self.last == .Some(list):
+            self.stats.repeated += 1
+            return check($.use(Canvas).repeat(), "repeat a frame")
+        check($.use(Canvas).draw(&encode(&list)), "draw a frame")?
+        self.stats.drawn += 1
+        self.last = .Some(list)
+        .Ok(())
+
+## Opens the canvas, loads the assets and starts the encoder; returns a
+## painter that draws the loaded images.
+fn start!(
+    comp: &Composition,
+    output: Output,
+) -> Result[Painter, RenderError] $ Canvas + Encoder + FsRead:
+    pictures := load_images!(comp)?
+    inputs := match output:
+        .Video(_, _) => load_audio!(comp)?
+        .Still => []
+    session := $.use(Encoder).start(encoder_args(comp, output, inputs=inputs).join("\u{1f}"))
+    check(session, "start the encoder")?
+    check($.use(Canvas).open(comp.width, comp.height, session), "open the canvas")?
+    .Ok(Painter { resolver: Resolver::with_pictures(pictures) })
+
+## Waits for the encoder, then writes what it made to `path`.
+fn finish!(path: string) -> Result[void, RenderError] $ Encoder + FsWrite:
+    match $.use(Encoder).finish!():
+        .Ok(bytes) =>
+            write_bytes!(Path(path), bytes)?
+            .Ok(())
+        .Err(code) => .Err(.Native("finish encoding", describe(code)))
+
+## Renders every frame of `comp` into the video at `path`, calling `progress` after each.
+pub fn render![$ R](
+    comp: &Composition,
+    path: string,
+    progress: fn(i32) -> void $ R,
+    crf: u32 = 18,
+    preset: string = "veryfast",
+) -> Result[Stats, RenderError] $ Canvas + Encoder + Shaper + FsRead + FsWrite + R:
+    let mut painter = start!(comp, .Video(crf, preset))?
+    for index in 0..comp.frames:
+        painter.paint(comp, index)?
+        progress(index + 1)
+    check($.use(Canvas).flush(), "flush the canvas")?
+    finish!(path)?
+    .Ok(painter.stats)
+
+## Renders the frame numbered `index` of `comp` as an image at `path`.
+pub fn still!(
+    comp: &Composition,
+    index: i32,
+    path: string,
+) -> Result[void, RenderError] $ Canvas + Encoder + Shaper + FsRead + FsWrite:
+    if index < 0 || index >= comp.frames:
+        return .Err(.NoFrame(index, comp.frames))
+    let mut painter = start!(comp, .Still)?
+    painter.paint(comp, index)?
+    check($.use(Canvas).flush(), "flush the canvas")?
+    finish!(path)
+
+## A contact sheet: every `every`th frame of `comp`, scaled down into a grid
+## `columns` wide and numbered, as a one-frame composition. An AI can read a
+## whole video from it in one look.
+pub fn sheet(comp: &Composition, every: i32 = 30, columns: i32 = 4) -> Composition:
+    step := if every < 1: 1 else: every
+    picked := [for index in 0..comp.frames if index % step == 0 => index]
+    across := if columns < 1: 1 else: columns
+    rows := (i32(picked.len()) + across - 1) / across
+    cell := 480.0
+    scale := cell / f64(comp.width)
+    tall := f64(comp.height) * scale
+    gap := 16.0
+    label := 36.0
+    width := f64(across) * (cell + gap) + gap
+    height := f64(rows) * (tall + label + gap) + gap
+    let mut cells: List[Node] = []
+    for (k, index) in picked.iter().enumerate():
+        x := gap + f64(i32(k) % across) * (cell + gap)
+        y := gap + f64(i32(k) / across) * (tall + label + gap)
+        frame := group(
+            [
+                rect(0.0, 0.0, f64(comp.width), f64(comp.height), comp.background),
+                (comp.view)(comp.frame(index)),
+            ],
+        )
+            .clip(f64(comp.width), f64(comp.height))
+            .transform(Affine::translate(x, y).then(Affine::scale(scale, scale)))
+        cells.push(frame)
+        cells.push(text("$index", x, y + tall + 6.0, size=22.0, color=hex("#94a3b8")))
+    page := canvas(width, height, cells)
+    Composition {
+        width: u32(width),
+        height: u32(height),
+        frames: 1,
+        background: hex("#1f2937"),
+        view: fn(_f): page,
+        images: comp.images,
+    }
+
+## Checks every `every`th frame of `comp`, and the last, for text off the
+## frame and frames that draw nothing.
+pub fn lint!(
+    comp: &Composition,
+    every: i32 = 1,
+) -> Result[List[Report], RenderError] $ Shaper + Canvas + FsRead:
+    step := if every < 1: 1 else: every
+    let mut resolver = Resolver::with_pictures(load_images!(comp)?)
+    let mut reports: List[Report] = []
+    let previous = -1
+    for index in 0..comp.frames:
+        if index % step != 0 && index != comp.frames - 1:
+            continue
+        list := resolver.resolve(&(comp.view)(comp.frame(index)), comp.background)?
+        gather(&mut reports, index, previous, lint_check(&list, f64(comp.width), f64(comp.height)))
+        previous = index
+    .Ok(reports)
+
+tests:
+    use pkg.scene.{image, rect, when}
+    use std.fs.{FsRead, MemoryFs, read_bytes}
+
+    struct RecordingCanvas:
+        opened: List[(u32, u32)] = []
+        draws: usize = 0
+        repeats: usize = 0
+
+    impl Canvas for RecordingCanvas:
+        fn open(&mut self, width: u32, height: u32, encoder: i32) -> i32:
+            self.opened.push((width, height))
+            0
+        fn draw(&mut self, list: &List[f32]) -> i32:
+            self.draws += 1
+            0
+        fn repeat(&mut self) -> i32:
+            self.repeats += 1
+            0
+        fn flush(&mut self) -> i32:
+            0
+        fn image(&mut self, bytes: &List[u8], size: &mut List[f32]) -> i32:
+            size[0] = 40.0
+            size[1] = 20.0
+            7
+
+    struct FakeEncoder:
+        args: string = ""
+
+    impl Encoder for FakeEncoder:
+        fn start(&mut self, args: string) -> i32:
+            self.args = args
+            0
+        fn input(&mut self, bytes: &List[u8]) -> i32:
+            0
+        fn finish!(&mut self) -> Result[List[u8], i32]:
+            .Ok([1u8, 2, 3])
+
+    struct NoText: pass
+
+    impl Shaper for NoText:
+        fn shape(
+            &mut self,
+            family: string,
+            size: f32,
+            weight: f32,
+            text: string,
+            out: &mut List[f32],
+        ) -> i32:
+            0
+
+    ## A square that shows from frame 2 on: frames 0-1 and 2-4 are each one picture.
+    fn blinking() -> Composition:
+        Composition {
+            width: 64,
+            height: 32,
+            frames: 5,
+            view: fn(f): when(f.index >= 2, rect(0.0, 0.0, 8.0, 8.0, Color::white()))
+        }
+
+    it("draws each new picture once and repeats the frames equal to it"):
+        canvas := box(RecordingCanvas {})
+        fs := MemoryFs::new()
+        $.with(
+            Canvas=canvas,
+            Encoder=box(FakeEncoder {}),
+            Shaper=box(NoText {}),
+            FsWrite=fs,
+            FsRead=fs,
+        ):
+            stats := render!(&blinking(), "out.mp4", fn(done): pass).expect("renders")
+            assert_equal(stats, Stats { drawn: 2, repeated: 3 })
+            assert_equal(read_bytes!(Path("out.mp4")).ok(), .Some([1u8, 2, 3]))
+        assert_equal(canvas.opened, [(64u32, 32u32)])
+        assert_equal((canvas.draws, canvas.repeats), (2, 3))
+
+    it("refuses a frame past the end before touching the GPU"):
+        canvas := box(RecordingCanvas {})
+        $.with(
+            Canvas=canvas,
+            Encoder=box(FakeEncoder {}),
+            Shaper=box(NoText {}),
+            FsWrite=MemoryFs::new(),
+            FsRead=MemoryFs::new(),
+        ):
+            assert_equal(still!(&blinking(), 9, "f.png"), .Err(.NoFrame(9, 5)))
+        assert_equal(canvas.opened, [])
+
+    it("builds ffmpeg's arguments from the composition"):
+        args := encoder_args(&blinking(), .Video(18, "veryfast"))
+        assert_equal(args.slice(8, 11), ["64x32", "-r", "30"])
+        assert_equal(args.slice(args.len() - 2, args.len()), ["-f", "mp4"])
+        assert_equal(
+            encoder_args(&blinking(), .Still).slice(13, 17),
+            ["-frames:v", "1", "-update", "1"],
+        )
+
+    it("delays, fades and mixes audio tracks"):
+        comp := Composition {
+            frames: 300,
+            view: fn(f): rect(0.0, 0.0, 1.0, 1.0, Color::white()),
+            audio: [
+                Track { path: "music.m4a", fade_out: 30 },
+                Track { path: "click.wav", at: 45, volume: 0.5 },
+            ],
+        }
+        assert_equal(
+            audio_graph(&comp),
+            "[1:a]adelay=0:all=1,volume=1.0,afade=t=out:st=9.000:d=1.000[a0];[2:a]adelay=1500:all=1,volume=0.5[a1];[a0][a1]amix=inputs=2:normalize=0,apad,atrim=end=10.000[aout]",
+        )
+        args := encoder_args(&comp, .Video(18, "veryfast"), inputs=[0, 1])
+        assert_equal(args.slice(13, 17), ["-i", "{input0}", "-i", "{input1}"])
+
+    it("draws a loaded image at the size a view gives it"):
+        comp := Composition {
+            frames: 1,
+            view: fn(f): image("logo", width=80.0),
+            images: [Asset { name: "logo", path: "logo.png" }],
+        }
+        fs := MemoryFs::new()
+        canvas := box(RecordingCanvas {})
+        $.with(
+            Canvas=canvas,
+            Encoder=box(FakeEncoder {}),
+            Shaper=box(NoText {}),
+            FsWrite=fs,
+            FsRead=fs,
+        ):
+            write_bytes!(Path("logo.png"), [1u8, 2, 3]).expect("writes")
+            still!(&comp, 0, "f.png").expect("draws")
+        assert_equal(canvas.draws, 1)

@@ -1,0 +1,414 @@
+## Resolves a frame's scene into its display list: shapes its text through
+## the native `Shaper`, lays boxes out, and flattens groups into drawing
+## operations.
+
+use pkg.display.{DisplayList, DrawOp}
+use pkg.geom.{Affine, Rect, Size, rounded_rect}
+use pkg.layout.{Arranged, Flex, Insets, Item, arrange}
+use pkg.native.{SHORT, Shaper, describe}
+use pkg.scene.{Label, Node}
+use pkg.style.Color
+use pkg.text.{Shaped, decode, extent, place}
+
+@error
+@derive(Eq, Debug)
+pub enum ResolveError:
+    @error("cannot shape \"$text\": $reason")
+    Shape(text: string, reason: string)
+    @error("there is no image called \"$name\"; add it to the composition's images")
+    NoImage(name: string)
+
+## Turns scenes into display lists, keeping shaped text from frame to frame:
+## a label with the same font, size, weight and text shapes once.
+pub struct Resolver:
+    cache: Map[string, Shaped] = {}
+    pictures: Map[string, Picture] = {}
+
+## An image the canvas holds: its id, and its size in pixels.
+@derive(Eq, Debug)
+pub struct Picture:
+    pub id: u32
+    pub size: Size
+
+impl Picture:
+    ## Its size drawn `width` by `height`, a side of 0 following the other.
+    pub fn fit(&self, width: f64, height: f64) -> Size:
+        if self.size.width <= 0.0 || self.size.height <= 0.0:
+            return Size { width, height }
+        aspect := self.size.width / self.size.height
+        if width > 0.0 && height > 0.0:
+            Size { width, height }
+        else if width > 0.0:
+            Size { width, height: width / aspect }
+        else if height > 0.0:
+            Size { width: height * aspect, height }
+        else:
+            self.size
+
+impl Resolver:
+    pub fn new() -> Resolver:
+        Resolver {}
+
+    ## A resolver that draws `pictures` by their names.
+    pub fn with_pictures(pictures: Map[string, Picture]) -> Resolver:
+        Resolver { pictures }
+
+    fn picture(&self, name: string) -> Result[Picture, ResolveError]:
+        match self.pictures.get(name):
+            .Some(found) => .Ok(found)
+            .None => .Err(.NoImage(name))
+
+    ## The display list of `scene` on `background`.
+    pub fn resolve(
+        &mut self,
+        scene: &Node,
+        background: Color,
+    ) -> Result[DisplayList, ResolveError] $ Shaper:
+        let mut ops: List[DrawOp] = []
+        self.walk(scene, Affine::identity(), Size {}, &mut ops)?
+        .Ok(DisplayList { background, ops })
+
+    ## Draws `node` under `transform`. `given` is the slot a layout gave it,
+    ## which a row, column or stack grows to fill.
+    fn walk(
+        &mut self,
+        node: &Node,
+        transform: Affine,
+        given: Size,
+        ops: &mut List[DrawOp],
+    ) -> Result[void, ResolveError] $ Shaper:
+        match node:
+            .Empty => pass
+            .Fill(outline, color) => ops.push(.Fill(outline, color, transform))
+            .Stroke(outline, width, color) => ops.push(.Stroke(outline, width, color, transform))
+            .Text(label) =>
+                shaped := self.shape(&label)?
+                for run in place(&shaped, &label):
+                    ops.push(.Glyphs(run.font, label.size, run.glyphs, run.color, transform))
+            .Shadow(rect, radius, blur, color) =>
+                ops.push(.Shadow(rect, radius, blur, color, transform))
+            .Group(children, opacity, own, centered) =>
+                if opacity <= 0.0:
+                    return .Ok(())
+                inner := if centered && !own.is_translation():
+                    pivot := self.union(&children, given)?.center()
+                    transform.then(Affine::about(own, pivot))
+                else:
+                    transform.then(own)
+                layered := opacity < 1.0
+                if layered:
+                    ops.push(.PushLayer(opacity))
+                for child in children:
+                    self.walk(&child, inner, given, ops)?
+                if layered:
+                    ops.push(.PopLayer)
+            .Flex(flex, children) =>
+                laid := self.lay_out(&flex, &children, given)?
+                for k in 0..laid.shown.len():
+                    slot := laid.arranged.slots[k]
+                    measured := laid.boxes[k]
+                    # Moves the child's box onto its slot.
+                    moved := Affine::translate(slot.x - measured.x, slot.y - measured.y)
+                    self.walk(&children[laid.shown[k]], transform.then(moved), slot.size(), ops)?
+            .Canvas(_, children) =>
+                for child in children:
+                    self.walk(&child, transform, Size {}, ops)?
+            .Pad(child, insets) => self.walk(&*child, transform, shrink(given, insets), ops)?
+            .Grow(child, _) => self.walk(&*child, transform, given, ops)?
+            .Image(name, width, height) =>
+                picture := self.picture(name)?
+                size := picture.fit(width, height)
+                ops.push(.Image(picture.id, size.width, size.height, transform))
+            .Behind(child, backdrop) =>
+                area := self.bounds(&*child, given)?
+                outline := rounded_rect(area.x, area.y, area.width, area.height, backdrop.radius)
+                if backdrop.shadow.a > 0.0:
+                    lowered := Rect { ...area, y: area.y + backdrop.drop }
+                    ops.push(
+                        .Shadow(
+                            lowered,
+                            backdrop.radius,
+                            backdrop.blur,
+                            backdrop.shadow,
+                            transform,
+                        ),
+                    )
+                ops.push(.Fill(outline, backdrop.fill, transform))
+                if backdrop.border > 0.0:
+                    inset := backdrop.border / 2.0
+                    edge := rounded_rect(
+                        area.x + inset,
+                        area.y + inset,
+                        area.width - backdrop.border,
+                        area.height - backdrop.border,
+                        (backdrop.radius - inset).max(0.0),
+                    )
+                    ops.push(
+                        .Stroke(edge, backdrop.border, .Solid(backdrop.border_color), transform),
+                    )
+                self.walk(&*child, transform, given, ops)?
+            .Clip(child, size) =>
+                ops.push(.PushClip(rounded_rect(0.0, 0.0, size.width, size.height), transform))
+                self.walk(&*child, transform, size, ops)?
+                ops.push(.PopLayer)
+        .Ok(())
+
+    ## The box `node` takes in its own coordinates, in a slot `given`.
+    fn bounds(&mut self, node: &Node, given: Size) -> Result[Rect, ResolveError] $ Shaper:
+        match node:
+            .Empty => .Ok(Rect {})
+            .Fill(outline, _) => .Ok(outline.bounds())
+            .Stroke(outline, width, _) =>
+                half := width / 2.0
+                .Ok(outline.bounds().grow(half, half, half, half))
+            .Text(label) => .Ok(extent(&self.shape(&label)?, &label))
+            .Group(children, _, _, _) => self.union(&children, given)
+            .Flex(flex, children) =>
+                size := self.lay_out(&flex, &children, given)?.arranged.size
+                .Ok(Rect { width: size.width, height: size.height })
+            .Canvas(size, _) => .Ok(Rect { width: size.width, height: size.height })
+            .Pad(child, insets) =>
+                inner := self.bounds(&*child, shrink(given, insets))?
+                .Ok(inner.grow(insets.left, insets.top, insets.right, insets.bottom))
+            .Grow(child, _) => self.bounds(&*child, given)
+            .Shadow(rect, _, _, _) => .Ok(rect)
+            .Clip(_, size) => .Ok(Rect { width: size.width, height: size.height })
+            .Behind(child, _) => self.bounds(&*child, given)
+            .Image(name, width, height) =>
+                size := self.picture(name)?.fit(width, height)
+                .Ok(Rect { width: size.width, height: size.height })
+
+    ## The box around all of `children` that show.
+    fn union(&mut self, children: &List[Node], given: Size) -> Result[Rect, ResolveError] $ Shaper:
+        let found: Rect? = .None
+        for child in children:
+            if child == .Empty:
+                continue
+            measured := self.bounds(&child, given)?
+            found = match found:
+                .Some(so_far) => .Some(so_far.union(measured))
+                .None => .Some(measured)
+        .Ok(found.unwrap_or(Rect {}))
+
+    ## Measures a flex's children and arranges them. `Empty` children take no
+    ## slot, so a clip that isn't showing leaves no gap.
+    fn lay_out(
+        &mut self,
+        flex: &Flex,
+        children: &List[Node],
+        given: Size,
+    ) -> Result[Laid, ResolveError] $ Shaper:
+        let mut laid = Laid { arranged: Arranged { size: Size {} } }
+        let mut items: List[Item] = []
+        for i in 0..children.len():
+            child := children[i]
+            if child == .Empty:
+                continue
+            measured := self.bounds(&child, Size {})?
+            laid.shown.push(i)
+            laid.boxes.push(measured)
+            items.push(Item { size: measured.size(), grow: grow_of(&child) })
+        laid.arranged = arrange(flex, &items, given=given)
+        .Ok(laid)
+
+    fn shape(&mut self, label: &Label) -> Result[Shaped, ResolveError] $ Shaper:
+        key := "${label.font}\u{1f}${label.size}\u{1f}${label.weight}\u{1f}${label.content}"
+        match self.cache.get(key):
+            .Some(found) => return .Ok(found)
+            .None => pass
+        shaper := $.use(Shaper)
+        let capacity = 3 + 6 * (label.content.len() + 8)
+        while true:
+            let mut out: List[f32] = [for _ in 0..capacity => 0.0f32]
+            count := shaper.shape(
+                label.font,
+                f32(label.size),
+                f32(label.weight),
+                label.content,
+                &mut out,
+            )
+            if count == SHORT:
+                capacity *= 2 # more glyphs than expected: ask again with more room
+                continue
+            if count < 0:
+                return .Err(.Shape(label.content, describe(count)))
+            shaped := decode(&out, usize(count))
+            self.cache[key] = shaped
+            return .Ok(shaped)
+
+## A flex's children, laid out: which show, their boxes, and their slots.
+struct Laid:
+    shown: List[usize] = []
+    boxes: List[Rect] = []
+    arranged: Arranged
+
+fn grow_of(node: &Node) -> f64:
+    match node:
+        .Grow(_, factor) => factor
+        _ => 0.0
+
+fn shrink(given: Size, insets: Insets) -> Size:
+    Size {
+        width: (given.width - insets.left - insets.right).max(0.0),
+        height: (given.height - insets.top - insets.bottom).max(0.0),
+    }
+
+tests:
+    use pkg.geom.{Outline, Point}
+    use pkg.scene.{column, group, image, rect, row, spacer, text}
+
+    ## A shaper for tests: every byte is its own glyph, 10 wide, in font 0.
+    struct MonoShaper:
+        calls: usize = 0
+
+    impl Shaper for MonoShaper:
+        fn shape(
+            &mut self,
+            family: string,
+            size: f32,
+            weight: f32,
+            text: string,
+            out: &mut List[f32],
+        ) -> i32:
+            self.calls += 1
+            bytes := text.to_utf8()
+            if out.len() < 3 + 6 * bytes.len():
+                return SHORT
+            out[0] = 8.0
+            out[1] = 2.0
+            out[2] = f32(bytes.len() * 10)
+            for i in 0..bytes.len():
+                at := 3 + 6 * i
+                out[at + 1] = f32(bytes[i])
+                out[at + 2] = f32(i * 10)
+                out[at + 4] = 10.0
+                out[at + 5] = f32(i)
+            i32(bytes.len())
+
+    it("flattens groups into layers and transforms"):
+        scene := group([rect(0.0, 0.0, 10.0, 10.0, Color::white())])
+            .opacity(0.5)
+            .translate(5.0, 0.0)
+        $.with(Shaper=box(MonoShaper {})):
+            list := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            assert_equal(list.ops.len(), 3)
+            assert_equal(list.ops[0], .PushLayer(0.5))
+            match list.ops[1]:
+                .Fill(_, _, transform) => assert_equal(transform, Affine::translate(5.0, 0.0))
+                _ => panic("expected a fill")
+            assert_equal(list.ops[2], .PopLayer)
+
+    it("skips what is fully transparent"):
+        scene := rect(0.0, 0.0, 10.0, 10.0, Color::white()).opacity(0.0)
+        $.with(Shaper=box(MonoShaper {})):
+            assert_equal(Resolver::new().resolve(&scene, Color::black()).expect("resolves").ops, [])
+
+    it("places shaped glyphs and shapes each label once"):
+        shaper := box(MonoShaper {})
+        scene := text("hi", 100.0, 50.0, size=20.0)
+        $.with(Shaper=shaper):
+            let mut resolver = Resolver::new()
+            list := resolver.resolve(&scene, Color::black()).expect("resolves")
+            _ := resolver.resolve(&scene, Color::black())
+            assert_equal(
+                list.ops,
+                [
+                    .Glyphs(
+                        0,
+                        20.0,
+                        [104.0f32, 100.0, 58.0, 105.0, 110.0, 58.0],
+                        Color::white(),
+                        Affine::identity(),
+                    ),
+                ],
+            )
+        assert_equal(shaper.calls, 1)
+
+    fn fills(list: DisplayList) -> List[Affine]:
+        let mut out: List[Affine] = []
+        for op in list.ops:
+            match op:
+                .Fill(_, _, transform) => out.push(transform)
+                .Glyphs(_, _, _, _, transform) => out.push(transform)
+                _ => pass
+        out
+
+    fn square(side: f64) -> Node:
+        rect(0.0, 0.0, side, side, Color::white())
+
+    it("lays a row out by its children's measured sizes"):
+        scene := row([text("ab"), text("c"), square(10.0)], gap=5.0, align=.End)
+        $.with(Shaper=box(MonoShaper {})):
+            list := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            # "ab" is 20 wide and 10 tall, "c" 10, the square 10: each 5 apart.
+            assert_equal(
+                fills(list),
+                [Affine::identity(), Affine::translate(25.0, 0.0), Affine::translate(40.0, 0.0)],
+            )
+
+    it("pushes children apart with a spacer"):
+        scene := row([square(10.0), spacer(), square(10.0)], width=100.0)
+        $.with(Shaper=box(MonoShaper {})):
+            list := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            assert_equal(fills(list), [Affine::identity(), Affine::translate(90.0, 0.0)])
+
+    it("centres a node in a box"):
+        scene := rect(30.0, 30.0, 100.0, 50.0, Color::white()).center_in(1920.0, 1080.0)
+        $.with(Shaper=box(MonoShaper {})):
+            list := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            # The rect's box starts at (30, 30), so it moves by the slot minus that.
+            assert_equal(fills(list), [Affine::translate(880.0, 485.0)])
+
+    it("leaves no gap for an empty child"):
+        scene := column([square(10.0), .Empty, square(10.0)], gap=4.0)
+        $.with(Shaper=box(MonoShaper {})):
+            list := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            assert_equal(fills(list), [Affine::identity(), Affine::translate(0.0, 14.0)])
+
+    it("scales about the center of a node's box"):
+        scene := rect(10.0, 10.0, 20.0, 20.0, Color::white()).scale(2.0)
+        $.with(Shaper=box(MonoShaper {})):
+            list := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            assert_equal(fills(list), [Affine { a: 2.0, d: 2.0, e: -20.0, f: -20.0 }])
+
+    it("pads a child inside a column"):
+        scene := column([square(10.0).pad(5.0), square(10.0)])
+        $.with(Shaper=box(MonoShaper {})):
+            list := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            assert_equal(fills(list), [Affine::translate(5.0, 5.0), Affine::translate(0.0, 20.0)])
+
+    it("draws a background the size of the padded box behind it"):
+        scene := square(10.0).pad(5.0).background(Color::black(), shadow=Color::white())
+        $.with(Shaper=box(MonoShaper {})):
+            list := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            match list.ops[0]:
+                .Shadow(rect, _, _, _, _) =>
+                    assert_equal(rect, Rect { x: -5.0, y: 7.0, width: 20.0, height: 20.0 })
+                _ => panic("expected the shadow first")
+            match list.ops[1]:
+                .Fill(outline, _, _) =>
+                    assert_equal(
+                        outline.bounds(),
+                        Rect { x: -5.0, y: -5.0, width: 20.0, height: 20.0 },
+                    )
+                _ => panic("expected the backdrop")
+            assert_equal(list.ops.len(), 3)
+
+    it("sizes an image by the side it is given"):
+        let pictures: Map[string, Picture] = {
+            "logo": Picture { id: 3, size: Size { width: 200.0, height: 100.0 } },
+        }
+        scene := row([image("logo", height=50.0), square(10.0)])
+        $.with(Shaper=box(MonoShaper {})):
+            list := Resolver::with_pictures(pictures)
+                .resolve(&scene, Color::black())
+                .expect("resolves")
+            assert_equal(list.ops[0], .Image(3, 100.0, 50.0, Affine::identity()))
+            assert_equal(fills(list), [Affine::translate(100.0, 0.0)])
+
+    it("names an image it doesn't have"):
+        $.with(Shaper=box(MonoShaper {})):
+            assert_equal(
+                Resolver::new().resolve(&image("nope"), Color::black()),
+                .Err(.NoImage("nope")),
+            )

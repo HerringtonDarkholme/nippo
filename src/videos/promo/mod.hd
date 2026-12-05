@@ -1,0 +1,156 @@
+## mygo's six-second render promo, drawn the same way in hd, to compare
+## render speed: a title, a card of widgets, and an outro.
+
+use pkg.geom.Point
+use pkg.render.Composition
+use pkg.motion.Spring
+use pkg.style.{Color, hex}
+use pkg.scene.{Node, canvas, circle, column, rect, row, spacer, text}
+use pkg.time.{Frame, at, clip, parallel}
+
+INK := "#0b1120"
+ACCENT := "#22d3ee"
+MUTED := "#94a3b8"
+
+WIDTH := 960.0
+HEIGHT := 540.0
+LENGTH := i32(180)
+
+## The name springs in, then the tagline rises under it.
+fn title(f: Frame) -> Node:
+    pop := f.spring(Spring::bouncy())
+    out := f.tween(60.0, 74.0, 1.0, 0.0)
+    tag := f.shift(12, 0)
+    column(
+        [
+            text("MyGo", size=120.0, weight=700.0)
+                .scale(0.6 + 0.4 * pop)
+                .opacity((pop * 1.5).min(1.0)),
+            text("Native UI, rendered to video", size=30.0, color=hex(MUTED))
+                .opacity(tag.tween(0.0, 12.0, 0.0, 1.0))
+                .translate(0.0, tag.tween(0.0, 12.0, 24.0, 0.0, easing=.EaseOut)),
+        ],
+        gap=14.0,
+        align=.Center,
+    )
+        .opacity(out)
+        .center_in(WIDTH, HEIGHT)
+
+fn switch(f: Frame) -> Node:
+    on := f.tween(30.0, 36.0, 0.0, 1.0, easing=.EaseInOut)
+    track := hex("#334155").mix(hex(ACCENT), on)
+    canvas(
+        52.0,
+        30.0,
+        [
+            rect(0.0, 0.0, 52.0, 30.0, track, radius=15.0),
+            circle(15.0 + 22.0 * on, 15.0, 12.0, Color::white()),
+        ],
+    )
+
+fn slider(level: f64) -> Node:
+    canvas(
+        404.0,
+        20.0,
+        [
+            rect(0.0, 8.0, 404.0, 4.0, hex("#334155"), radius=2.0),
+            rect(0.0, 8.0, 404.0 * level, 4.0, hex(ACCENT), radius=2.0),
+            circle(404.0 * level, 10.0, 10.0, Color::white()),
+        ],
+    )
+
+fn progress(done: f64) -> Node:
+    canvas(
+        404.0,
+        8.0,
+        [
+            rect(0.0, 0.0, 404.0, 8.0, hex("#1f2937"), radius=4.0),
+            rect(0.0, 0.0, 404.0 * done, 8.0, hex(ACCENT), radius=4.0),
+        ],
+    )
+
+fn button(label: string, fill: Color, ink: Color) -> Node:
+    row([text(label, size=18.0, weight=600.0, color=ink)]).pad(10.0).background(fill, radius=10.0)
+
+## A card of widgets that follow the frame.
+fn card(f: Frame) -> Node:
+    rise := f.spring(Spring::snappy())
+    out := f.tween(60.0, 74.0, 1.0, 0.0)
+    level := f.tween(8.0, 50.0, 0.1, 0.85, easing=.EaseInOut)
+    done := f.tween(20.0, 70.0, 0.0, 1.0)
+    body := column(
+        [
+            row([text("Export", size=26.0, weight=700.0), spacer(), switch(f)], align=.Center),
+            text("Quality ${(level * 100.0).to_fixed(0)}%", size=18.0, color=hex(MUTED)),
+            slider(level),
+            progress(done),
+            row(
+                [
+                    text("frame ${f.index}", size=16.0, color=hex(MUTED))
+                        .pad(6.0)
+                        .background(hex("#1f2937"), radius=8.0),
+                    spacer(),
+                    button("Cancel", hex("#1f2937"), Color::white()),
+                    button("Render", hex(ACCENT), hex(INK)),
+                ],
+                gap=10.0,
+                align=.Center,
+            ),
+        ],
+        gap=20.0,
+        stretch=true,
+        width=404.0,
+        padding=28.0,
+    )
+        .background(
+            hex("#111827"),
+            radius=24.0,
+            border=1.0,
+            border_color=hex("#1f2937"),
+            shadow=Color { r: 0.0, g: 0.0, b: 0.0, a: 0.5 },
+            blur=60.0,
+        )
+    body.translate(0.0, 80.0 * (1.0 - rise))
+        .opacity((rise * 2.0).min(1.0))
+        .opacity(out)
+        .center_in(WIDTH, HEIGHT)
+
+## The renderers, one after another.
+fn outro(f: Frame) -> Node:
+    names := ["Metal", "Direct3D 11", "OpenGL", "CPU"]
+    let mut chips: List[Node] = []
+    for (i, name) in names.iter().enumerate():
+        s := f.shift(8 + 5 * i32(i), 0).spring(Spring::snappy())
+        chips.push(
+            text(name, size=26.0, color=hex(ACCENT))
+                .pad(14.0)
+                .background(Color { r: 0.133, g: 0.827, b: 0.933, a: 0.12 }, radius=14.0)
+                .opacity((s * 2.0).min(1.0))
+                .translate(0.0, 30.0 * (1.0 - s)),
+        )
+    column(
+        [
+            text("Drawn on the GPU", size=56.0, weight=700.0).opacity(f.tween(0.0, 10.0, 0.0, 1.0)),
+            row(chips, gap=16.0),
+        ],
+        gap=18.0,
+        align=.Center,
+    )
+        .center_in(WIDTH, HEIGHT)
+
+## mygo lays the promo out at half size and draws it at twice that.
+fn promo(f: Frame) -> Node:
+    parallel(f, [at(0, clip(75, title)), at(60, clip(75, card)), at(125, clip(55, outro))])
+        .scale(2.0, about=.Some(Point { x: 0.0, y: 0.0 }))
+
+pub fn composition() -> Composition:
+    Composition { frames: LENGTH, background: hex(INK), view: fn(f): promo(f) }
+
+## The promo played ten times, for a minute: long enough that start-up
+## time does not hide the frame rate.
+pub fn looped() -> Composition:
+    Composition {
+        frames: LENGTH * 10,
+        background: hex(INK),
+        view: fn(f): promo(Frame { index: f.index % LENGTH, count: LENGTH, fps: f.fps })
+    }

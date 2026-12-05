@@ -1,0 +1,87 @@
+//! `native.Shaper`: one line of text through Parley.
+
+use std::ffi::c_void;
+
+use parley::{FontContext, LayoutContext, PositionedLayoutItem, StyleProperty};
+
+use crate::{instance, release, shared, text, SHORT};
+
+struct Shaper {
+    fonts: FontContext,
+    layouts: LayoutContext<()>,
+}
+
+#[no_mangle]
+pub extern "C" fn shaper_create() -> *mut c_void {
+    instance(Shaper { fonts: FontContext::new(), layouts: LayoutContext::new() })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn shaper_destroy(this: *mut c_void) {
+    release::<Shaper>(this)
+}
+
+/// Writes `ascent, descent, width`, then `font, glyph, x, y, advance, byte`
+/// for each glyph, and returns the number of glyphs.
+#[no_mangle]
+pub unsafe extern "C" fn shaper_shape(
+    this: *mut c_void,
+    family: *const u8,
+    family_len: usize,
+    size: f32,
+    weight: f32,
+    t: *const u8,
+    t_len: usize,
+    out: *mut f32,
+    out_len: usize,
+) -> i32 {
+    let shaper = &mut *(this as *mut Shaper);
+    let (family, content) = (text(family, family_len), text(t, t_len));
+    if out.is_null() || out_len < 3 {
+        return SHORT;
+    }
+    let out = std::slice::from_raw_parts_mut(out, out_len);
+    let mut builder = shaper.layouts.ranged_builder(&mut shaper.fonts, content, 1.0, true);
+    builder.push_default(StyleProperty::FontSize(size));
+    builder.push_default(StyleProperty::FontWeight(parley::FontWeight::new(weight)));
+    builder.push_default(StyleProperty::FontFamily(parley::FontFamily::Source(family.into())));
+    let mut layout: parley::Layout<()> = builder.build(content);
+    layout.break_all_lines(None);
+
+    let mut shared = shared();
+    let (mut ascent, mut descent, mut count) = (0.0f32, 0.0f32, 0usize);
+    for line in layout.lines() {
+        let metrics = line.metrics();
+        ascent = ascent.max(metrics.baseline);
+        descent = descent.max(metrics.line_height - metrics.baseline);
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyph_run) = item else { continue };
+            let run = glyph_run.run();
+            let coords: Vec<i16> = run.normalized_coords().iter().map(|c| c.to_bits()).collect();
+            let font = run.font().clone();
+            let key = (font.data.id(), font.index, coords.clone());
+            let next = shared.fonts.len() as u32;
+            let id = *shared.font_ids.entry(key).or_insert(next);
+            if id == next {
+                shared.fonts.push((font, coords));
+            }
+            let mut x = glyph_run.offset();
+            for cluster in run.visual_clusters() {
+                let byte = cluster.text_range().start as f32;
+                for glyph in cluster.glyphs() {
+                    let at = 3 + count * 6;
+                    if at + 6 > out.len() {
+                        return SHORT;
+                    }
+                    out[at..at + 6].copy_from_slice(&[id as f32, glyph.id as f32, x + glyph.x, -glyph.y, glyph.advance, byte]);
+                    x += glyph.advance;
+                    count += 1;
+                }
+            }
+        }
+    }
+    out[0] = ascent;
+    out[1] = descent;
+    out[2] = layout.width();
+    count as i32
+}

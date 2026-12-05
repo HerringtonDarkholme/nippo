@@ -1,0 +1,209 @@
+## Box layout, as arithmetic on sizes: a reduced flexbox in one pass per axis.
+##
+## It knows nothing of nodes or text. `resolve` measures each child, hands
+## the sizes here, and moves each child to the slot it gets back.
+
+use pkg.geom.{Rect, Size}
+
+## Where something sits along one axis of the space it has.
+@derive(Eq, Debug)
+pub enum Align:
+    Start
+    Center
+    End
+
+## How a row or column spreads its children along its main axis when they
+## leave room over and none of them grows.
+@derive(Eq, Debug)
+pub enum Justify:
+    Start
+    Center
+    End
+    ## The first child at the start, the last at the end, the room shared between.
+    Between
+
+## Which way children go.
+@derive(Eq, Debug)
+pub enum Flow:
+    ## Left to right.
+    Row
+    ## Top to bottom.
+    Column
+    ## On top of each other, each aligned in the box on both axes.
+    Stack
+
+## Space around a box, on each side.
+@derive(Eq, Debug)
+pub struct Insets:
+    pub left: f64 = 0.0
+    pub top: f64 = 0.0
+    pub right: f64 = 0.0
+    pub bottom: f64 = 0.0
+
+impl Insets:
+    pub fn all(amount: f64) -> Insets:
+        Insets { left: amount, top: amount, right: amount, bottom: amount }
+
+    ## `x` on the left and right, `y` on the top and bottom.
+    pub fn xy(x: f64, y: f64) -> Insets:
+        Insets { left: x, top: y, right: x, bottom: y }
+
+## How a box lays out its children.
+@derive(Eq, Debug)
+pub struct Flex:
+    pub flow: Flow = .Column
+    ## Space between neighbours on the main axis.
+    pub gap: f64 = 0.0
+    ## Cross-axis alignment; for a stack, both axes.
+    pub align: Align = .Start
+    pub justify: Justify = .Start
+    ## Children's slots fill the cross axis; for a stack, the whole box.
+    pub stretch: bool = false
+    ## The box is at least this wide and tall.
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+
+## A child as layout sees it: the size it wants, and its share of room over.
+@derive(Eq, Debug)
+pub struct Item:
+    pub size: Size
+    pub grow: f64 = 0.0
+
+## A laid-out box: its size, and each child's slot in its coordinates.
+@derive(Eq, Debug)
+pub struct Arranged:
+    pub size: Size
+    pub slots: List[Rect] = []
+
+fn offset(align: Align, room: f64) -> f64:
+    match align:
+        .Start => 0.0
+        .Center => room / 2.0
+        .End => room
+
+## Lays `items` out in a box that is at least `given`, the slot its parent gave it.
+pub fn arrange(flex: &Flex, items: &List[Item], given: Size = Size {}) -> Arranged:
+    minimum := Size { width: flex.width, height: flex.height }.max(given)
+    match flex.flow:
+        .Stack => stack(flex, items, minimum)
+        .Row => line(flex, items, minimum, true)
+        .Column => line(flex, items, minimum, false)
+
+fn stack(flex: &Flex, items: &List[Item], minimum: Size) -> Arranged:
+    let size = minimum
+    for item in items:
+        size = size.max(item.size)
+    slots := [for item in items => if flex.stretch:
+        Rect { width: size.width, height: size.height }
+    else:
+        Rect {
+            x: offset(flex.align, size.width - item.size.width),
+            y: offset(flex.align, size.height - item.size.height),
+            width: item.size.width,
+            height: item.size.height,
+        }]
+    Arranged { size, slots }
+
+## A row (`across`) or a column: main is the axis children follow.
+fn line(flex: &Flex, items: &List[Item], minimum: Size, across: bool) -> Arranged:
+    main := fn(s: Size) -> f64:
+        if across: s.width else: s.height
+    cross := fn(s: Size) -> f64:
+        if across: s.height else: s.width
+    count := items.len()
+    let (wanted, thickness, grow) = (0.0, cross(minimum), 0.0)
+    for item in items:
+        wanted += main(item.size)
+        thickness = thickness.max(cross(item.size))
+        grow += item.grow.max(0.0)
+    gaps := if count > 1: flex.gap * f64(count - 1) else: 0.0
+    length := main(minimum).max(wanted + gaps)
+    room := length - wanted - gaps
+    let (start, gap) = (0.0, flex.gap)
+    if grow == 0.0:
+        match flex.justify:
+            .Start => pass
+            .Center => start = room / 2.0
+            .End => start = room
+            .Between =>
+                if count > 1:
+                    gap += room / f64(count - 1)
+    let mut slots: List[Rect] = []
+    let at = start
+    for item in items:
+        along := main(item.size) + (if grow > 0.0: room * item.grow.max(0.0) / grow else: 0.0)
+        side := if flex.stretch: thickness else: cross(item.size)
+        side_at := offset(flex.align, thickness - side)
+        slots.push(
+            if across:
+                Rect { x: at, y: side_at, width: along, height: side }
+            else:
+                Rect { x: side_at, y: at, width: side, height: along }
+        )
+        at += along + gap
+    size := if across:
+        Size { width: length, height: thickness }
+    else:
+        Size { width: thickness, height: length }
+    Arranged { size, slots }
+
+tests:
+    fn item(width: f64, height: f64, grow: f64 = 0.0) -> Item:
+        Item { size: Size { width, height }, grow }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect:
+        Rect { x, y, width, height }
+
+    it("puts a row's children side by side, gap apart"):
+        out := arrange(&Flex { flow: .Row, gap: 10.0 }, &[item(20.0, 5.0), item(30.0, 8.0)])
+        assert_equal(out.size, Size { width: 60.0, height: 8.0 })
+        assert_equal(out.slots, [rect(0.0, 0.0, 20.0, 5.0), rect(30.0, 0.0, 30.0, 8.0)])
+
+    it("aligns a column's children across it"):
+        flex := Flex { align: .Center }
+        out := arrange(&flex, &[item(20.0, 5.0), item(40.0, 5.0)])
+        assert_equal(out.slots, [rect(10.0, 0.0, 20.0, 5.0), rect(0.0, 5.0, 40.0, 5.0)])
+
+    it("shares room over among the children that grow"):
+        flex := Flex { flow: .Row, width: 100.0 }
+        out := arrange(
+            &flex,
+            &[item(10.0, 1.0), item(0.0, 1.0, grow=1.0), item(10.0, 1.0, grow=3.0)],
+        )
+        assert_equal(
+            out.slots,
+            [rect(0.0, 0.0, 10.0, 1.0), rect(10.0, 0.0, 20.0, 1.0), rect(30.0, 0.0, 70.0, 1.0)],
+        )
+
+    it("justifies children when nothing grows"):
+        let cases: List[(Justify, List[f64])] = [
+            (.Start, [0.0, 10.0]),
+            (.Center, [40.0, 50.0]),
+            (.End, [80.0, 90.0]),
+            (.Between, [0.0, 90.0]),
+        ]
+        for (justify, xs) in cases:
+            out := arrange(
+                &Flex { flow: .Row, justify, width: 100.0 },
+                &[item(10.0, 1.0), item(10.0, 1.0)],
+            )
+            assert_equal([for slot in out.slots => slot.x], xs)
+
+    it("fills the slot its parent gives it"):
+        out := arrange(
+            &Flex { flow: .Row, stretch: true },
+            &[item(10.0, 4.0)],
+            given=Size { width: 50.0, height: 20.0 },
+        )
+        assert_equal(out.size, Size { width: 50.0, height: 20.0 })
+        assert_equal(out.slots, [rect(0.0, 0.0, 10.0, 20.0)])
+
+    it("centres stacked children on both axes"):
+        out := arrange(
+            &Flex { flow: .Stack, align: .Center, width: 100.0, height: 50.0 },
+            &[item(20.0, 10.0)],
+        )
+        assert_equal(out.slots, [rect(40.0, 20.0, 20.0, 10.0)])
+
+    it("is as big as its minimum when empty"):
+        assert_equal(arrange(&Flex { width: 5.0 }, &[]).size, Size { width: 5.0, height: 0.0 })

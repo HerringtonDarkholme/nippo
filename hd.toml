@@ -1,0 +1,20 @@
+[package]
+name = "motion"
+
+[host]
+"native.Shaper" = { c = "hd_motion" }
+"native.Canvas" = { c = "hd_motion" }
+"native.Encoder" = { c = "hd_motion" }
+
+[capabilities]
+Console = true
+Args = true
+Clock = true
+FsWrite = true
+FsRead = true
+"pkg.native.Shaper" = true
+"pkg.native.Canvas" = true
+"pkg.native.Encoder" = true
+
+[dev-capabilities]
+Process = true

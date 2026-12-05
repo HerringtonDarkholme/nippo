@@ -1,0 +1,94 @@
+## How things are colored: colors, and paints that vary across a shape.
+
+use pkg.geom.Point
+
+## A color in sRGB, each channel from 0 to 1.
+@derive(Eq, Debug)
+pub struct Color:
+    pub r: f64
+    pub g: f64
+    pub b: f64
+    pub a: f64 = 1.0
+
+impl Color:
+    pub fn white() -> Color:
+        Color { r: 1.0, g: 1.0, b: 1.0 }
+    pub fn black() -> Color:
+        Color { r: 0.0, g: 0.0, b: 0.0 }
+
+    ## The same color at opacity `a`, times its own.
+    pub fn fade(self, a: f64) -> Color:
+        Color { ...self, a: self.a * a }
+
+    ## The color `t` of the way to `other`.
+    pub fn mix(self, other: Color, t: f64) -> Color:
+        Color {
+            r: self.r + (other.r - self.r) * t,
+            g: self.g + (other.g - self.g) * t,
+            b: self.b + (other.b - self.b) * t,
+            a: self.a + (other.a - self.a) * t,
+        }
+
+fn hex_digit(c: char) -> f64:
+    code := c.to_u32()
+    if code >= 48 && code <= 57:
+        f64(code - 48)
+    else if code >= 97 && code <= 102:
+        f64(code - 87)
+    else if code >= 65 && code <= 70:
+        f64(code - 55)
+    else:
+        0.0
+
+## A color from `#rrggbb` or `#rrggbbaa` text.
+pub fn hex(text: string) -> Color:
+    let digits: List[char] = text.trim_start_matches("#").chars().collect()
+    channel := fn(i: usize) -> f64:
+        if i + 1 < digits.len():
+            (hex_digit(digits[i]) * 16.0 + hex_digit(digits[i + 1])) / 255.0
+        else:
+            1.0
+    Color { r: channel(0), g: channel(2), b: channel(4), a: channel(6) }
+
+## A color at `offset` along a gradient, from 0 at its start to 1 at its end.
+@derive(Eq, Debug)
+pub struct Stop:
+    pub offset: f64
+    pub color: Color
+
+## What fills or strokes a shape. Gradient points are in the shape's own
+## coordinates, so a gradient moves with its shape.
+@derive(Eq, Debug)
+pub enum Paint:
+    Solid(color: Color)
+    ## From `start` to `end`, the colors changing along the line between.
+    Linear(start: Point, end: Point, stops: List[Stop])
+    ## Out from `center` to `radius`.
+    Radial(center: Point, radius: f64, stops: List[Stop])
+
+## Evenly spaced stops through `colors`.
+fn spread(colors: List[Color]) -> List[Stop]:
+    count := colors.len()
+    [for i in 0..count => Stop {
+        offset: if count <= 1: 0.0 else: f64(i) / f64(count - 1),
+        color: colors[i],
+    }]
+
+## A gradient from (x1, y1) to (x2, y2) through `colors`, evenly spaced.
+pub fn linear(x1: f64, y1: f64, x2: f64, y2: f64, colors: List[Color]) -> Paint:
+    .Linear(Point { x: x1, y: y1 }, Point { x: x2, y: y2 }, spread(colors))
+
+## A gradient out from (cx, cy) to `radius` through `colors`, evenly spaced.
+pub fn radial(cx: f64, cy: f64, radius: f64, colors: List[Color]) -> Paint:
+    .Radial(Point { x: cx, y: cy }, radius, spread(colors))
+
+tests:
+    it("reads hex colors"):
+        assert_equal(hex("#ff8000"), Color { r: 1.0, g: 128.0 / 255.0, b: 0.0 })
+        assert_equal(hex("#00000080").a, 128.0 / 255.0)
+
+    it("spaces a gradient's colors evenly"):
+        match linear(0.0, 0.0, 10.0, 0.0, [Color::black(), Color::white(), Color::black()]):
+            .Linear(_, _, stops) =>
+                assert_equal([for stop in stops => stop.offset], [0.0, 0.5, 1.0])
+            _ => panic("expected a linear gradient")

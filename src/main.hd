@@ -1,0 +1,166 @@
+use pkg.native.{Canvas, Encoder, Shaper}
+use pkg.render.{Composition, RenderError, Track, lint, render, sheet, still}
+use pkg.videos.{Video, all, find}
+use std.fs.{FsRead, FsWrite}
+use std.cli.{Args, Cli, positional}
+use std.console.{eprintln, print}
+use std.process.ExitCode
+use std.time.{Clock, elapsed, monotonic}
+
+## Videos written in hd: list them, render them, and check them
+@derive(Cli, Eq, Debug)
+struct Motion:
+    command: Command = .List(ListOptions {})
+
+@derive(Cli, Eq, Debug)
+enum Command:
+    ## list the videos, with their size, rate and length
+    List(ListOptions)
+    ## render every frame of a video
+    Render(RenderOptions)
+    ## render one frame of a video to an image
+    Still(StillOptions)
+    ## render a grid of frames to one image, to see a whole video at once
+    Sheet(SheetOptions)
+    ## check a video for text off the frame and frames that draw nothing
+    Lint(LintOptions)
+
+@derive(Cli, Eq, Debug)
+struct ListOptions: pass
+
+@derive(Cli, Eq, Debug)
+struct RenderOptions:
+    ## the video to render
+    @positional
+    name: string
+    ## the file to write
+    out: string = "out.mp4"
+    ## quality: lower is better and bigger, 18 looks lossless
+    crf: u32 = 18
+    ## x264's speed: ultrafast, veryfast, medium, slow; slower files are smaller
+    preset: string = "veryfast"
+    ## an audio file to play under the video, faded out over its last second
+    audio: string = ""
+
+@derive(Cli, Eq, Debug)
+struct StillOptions:
+    ## the video to draw from
+    @positional
+    name: string
+    ## the frame to draw, counting from 0
+    @positional
+    frame: i32
+    ## the image to write
+    out: string = "frame.png"
+
+@derive(Cli, Eq, Debug)
+struct SheetOptions:
+    ## the video to draw from
+    @positional
+    name: string
+    ## draw every this many frames
+    every: i32 = 30
+    ## frames across
+    columns: i32 = 4
+    ## the image to write
+    out: string = "sheet.png"
+
+@derive(Cli, Eq, Debug)
+struct LintOptions:
+    ## the video to check
+    @positional
+    name: string
+    ## check every this many frames
+    every: i32 = 1
+
+fn describe(video: Video) -> string:
+    comp := (video.make)()
+    seconds := f64(comp.frames) / f64(comp.fps)
+    "${video.name}  ${comp.width}x${comp.height} ${comp.fps}fps ${seconds.to_fixed(1)}s  ${video.about}"
+
+fn listing() -> string:
+    [for video in all() => describe(video)].join("\n")
+
+## The composition of the video called `name`, or a message naming the ones there are.
+fn pick(name: string) -> Result[Composition, string]:
+    match find(name):
+        .Some(video) => .Ok((video.make)())
+        .None =>
+            names := [for video in all() => video.name].join(", ")
+            .Err("there is no video called \"$name\"; there are: $names")
+
+pub fn main!() -> ExitCode $ Args + Console + Clock + FsRead + FsWrite + Canvas + Encoder + Shaper:
+    motion := match Motion::parse_args():
+        .Ok(motion) => motion
+        .Err(error) => return error.exit()
+    started := monotonic()
+    let result: Result[string, string] = match motion.command:
+        .List(_) =>
+            println(listing())
+            return ExitCode(0)
+        .Render(options) =>
+            match pick(options.name):
+                .Err(message) => .Err(message)
+                .Ok(found) =>
+                    comp := if options.audio.is_empty():
+                        found
+                    else:
+                        Composition {
+                            ...found,
+                            audio: [
+                                found.audio...,
+                                Track { path: options.audio, fade_out: i32(found.fps) },
+                            ],
+                        }
+                    report := fn(done: i32) -> void $ Console:
+                        if done % 30 == 0 || done == comp.frames:
+                            print("\rframe $done/${comp.frames}")
+                    outcome := render!(
+                        &comp,
+                        options.out,
+                        progress=report,
+                        crf=options.crf,
+                        preset=options.preset,
+                    )
+                    println("")
+                    outcome.map(
+                        fn(stats):
+                            "${options.out} (${stats.drawn} frames drawn, ${stats.repeated} repeated)"
+                    )
+                        .map_err(fn(error): "$error")
+        .Still(options) =>
+            match pick(options.name):
+                .Err(message) => .Err(message)
+                .Ok(comp) =>
+                    still!(&comp, options.frame, options.out)
+                        .map(fn(_ok): options.out)
+                        .map_err(fn(error): "$error")
+        .Sheet(options) =>
+            match pick(options.name):
+                .Err(message) => .Err(message)
+                .Ok(comp) =>
+                    page := sheet(&comp, every=options.every, columns=options.columns)
+                    still!(&page, 0, options.out)
+                        .map(fn(_ok): options.out)
+                        .map_err(fn(error): "$error")
+        .Lint(options) =>
+            match pick(options.name):
+                .Err(message) => .Err(message)
+                .Ok(comp) =>
+                    match lint!(&comp, every=options.every):
+                        .Err(error) => .Err("$error")
+                        .Ok(reports) =>
+                            for report in reports:
+                                println(report.describe())
+                            if reports.is_empty():
+                                println("${options.name}: no problems found")
+                                return ExitCode(0)
+                            return ExitCode(1)
+    match result:
+        .Ok(path) =>
+            took := elapsed(started)
+            println("wrote $path in $took")
+            ExitCode(0)
+        .Err(message) =>
+            eprintln("motion: $message")
+            ExitCode(1)

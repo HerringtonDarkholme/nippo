@@ -1,0 +1,70 @@
+## The native capabilities, each its own trait so that tests fake each one.
+##
+## A C-ABI library provides all three (see `native/provider`). It binds them
+## and decides nothing: every choice is made in hd, and every file the user
+## names is read and written by hd, under its grants.
+
+## Sets text in a font: the one thing hd can't do from font files alone.
+@host
+pub trait Shaper:
+    ## Shapes one line of `text`. `out` gets `ascent, descent, width`, then six
+    ## numbers a glyph: `font, glyph, x, y, advance, byte offset`. Returns the
+    ## number of glyphs; `SHORT` when `out` has too little room.
+    fn shape(
+        &mut self,
+        family: string,
+        size: f32,
+        weight: f32,
+        text: string,
+        out: &mut List[f32],
+    ) -> i32
+
+## Draws frames on the GPU and hands their pixels to the encoder.
+@host
+pub trait Canvas:
+    ## Prepares frames of `width` x `height` pixels, handed to the encoder
+    ## session `encoder` that `Encoder.start` returned.
+    fn open(&mut self, width: u32, height: u32, encoder: i32) -> i32
+    ## Draws one display list, encoded by `pkg.display.encode`, and gives its
+    ## pixels to the encoder.
+    fn draw(&mut self, list: &List[f32]) -> i32
+    ## Gives the encoder the last frame's pixels again, without drawing.
+    fn repeat(&mut self) -> i32
+    ## Waits for frames still on the GPU and gives them to the encoder. A
+    ## draw returns before its frame is read back, so call this before finishing.
+    fn flush(&mut self) -> i32
+    ## Decodes a PNG or JPEG and keeps it to draw. Writes its width and height
+    ## into `size` and returns its id.
+    fn image(&mut self, bytes: &List[u8], size: &mut List[f32]) -> i32
+
+## Turns frames into a video or an image file.
+@host
+pub trait Encoder:
+    ## Keeps an input file, such as an audio track, for the next `start`, and
+    ## returns its number. In `start`'s arguments, `{inputN}` stands for its path.
+    fn input(&mut self, bytes: &List[u8]) -> i32
+    ## Starts `ffmpeg` with `args`, separated by U+001F, reading raw RGBA frames.
+    ## The library adds the file it writes to. Returns the session a canvas
+    ## opens with to draw into it.
+    fn start(&mut self, args: string) -> i32
+    ## Waits for the encoder and gives back what it wrote.
+    fn finish!(&mut self) -> Result[List[u8], i32]
+
+## The codes a native call returns besides success (0 or more).
+pub let NO_GPU: i32 = -1
+pub let NOT_OPEN: i32 = -2
+pub let BAD_INPUT: i32 = -3
+pub let GPU_FAILED: i32 = -4
+pub let ENCODER_FAILED: i32 = -5
+pub let SHORT: i32 = -6
+
+## What a native error code means.
+pub fn describe(code: i32) -> string:
+    match code:
+        -1 => "no GPU adapter was found"
+        -2 => "nothing is open"
+        -3 => "the input was malformed"
+        -4 => "the GPU failed"
+        -5 => "the encoder failed"
+        -6 => "the buffer was too short"
+        _ => "unknown error $code"

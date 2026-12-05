@@ -1,0 +1,558 @@
+## A forty-second introduction to hd: what it looks like, what sets it
+## apart, and how it runs. Every code sample on screen checks with `hd check`.
+
+use pkg.code.code
+use pkg.geom.{ellipse, rounded_rect}
+use pkg.layout.Insets
+use pkg.motion.{Easing, Spring}
+use pkg.render.Composition
+use pkg.scene.{Node, arrow, canvas, circle, column, group, row, shape, stack, text}
+use pkg.style.{Color, hex, linear, radial}
+use pkg.time.{Clip, Frame, clip}
+
+INK := "#0b1020"
+PANEL := "#101829"
+CARD := "#141d33"
+EDGE := "#26324d"
+SOFT := "#a9b4cc"
+DIM := "#64748b"
+WHITE := "#f8fafc"
+VIOLET := "#a78bfa"
+CYAN := "#22d3ee"
+PINK := "#f472b6"
+GREEN := "#4ade80"
+MONO := "Menlo, monospace"
+
+WIDTH := 1920.0
+HEIGHT := 1080.0
+
+# ---- pieces every scene uses
+
+## A scene: its heading at the top, and `body` in the middle of the room under it.
+fn page(header: Node, body: Node) -> Node:
+    area := column(
+        [header, stack([body], align=.Center).grow()],
+        gap=40.0,
+        stretch=true,
+        width=WIDTH - 240.0,
+        height=HEIGHT - 176.0,
+    )
+    stack([area.pad_insets(Insets::xy(120.0, 88.0))], width=WIDTH, height=HEIGHT, align=.Start)
+
+## How far a spring released at frame `at` has gone: 0 before it.
+fn arrival(f: Frame, at: i32) -> f64:
+    if f.index < at: 0.0 else: f.spring_at(at, Spring::snappy())
+
+## A small label over a big title, rising into place.
+fn heading(f: Frame, kicker: string, title: string) -> Node:
+    t := f.spring(Spring::snappy())
+    column(
+        [
+            text(kicker.upper(), size=22.0, weight=700.0, color=hex(PINK)),
+            text(title, size=60.0, weight=800.0, color=hex(WHITE)),
+        ],
+        gap=14.0,
+    )
+        .translate(0.0, 30.0 * (1.0 - t))
+        .opacity(t.min(1.0))
+
+fn dot(color: string) -> Node:
+    circle(7.0, 7.0, 7.0, hex(color))
+
+## An editor window around `body`, titled with a file name.
+fn window(body: Node, title: string, width: f64 = 0.0) -> Node:
+    column(
+        [
+            row(
+                [
+                    dot("#f87171"),
+                    dot("#fbbf24"),
+                    dot("#4ade80"),
+                    text(title, size=18.0, color=hex(DIM), font=MONO)
+                        .pad_insets(Insets { left: 10.0 }),
+                ],
+                gap=10.0,
+                align=.Center,
+            ),
+            body,
+        ],
+        gap=26.0,
+        width=width,
+    )
+        .pad(32.0)
+        .background(
+            hex(PANEL),
+            radius=22.0,
+            border=1.5,
+            border_color=hex(EDGE),
+            shadow=Color::black().fade(0.55),
+            blur=56.0,
+        )
+
+## A pill with a colored dot.
+fn chip(label: string, color: string) -> Node:
+    row([dot(color), text(label, size=26.0, color=hex(SOFT))], gap=12.0, align=.Center)
+        .pad_insets(Insets::xy(22.0, 12.0))
+        .background(hex(CARD), radius=999.0, border=1.5, border_color=hex(EDGE))
+
+## A card with a title and a line under it, sliding in from the right at frame `at`.
+fn note(f: Frame, at: i32, title: string, body: string, color: string = CYAN) -> Node:
+    t := arrival(f, at)
+    row(
+        [
+            shape(rounded_rect(0.0, 0.0, 5.0, 64.0, 2.5), .Solid(hex(color))),
+            column(
+                [
+                    text(title, size=30.0, weight=700.0, color=hex(WHITE)),
+                    text(body, size=23.0, color=hex(SOFT), max_width=480.0),
+                ],
+                gap=8.0,
+            ),
+        ],
+        gap=20.0,
+    )
+        .pad(26.0)
+        .background(hex(CARD), radius=16.0, border=1.5, border_color=hex(EDGE))
+        .translate(40.0 * (1.0 - t), 0.0)
+        .opacity(t.min(1.0))
+
+## How far `f` is through a focus that comes in at `from` and goes by `to`.
+fn focus_amount(f: Frame, from: f64, to: f64) -> f64:
+    f.keyframes([from, from + 12.0, to - 12.0, to], [0.0, 1.0, 1.0, 0.0], easing=.EaseInOut)
+
+# ---- the scenes
+
+## "hd", underlined, and what it is for.
+fn title(f: Frame) -> Node:
+    pop := f.spring(Spring::bouncy())
+    bar := f.tween(20.0, 55.0, 0.0, 1.0, easing=.EaseOut)
+    glow := shape(
+        ellipse(960.0, 540.0, 1100.0, 700.0),
+        radial(
+            960.0,
+            520.0,
+            760.0,
+            [hex(VIOLET).fade(0.28), hex(CYAN).fade(0.08), hex(INK).fade(0.0)],
+        ),
+    )
+        .opacity(f.tween(0.0, 40.0, 0.3, 1.0))
+    group(
+        [
+            glow,
+            column(
+                [
+                    text("hd", size=240.0, weight=900.0, color=hex(WHITE))
+                        .scale(0.7 + 0.3 * pop)
+                        .opacity(pop.min(1.0)),
+                    canvas(
+                        360.0,
+                        10.0,
+                        [
+                            shape(
+                                rounded_rect(0.0, 0.0, 360.0 * bar, 10.0, 5.0),
+                                linear(0.0, 0.0, 360.0, 0.0, [hex(VIOLET), hex(CYAN)]),
+                            ),
+                        ],
+                    ),
+                    text(
+                        "a programming language for code that AI writes and humans review",
+                        size=42.0,
+                        color=hex(SOFT),
+                        reveal=f.tween(30.0, 80.0, 0.0, 1.0),
+                    ),
+                    row(
+                        [
+                            chip("statically typed", VIOLET),
+                            chip("indentation-based", CYAN),
+                            chip("compiles to WebAssembly", PINK),
+                        ],
+                        gap=16.0,
+                    )
+                        .opacity(f.tween(78.0, 96.0, 0.0, 1.0)),
+                ],
+                gap=36.0,
+                align=.Center,
+            )
+                .center_in(WIDTH, HEIGHT),
+        ],
+    )
+
+SYNTAX := """struct Point:
+    x: f64
+    y: f64
+
+fn length(p: Point) -> f64:
+    (p.x * p.x + p.y * p.y).sqrt()"""
+
+## The language's look: a struct and a function.
+fn syntax(f: Frame) -> Node:
+    page(
+        heading(f, "the syntax", "Reads like Python. Types like Rust."),
+        row(
+            [
+                window(
+                    code(SYNTAX, size=30.0, reveal=f.tween(15.0, 80.0, 0.0, 1.0)),
+                    "point.hd",
+                    width=760.0,
+                ),
+                column(
+                    [
+                        note(
+                            f,
+                            80,
+                            "Indentation, not braces",
+                            "A block is the lines indented under its colon.",
+                        ),
+                        note(
+                            f,
+                            100,
+                            "Types, checked before it runs",
+                            "Every field, argument and result has one.",
+                            color=VIOLET,
+                        ),
+                        note(
+                            f,
+                            120,
+                            "Compiles to WebAssembly",
+                            "and runs on Wasmtime.",
+                            color=PINK,
+                        ),
+                    ],
+                    gap=22.0,
+                    stretch=true,
+                ),
+            ],
+            gap=56.0,
+            align=.Center,
+        ),
+    )
+
+EFFECTS := """fn save!(note: string) -> Result[void, FsError] \$ FsWrite:
+    write_text!(Path("note.txt"), note)
+
+tests:
+    it("saves a note without a disk"):
+        \$.with(FsWrite=MemoryFs::new()):
+            save!("hello").expect("saved")"""
+
+## Effects: what a function reaches is in its signature, and swappable.
+fn effects(f: Frame) -> Node:
+    first := focus_amount(f, 60.0, 140.0)
+    second := focus_amount(f, 150.0, 235.0)
+    let lines: List[usize] = if f.index < 145: [0] else: [4, 5, 6]
+    page(
+        heading(f, "effects", "What a function needs is in its signature"),
+        row(
+            [
+                window(
+                    code(
+                        EFFECTS,
+                        size=24.0,
+                        reveal=f.tween(10.0, 55.0, 0.0, 1.0),
+                        focus=lines,
+                        dim=first.max(second),
+                    ),
+                    "notes.hd",
+                ),
+                column(
+                    [
+                        note(
+                            f,
+                            70,
+                            "\$ FsWrite",
+                            "save! writes files, and says so. A caller without FsWrite can't call it.",
+                        ),
+                        note(
+                            f,
+                            105,
+                            "In main",
+                            "the real file system, granted in hd.toml.",
+                            color=VIOLET,
+                        ),
+                        note(
+                            f,
+                            160,
+                            "In tests",
+                            "a file system in memory, with \$.with.",
+                            color=GREEN,
+                        ),
+                    ],
+                    gap=22.0,
+                    stretch=true,
+                ),
+            ],
+            gap=48.0,
+            align=.Center,
+        ),
+    )
+
+ERRORS := """fn quarter(n: i32) -> i32?:
+    .Some(half(half(n)?)?)"""
+
+WAITING := """fn both!() -> (string, string) \$ Clock:
+    join!(
+        fetch("user", 20),
+        fetch("orders", 10),
+    )"""
+
+DERIVED := """## Greets someone
+@derive(Cli, Eq, Debug)
+struct Greet:
+    ## who to greet
+    name: string = "world"
+    ## how many times
+    times: i32 = 1"""
+
+## A card for one idea, springing up at frame `at`.
+fn idea(f: Frame, at: i32, title: string, body: string, sample: string, color: string) -> Node:
+    t := arrival(f, at)
+    column(
+        [
+            shape(rounded_rect(0.0, 0.0, 48.0, 6.0, 3.0), .Solid(hex(color))),
+            text(title, size=34.0, weight=800.0, color=hex(WHITE)),
+            text(body, size=23.0, color=hex(SOFT), max_width=470.0),
+            code(sample, size=21.0, reveal=f.tween(f64(at + 8), f64(at + 40), 0.0, 1.0)),
+        ],
+        gap=18.0,
+        width=480.0,
+    )
+        .pad(32.0)
+        .background(
+            hex(CARD),
+            radius=20.0,
+            border=1.5,
+            border_color=hex(EDGE),
+            shadow=Color::black().fade(0.5),
+            blur=40.0,
+        )
+        .translate(0.0, 50.0 * (1.0 - t))
+        .opacity(t.min(1.0))
+
+## Three ideas, side by side.
+fn built_in(f: Frame) -> Node:
+    page(
+        heading(f, "built in", "Errors, waiting and boilerplate"),
+        row(
+            [
+                idea(
+                    f,
+                    15,
+                    "Errors are values",
+                    "T? and Result, passed up with ?. No null, no exceptions.",
+                    ERRORS,
+                    VIOLET,
+                ),
+                idea(
+                    f,
+                    30,
+                    "Waiting is explicit",
+                    "A function that waits is named with !, and join! waits on several at once.",
+                    WAITING,
+                    CYAN,
+                ),
+                idea(
+                    f,
+                    45,
+                    "Routine code is derived",
+                    "A command-line parser, equality and debug text, from the fields.",
+                    DERIVED,
+                    PINK,
+                ),
+            ],
+            gap=32.0,
+            stretch=true,
+        ),
+    )
+
+TESTED := """fn length(p: Point) -> f64:
+    (p.x * p.x + p.y * p.y).sqrt()
+
+tests:
+    it("measures a 3-4-5 triangle"):
+        assert_equal(length(Point { x: 3.0, y: 4.0 }), 5.0)"""
+
+## Tests sit beside the code, and `hd test` runs them.
+fn testing(f: Frame) -> Node:
+    typed := f.tween(55.0, 75.0, 0.0, 1.0)
+    shown := f.index >= 88
+    terminal := window(
+        column(
+            [
+                text("\$ hd test point.hd", size=24.0, font=MONO, color=hex(WHITE), reveal=typed),
+                text(
+                    "test result: ok. 1 passed; 0 failed; 0 ignored",
+                    size=24.0,
+                    font=MONO,
+                    color=hex(GREEN),
+                    reveal=if shown: 1.0 else: 0.0
+                )
+            ],
+            gap=14.0,
+        ),
+        "terminal",
+        width=900.0,
+    )
+    page(
+        heading(f, "testing", "Tests live next to the code"),
+        row(
+            [
+                column(
+                    [
+                        window(
+                            code(TESTED, size=24.0, reveal=f.tween(10.0, 50.0, 0.0, 1.0)),
+                            "point.hd",
+                            width=900.0,
+                        ),
+                        terminal,
+                    ],
+                    gap=28.0,
+                ),
+                column(
+                    [
+                        note(f, 100, "A tests: block", "in the same file, run by hd test."),
+                        note(
+                            f,
+                            120,
+                            "Fakes for every effect",
+                            "and generated inputs for property tests.",
+                            color=GREEN,
+                        ),
+                    ],
+                    gap=22.0,
+                    stretch=true,
+                ),
+            ],
+            gap=48.0,
+            align=.Center,
+        ),
+    )
+
+## One step of the pipeline, appearing at frame `at`.
+fn stage(f: Frame, at: i32, name: string, about: string, color: string) -> Node:
+    t := arrival(f, at)
+    column(
+        [
+            text(name, size=36.0, weight=800.0, color=hex(color)),
+            text(about, size=22.0, color=hex(SOFT), max_width=250.0, align=.Center),
+        ],
+        gap=10.0,
+        align=.Center,
+        width=260.0,
+    )
+        .pad(28.0)
+        .background(hex(CARD), radius=18.0, border=1.5, border_color=hex(EDGE))
+        .scale(0.85 + 0.15 * t)
+        .opacity(t.min(1.0))
+
+## An arrow between stages, drawn on from frame `at`.
+fn link(f: Frame, at: i32) -> Node:
+    progress := f.tween(f64(at), f64(at + 14), 0.0, 1.0, easing=.EaseOut)
+    canvas(70.0, 20.0, [arrow(0.0, 10.0, 70.0, 10.0, 4.0, hex(DIM), progress=progress, head=14.0)])
+
+## How a program runs, and how it reaches native code.
+fn pipeline(f: Frame) -> Node:
+    page(
+        heading(f, "how it runs", "From source to WebAssembly"),
+        column(
+            [
+                row(
+                    [
+                        stage(f, 10, "point.hd", "your program", WHITE),
+                        link(f, 25),
+                        stage(f, 35, "hd check", "types and effects, before anything runs", VIOLET),
+                        link(f, 50),
+                        stage(f, 60, "WebAssembly", "what hd compiles to", CYAN),
+                        link(f, 75),
+                        stage(f, 85, "Wasmtime", "runs it, with the grants in hd.toml", PINK),
+                    ],
+                    gap=12.0,
+                    align=.Center,
+                    stretch=true,
+                ),
+                note(
+                    f,
+                    115,
+                    "@host traits reach native code",
+                    "A trait in hd, a C library behind it. This video's GPU drawing, fonts and encoder come in through three of them.",
+                    color=GREEN,
+                ),
+            ],
+            gap=56.0,
+            align=.Center,
+        ),
+    )
+
+OWN := """pub fn composition() -> Composition:
+    Composition::series(
+        [
+            clip(120, title, exit=.Fade(15)),
+            scene(180, syntax),
+            scene(240, effects),
+            scene(210, built_in),
+            scene(210, testing),
+            scene(180, pipeline),
+            clip(240, outro, overlap=10, enter=.Fade(10)),
+        ],
+        background=hex(INK),
+    )"""
+
+## The video, showing its own source.
+fn outro(f: Frame) -> Node:
+    pop := f.spring(Spring::snappy())
+    column(
+        [
+            text("This video is an hd program.", size=68.0, weight=800.0, color=hex(WHITE))
+                .scale(0.9 + 0.1 * pop)
+                .opacity(pop.min(1.0)),
+            window(
+                code(OWN, size=22.0, reveal=f.tween(15.0, 75.0, 0.0, 1.0)),
+                "src/videos/intro/mod.hd",
+            ),
+            text(
+                "drawn on the GPU by Vello, through @host traits  ·  encoded by ffmpeg",
+                size=26.0,
+                color=hex(SOFT),
+            )
+                .opacity(f.tween(80.0, 100.0, 0.0, 1.0)),
+            text(
+                "github.com/HerringtonDarkholme/hd-lang",
+                size=30.0,
+                weight=600.0,
+                color=hex(CYAN),
+                font=MONO,
+            )
+                .opacity(f.tween(100.0, 120.0, 0.0, 1.0)),
+        ],
+        gap=34.0,
+        align=.Center,
+    )
+        .center_in(WIDTH, HEIGHT)
+
+## A scene that fades in over the end of the one before.
+fn scene(frames: i32, view: fn(Frame) -> Node) -> Clip:
+    clip(frames, view, overlap=10, enter=.Fade(10), exit=.Fade(15))
+
+pub fn composition() -> Composition:
+    Composition::series(
+        [
+            clip(120, title, exit=.Fade(15)),
+            scene(180, syntax),
+            scene(240, effects),
+            scene(210, built_in),
+            scene(210, testing),
+            scene(180, pipeline),
+            clip(240, outro, overlap=10, enter=.Fade(10)),
+        ],
+        background=hex(INK),
+    )
+
+tests:
+    it("is about forty seconds"):
+        comp := composition()
+        assert_equal(comp.frames, 1320)
+
+    it("builds every tenth frame"):
+        comp := composition()
+        for index in 0..comp.frames:
+            if index % 10 == 0:
+                _ := (comp.view)(comp.frame(index))

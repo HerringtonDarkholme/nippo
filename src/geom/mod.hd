@@ -1,0 +1,284 @@
+## Points, transforms and paths: the geometry every shape is made of.
+
+## A point, or a vector, in pixels.
+@derive(Eq, Debug)
+pub struct Point:
+    pub x: f64
+    pub y: f64
+
+## A width and height, in pixels.
+@derive(Eq, Debug)
+pub struct Size:
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+
+impl Size:
+    ## The larger of each side.
+    pub fn max(self, other: Size) -> Size:
+        Size { width: self.width.max(other.width), height: self.height.max(other.height) }
+
+## An axis-aligned rectangle: its top-left corner and size.
+@derive(Eq, Debug)
+pub struct Rect:
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+
+impl Rect:
+    pub fn size(&self) -> Size:
+        Size { width: self.width, height: self.height }
+
+    pub fn center(&self) -> Point:
+        Point { x: self.x + self.width / 2.0, y: self.y + self.height / 2.0 }
+
+    ## The smallest rectangle holding both.
+    pub fn union(self, other: Rect) -> Rect:
+        x := self.x.min(other.x)
+        y := self.y.min(other.y)
+        right := (self.x + self.width).max(other.x + other.width)
+        bottom := (self.y + self.height).max(other.y + other.height)
+        Rect { x, y, width: right - x, height: bottom - y }
+
+    ## Grown by `left`, `top`, `right` and `bottom` on each side.
+    pub fn grow(self, left: f64, top: f64, right: f64, bottom: f64) -> Rect:
+        Rect {
+            x: self.x - left,
+            y: self.y - top,
+            width: self.width + left + right,
+            height: self.height + top + bottom,
+        }
+
+## An affine transform `[a c e; b d f]`, mapping (x, y) to (a x + c y + e, b x + d y + f).
+@derive(Eq, Debug)
+pub struct Affine:
+    pub a: f64 = 1.0
+    pub b: f64 = 0.0
+    pub c: f64 = 0.0
+    pub d: f64 = 1.0
+    pub e: f64 = 0.0
+    pub f: f64 = 0.0
+
+impl Affine:
+    ## The transform that changes nothing.
+    pub fn identity() -> Affine:
+        Affine {}
+
+    pub fn translate(x: f64, y: f64) -> Affine:
+        Affine { e: x, f: y }
+
+    pub fn scale(sx: f64, sy: f64) -> Affine:
+        Affine { a: sx, d: sy }
+
+    ## A rotation by `angle` radians, clockwise on screen.
+    pub fn rotate(angle: f64) -> Affine:
+        Affine { a: angle.cos(), b: angle.sin(), c: -angle.sin(), d: angle.cos() }
+
+    ## `self` applied after `inner`.
+    pub fn then(self, inner: Affine) -> Affine:
+        Affine {
+            a: self.a * inner.a + self.c * inner.b,
+            b: self.b * inner.a + self.d * inner.b,
+            c: self.a * inner.c + self.c * inner.d,
+            d: self.b * inner.c + self.d * inner.d,
+            e: self.a * inner.e + self.c * inner.f + self.e,
+            f: self.b * inner.e + self.d * inner.f + self.f,
+        }
+
+    ## `transform` applied around `pivot` rather than the origin.
+    pub fn about(transform: Affine, pivot: Point) -> Affine:
+        Affine::translate(pivot.x, pivot.y)
+            .then(transform)
+            .then(Affine::translate(-pivot.x, -pivot.y))
+
+    ## Whether this only moves things, without scaling, rotating or skewing.
+    pub fn is_translation(&self) -> bool:
+        self.a == 1.0 && self.b == 0.0 && self.c == 0.0 && self.d == 1.0
+
+    pub fn apply(&self, p: Point) -> Point:
+        Point { x: self.a * p.x + self.c * p.y + self.e, y: self.b * p.x + self.d * p.y + self.f }
+
+## One step of a path.
+@derive(Eq, Debug)
+pub enum Segment:
+    Move(to: Point)
+    Line(to: Point)
+    Cubic(c1: Point, c2: Point, to: Point)
+    Close
+
+## An outline: a path of segments, drawn by filling or stroking it.
+@derive(Eq, Debug)
+pub struct Outline:
+    pub segments: List[Segment] = []
+
+# How far a cubic's control points sit to draw a quarter circle.
+KAPPA := 0.5522847498307936
+
+impl Outline:
+    pub fn move_to(self, x: f64, y: f64) -> Outline:
+        Outline { segments: [self.segments..., .Move(Point { x, y })] }
+
+    pub fn line_to(self, x: f64, y: f64) -> Outline:
+        Outline { segments: [self.segments..., .Line(Point { x, y })] }
+
+    pub fn cubic_to(self, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) -> Outline:
+        Outline {
+            segments: [
+                self.segments...,
+                .Cubic(Point { x: x1, y: y1 }, Point { x: x2, y: y2 }, Point { x, y }),
+            ],
+        }
+
+    pub fn close(self) -> Outline:
+        Outline { segments: [self.segments..., .Close] }
+
+    ## A box around every point and control point: the outline lies inside it.
+    pub fn bounds(&self) -> Rect:
+        let mut xs: List[f64] = []
+        let mut ys: List[f64] = []
+        for segment in self.segments:
+            match segment:
+                .Move(p) =>
+                    xs.push(p.x)
+                    ys.push(p.y)
+                .Line(p) =>
+                    xs.push(p.x)
+                    ys.push(p.y)
+                .Cubic(c1, c2, p) =>
+                    xs.extend([c1.x, c2.x, p.x])
+                    ys.extend([c1.y, c2.y, p.y])
+                .Close => pass
+        if xs.is_empty():
+            return Rect {}
+        let (left, right, top, bottom) = (xs[0], xs[0], ys[0], ys[0])
+        for i in 1..xs.len():
+            left = left.min(xs[i])
+            right = right.max(xs[i])
+            top = top.min(ys[i])
+            bottom = bottom.max(ys[i])
+        Rect { x: left, y: top, width: right - left, height: bottom - top }
+
+    ## The numbers the native canvas takes: verbs, each followed by its points.
+    pub fn encode(&self) -> List[f32]:
+        let mut out: List[f32] = []
+        for segment in self.segments:
+            match segment:
+                .Move(p) => out.extend([0.0f32, f32(p.x), f32(p.y)])
+                .Line(p) => out.extend([1.0f32, f32(p.x), f32(p.y)])
+                .Cubic(c1, c2, p) =>
+                    out.extend(
+                        [3.0f32, f32(c1.x), f32(c1.y), f32(c2.x), f32(c2.y), f32(p.x), f32(p.y)],
+                    )
+                .Close => out.push(4.0f32)
+        out
+
+## A polyline through `points`, closed back to its start when `closed`.
+pub fn polyline(points: List[Point], closed: bool = false) -> Outline:
+    let mut path = Outline {}
+    for (i, p) in points.iter().enumerate():
+        path = if i == 0: path.move_to(p.x, p.y) else: path.line_to(p.x, p.y)
+    if closed && !points.is_empty(): path.close() else: path
+
+## A rectangle with corners rounded by `radius`.
+pub fn rounded_rect(x: f64, y: f64, w: f64, h: f64, radius: f64 = 0.0) -> Outline:
+    r := radius.max(0.0).min(w / 2.0).min(h / 2.0)
+    if r == 0.0:
+        return polyline(
+            [
+                Point { x, y },
+                Point { x: x + w, y },
+                Point { x: x + w, y: y + h },
+                Point { x, y: y + h },
+            ],
+            closed=true,
+        )
+    k := r * (1.0 - KAPPA)
+    Outline {}.move_to(x + r, y)
+        .line_to(x + w - r, y)
+        .cubic_to(x + w - k, y, x + w, y + k, x + w, y + r)
+        .line_to(x + w, y + h - r)
+        .cubic_to(x + w, y + h - k, x + w - k, y + h, x + w - r, y + h)
+        .line_to(x + r, y + h)
+        .cubic_to(x + k, y + h, x, y + h - k, x, y + h - r)
+        .line_to(x, y + r)
+        .cubic_to(x, y + k, x + k, y, x + r, y)
+        .close()
+
+## An ellipse centred on (cx, cy), made of four cubic curves.
+pub fn ellipse(cx: f64, cy: f64, rx: f64, ry: f64) -> Outline:
+    kx := rx * KAPPA
+    ky := ry * KAPPA
+    Outline {}.move_to(cx + rx, cy)
+        .cubic_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry)
+        .cubic_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy)
+        .cubic_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry)
+        .cubic_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy)
+        .close()
+
+fn distance(a: Point, b: Point) -> f64:
+    dx := b.x - a.x
+    dy := b.y - a.y
+    (dx * dx + dy * dy).sqrt()
+
+## The total length of a polyline.
+pub fn length(points: &List[Point]) -> f64:
+    let total = 0.0
+    for i in 1..points.len():
+        total += distance(points[i - 1], points[i])
+    total
+
+## The first `fraction` of a polyline, by length: how a line is drawn on.
+pub fn trim(points: List[Point], fraction: f64) -> List[Point]:
+    if points.len() < 2 || fraction >= 1.0:
+        return points
+    let remaining = length(&points) * fraction.max(0.0)
+    let mut out: List[Point] = [points[0]]
+    for i in 1..points.len():
+        step := distance(points[i - 1], points[i])
+        if step >= remaining:
+            t := if step == 0.0: 0.0 else: remaining / step
+            a := points[i - 1]
+            b := points[i]
+            out.push(Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
+            return out
+        remaining -= step
+        out.push(points[i])
+    out
+
+tests:
+    it("composes transforms right to left"):
+        moved := Affine::translate(10.0, 0.0).then(Affine::scale(2.0, 2.0))
+        assert_equal(moved.apply(Point { x: 1.0, y: 1.0 }), Point { x: 12.0, y: 2.0 })
+
+    it("scales about a pivot"):
+        t := Affine::about(Affine::scale(2.0, 2.0), Point { x: 5.0, y: 5.0 })
+        assert_equal(t.apply(Point { x: 5.0, y: 5.0 }), Point { x: 5.0, y: 5.0 })
+        assert_equal(t.apply(Point { x: 6.0, y: 5.0 }), Point { x: 7.0, y: 5.0 })
+
+    it("encodes verbs and points as numbers"):
+        path := Outline {}.move_to(1.0, 2.0).line_to(3.0, 4.0).close()
+        assert_equal(path.encode(), [0.0f32, 1.0, 2.0, 1.0, 3.0, 4.0, 4.0])
+
+    it("trims a polyline by length"):
+        line := [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 10.0, y: 10.0 }]
+        assert_equal(
+            trim(line, 0.75),
+            [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 10.0, y: 5.0 }],
+        )
+        assert_equal(trim(line, 0.0), [Point { x: 0.0, y: 0.0 }, Point { x: 0.0, y: 0.0 }])
+
+    it("bounds an outline by its points"):
+        assert_equal(
+            ellipse(10.0, 20.0, 5.0, 3.0).bounds(),
+            Rect { x: 5.0, y: 17.0, width: 10.0, height: 6.0 },
+        )
+        assert_equal(Outline {}.bounds(), Rect {})
+
+    it("unions rectangles"):
+        a := Rect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 }
+        b := Rect { x: 5.0, y: -5.0, width: 10.0, height: 10.0 }
+        assert_equal(a.union(b), Rect { x: 0.0, y: -5.0, width: 15.0, height: 15.0 })
+
+    it("draws a square rectangle with no curves"):
+        assert_equal(rounded_rect(0.0, 0.0, 2.0, 2.0).segments.len(), 5)
+        assert_equal(rounded_rect(0.0, 0.0, 20.0, 20.0, radius=4.0).segments.len(), 10)

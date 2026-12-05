@@ -1,0 +1,119 @@
+## Motion: easing, interpolation and springs, as pure functions of a number.
+
+use std.contract.require
+
+## How a value moves between two keyframes.
+@derive(Eq, Debug)
+pub enum Easing:
+    Linear
+    EaseIn
+    EaseOut
+    EaseInOut
+    ## Overshoots a little before settling.
+    Back
+
+## `t` from 0 to 1, clamped, shaped by `easing`.
+pub fn ease(easing: Easing, t: f64) -> f64:
+    if t <= 0.0 || t >= 1.0:
+        return t.max(0.0).min(1.0) # exact at both ends, whatever the curve
+    x := t
+    match easing:
+        .Linear => x
+        .EaseIn => x * x * x
+        .EaseOut =>
+            u := 1.0 - x
+            1.0 - u * u * u
+        .EaseInOut =>
+            (if x < 0.5:
+                4.0 * x * x * x
+            else:
+                1.0 - (-2.0 * x + 2.0) * (-2.0 * x + 2.0) * (-2.0 * x + 2.0) / 2.0)
+        .Back =>
+            c := 1.70158
+            u := x - 1.0
+            1.0 + (c + 1.0) * u * u * u + c * u * u
+
+## The value `t` of the way from `a` to `b`, not clamped.
+pub fn mix(a: f64, b: f64, t: f64) -> f64:
+    a + (b - a) * t
+
+## Maps `x` from `start..end` to `from..to` along `easing`, clamped at both ends.
+pub fn tween(x: f64, start: f64, end: f64, from: f64, to: f64, easing: Easing = .Linear) -> f64:
+    if end <= start:
+        return if x < start: from else: to
+    mix(from, to, ease(easing, (x - start) / (end - start)))
+
+## Maps `x` through keyframes: `inputs` rising, `outputs` the values there.
+pub fn keyframes(x: f64, inputs: List[f64], outputs: List[f64], easing: Easing = .Linear) -> f64:
+    require("keyframes need as many outputs as inputs, and at least one"):
+        inputs.len() == outputs.len() && !inputs.is_empty()
+    if x <= inputs[0]:
+        return outputs[0]
+    for i in 1..inputs.len():
+        if x <= inputs[i]:
+            return tween(x, inputs[i - 1], inputs[i], outputs[i - 1], outputs[i], easing)
+    outputs[outputs.len() - 1]
+
+## A damped spring's settings, as physics: stiffness, damping and mass.
+@derive(Eq, Debug)
+pub struct Spring:
+    pub stiffness: f64 = 100.0
+    pub damping: f64 = 10.0
+    pub mass: f64 = 1.0
+
+impl Spring:
+    pub fn bouncy() -> Spring:
+        Spring { stiffness: 180.0, damping: 12.0 }
+    pub fn snappy() -> Spring:
+        Spring { stiffness: 300.0, damping: 30.0 }
+    pub fn gentle() -> Spring:
+        Spring { stiffness: 80.0, damping: 20.0 }
+
+    ## Where a spring released from 0 toward 1 is after `seconds`; past 1 while it overshoots.
+    pub fn at(&self, seconds: f64) -> f64:
+        if seconds <= 0.0:
+            return 0.0
+        t := seconds
+        w0 := (self.stiffness / self.mass).sqrt()
+        zeta := self.damping / (2.0 * (self.stiffness * self.mass).sqrt())
+        if zeta < 1.0:
+            wd := w0 * (1.0 - zeta * zeta).sqrt()
+            1.0 - (-zeta * w0 * t).exp() * ((wd * t).cos() + zeta * w0 / wd * (wd * t).sin())
+        else if zeta == 1.0:
+            1.0 - (-w0 * t).exp() * (1.0 + w0 * t)
+        else:
+            root := (zeta * zeta - 1.0).sqrt()
+            r1 := -w0 * (zeta - root)
+            r2 := -w0 * (zeta + root)
+            1.0 - (r2 * (r1 * t).exp() - r1 * (r2 * t).exp()) / (r2 - r1)
+
+tests:
+    it("every easing runs from 0 to 1"):
+        for easing in [Easing.Linear, .EaseIn, .EaseOut, .EaseInOut, .Back]:
+            assert_equal(ease(easing, 0.0), 0.0)
+            assert_equal(ease(easing, 1.0), 1.0)
+
+    it("tweens and clamps"):
+        assert_equal(tween(5.0, 0.0, 10.0, 100.0, 200.0), 150.0)
+        assert_equal(tween(-5.0, 0.0, 10.0, 100.0, 200.0), 100.0)
+        assert_equal(tween(50.0, 0.0, 10.0, 100.0, 200.0), 200.0)
+
+    it("follows keyframes"):
+        assert_equal(keyframes(15.0, [0.0, 10.0, 20.0], [0.0, 1.0, 0.0]), 0.5)
+        assert_equal(keyframes(99.0, [0.0, 10.0, 20.0], [0.0, 1.0, 3.0]), 3.0)
+
+    it("springs settle at 1"):
+        for spring in [
+            Spring {},
+            Spring::bouncy(),
+            Spring::snappy(),
+            Spring { damping: 20.0 },
+            Spring { damping: 60.0 },
+        ]:
+            assert_equal(spring.at(0.0), 0.0)
+            assert((spring.at(5.0) - 1.0).abs() < 1e-3)
+
+    it("a bouncy spring overshoots"):
+        peak := [for i in 0..60 => Spring::bouncy().at(f64(i) / 60.0)].iter()
+            .fold(0.0, fn(a, b): a.max(b))
+        assert(peak > 1.05)

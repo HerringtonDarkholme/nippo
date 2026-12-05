@@ -1,0 +1,369 @@
+## What a frame shows: a tree of nodes, built fresh for every frame.
+
+use pkg.geom.{Affine, Outline, Point, Rect, Size, ellipse, polyline, rounded_rect, trim}
+use pkg.layout.{Align, Flex, Flow, Insets, Justify}
+use pkg.style.{Color, Paint}
+
+## The bytes of a label up to `end`, from where the span before ended, in `color`.
+@derive(Eq, Debug)
+pub struct Span:
+    pub end: usize
+    pub color: Color
+
+## A run of text and how to set it.
+@derive(Eq, Debug)
+pub struct Label:
+    pub content: string
+    pub at: Point
+    pub size: f64 = 32.0
+    pub weight: f64 = 400.0
+    pub color: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+    pub font: string = "system-ui"
+    pub align: Align = .Start
+    pub valign: Align = .Start
+    ## Wraps lines at this width; 0 never wraps.
+    pub max_width: f64 = 0.0
+    ## The fraction of characters shown, for text typed on.
+    pub reveal: f64 = 1.0
+    ## Colors for parts of the text, in order; bytes after the last span are `color`.
+    pub spans: List[Span] = []
+
+## What `background` draws behind a box: a fill, a border, a shadow.
+@derive(Eq, Debug)
+pub struct Backdrop:
+    pub fill: Paint
+    pub radius: f64 = 0.0
+    ## The border's width; 0 draws none.
+    pub border: f64 = 0.0
+    pub border_color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    ## The shadow's color; fully transparent draws none.
+    pub shadow: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    pub blur: f64 = 32.0
+    ## How far down the shadow falls.
+    pub drop: f64 = 12.0
+
+## One element of a frame.
+##
+## Every node has a box, which layout uses: a shape's bounds, a label's
+## lines, a group's children together. Paint (opacity and transforms) moves
+## pixels after layout, so it never moves neighbours.
+@derive(Eq, Debug)
+pub enum Node:
+    Empty
+    Fill(outline: Outline, paint: Paint)
+    Stroke(outline: Outline, width: f64, paint: Paint)
+    Text(label: Label)
+    ## A soft shadow of a rounded rectangle, blurred by `blur` pixels. Its box is the rectangle.
+    Shadow(rect: Rect, radius: f64, blur: f64, color: Color)
+    ## Children drawn in order, with paint. When `centered`, `transform` is
+    ## about the center of the children's box; otherwise about (0, 0).
+    Group(children: List[Node], opacity: f64, transform: Affine, centered: bool)
+    ## Children laid out by `flex`, in a box from (0, 0).
+    Flex(flex: Flex, children: List[Node])
+    ## Children at their own coordinates, in a box from (0, 0) of `size`.
+    Canvas(size: Size, children: List[Node])
+    ## `child` with room around its box.
+    Pad(child: *Node, insets: Insets)
+    ## `child` takes a `factor` share of the room over in a row or column.
+    Grow(child: *Node, factor: f64)
+    ## `child`, cut off outside the box from (0, 0) of `size`, which is its box.
+    Clip(child: *Node, size: Size)
+    ## The image a composition loaded as `name`, `width` by `height` from (0, 0).
+    ## A side of 0 follows the other by the image's shape; both 0 is its own size.
+    Image(name: string, width: f64, height: f64)
+    ## `child` with `backdrop` drawn behind its box, which it doesn't change.
+    Behind(child: *Node, backdrop: Backdrop)
+
+impl Node:
+    ## This node at `opacity`, times its own.
+    pub fn opacity(self, opacity: f64) -> Node:
+        match self:
+            .Group(children, own, transform, centered) =>
+                .Group(children, own * opacity, transform, centered)
+            node => .Group([node], opacity, Affine::identity(), false)
+
+    ## This node with `transform` applied about (0, 0).
+    pub fn transform(self, transform: Affine) -> Node:
+        match self:
+            .Group(children, opacity, own, false) =>
+                .Group(children, opacity, transform.then(own), false)
+            .Group(children, opacity, own, true) if transform.is_translation() =>
+                .Group(children, opacity, transform.then(own), true)
+            node => .Group([node], 1.0, transform, false)
+
+    ## This node with `transform` applied about the center of its box.
+    pub fn transform_centered(self, transform: Affine) -> Node:
+        match self:
+            .Group(children, opacity, own, true) =>
+                .Group(children, opacity, transform.then(own), true)
+            # A translation moves the same about any point.
+            .Group(children, opacity, own, false) if own.is_translation() =>
+                .Group(children, opacity, transform.then(own), true)
+            node => .Group([node], 1.0, transform, true)
+
+    pub fn translate(self, x: f64, y: f64) -> Node:
+        self.transform(Affine::translate(x, y))
+
+    ## Scaled by `s` about `about`, or about the center of its box.
+    pub fn scale(self, s: f64, about: Point? = .None) -> Node:
+        match about:
+            .Some(p) => self.transform(Affine::about(Affine::scale(s, s), p))
+            .None => self.transform_centered(Affine::scale(s, s))
+
+    ## Rotated by `angle` radians about `about`, or about the center of its box.
+    pub fn rotate(self, angle: f64, about: Point? = .None) -> Node:
+        match about:
+            .Some(p) => self.transform(Affine::about(Affine::rotate(angle), p))
+            .None => self.transform_centered(Affine::rotate(angle))
+
+    ## This node with `amount` of room on every side.
+    pub fn pad(self, amount: f64) -> Node:
+        .Pad(box(self), Insets::all(amount))
+
+    ## This node with room on each side.
+    pub fn pad_insets(self, insets: Insets) -> Node:
+        .Pad(box(self), insets)
+
+    ## In a row or column, this node takes a `factor` share of the room over.
+    pub fn grow(self, factor: f64 = 1.0) -> Node:
+        .Grow(box(self), factor)
+
+    ## A shape filled or stroked with `paint` instead of its color.
+    pub fn paint(self, paint: Paint) -> Node:
+        match self:
+            .Fill(outline, _) => .Fill(outline, paint)
+            .Stroke(outline, width, _) => .Stroke(outline, width, paint)
+            node => node
+
+    ## This node on a rounded fill the size of its box, with an optional
+    ## border and shadow. Pad it first to leave room inside.
+    pub fn background(
+        self,
+        fill: Color,
+        radius: f64 = 0.0,
+        border: f64 = 0.0,
+        border_color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+        shadow: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+        blur: f64 = 32.0,
+    ) -> Node:
+        .Behind(
+            box(self),
+            Backdrop { fill: .Solid(fill), radius, border, border_color, shadow, blur },
+        )
+
+    ## This node cut off outside the box from (0, 0) to (`width`, `height`).
+    pub fn clip(self, width: f64, height: f64) -> Node:
+        .Clip(box(self), Size { width, height })
+
+    ## This node in the middle of a box `width` by `height` from (0, 0).
+    pub fn center_in(self, width: f64, height: f64) -> Node:
+        .Flex(Flex { flow: .Stack, align: .Center, width, height }, [self])
+
+## The nodes drawn in order, later ones on top.
+pub fn group(children: List[Node]) -> Node:
+    .Group(children, 1.0, Affine::identity(), false)
+
+## Shows `node` only when `visible`.
+pub fn when(visible: bool, node: Node) -> Node:
+    if visible: node else: .Empty
+
+fn padded(node: Node, padding: f64) -> Node:
+    if padding > 0.0: node.pad(padding) else: node
+
+## Children left to right, `gap` apart. `align` places them vertically.
+pub fn row(
+    children: List[Node],
+    gap: f64 = 0.0,
+    align: Align = .Start,
+    justify: Justify = .Start,
+    stretch: bool = false,
+    width: f64 = 0.0,
+    height: f64 = 0.0,
+    padding: f64 = 0.0,
+) -> Node:
+    flex := Flex { flow: .Row, gap, align, justify, stretch, width, height }
+    padded(.Flex(flex, children), padding)
+
+## Children top to bottom, `gap` apart. `align` places them horizontally.
+pub fn column(
+    children: List[Node],
+    gap: f64 = 0.0,
+    align: Align = .Start,
+    justify: Justify = .Start,
+    stretch: bool = false,
+    width: f64 = 0.0,
+    height: f64 = 0.0,
+    padding: f64 = 0.0,
+) -> Node:
+    flex := Flex { flow: .Column, gap, align, justify, stretch, width, height }
+    padded(.Flex(flex, children), padding)
+
+## Children on top of each other, each aligned in the box on both axes.
+pub fn stack(
+    children: List[Node],
+    align: Align = .Center,
+    stretch: bool = false,
+    width: f64 = 0.0,
+    height: f64 = 0.0,
+    padding: f64 = 0.0,
+) -> Node:
+    padded(.Flex(Flex { flow: .Stack, align, stretch, width, height }, children), padding)
+
+## A `width` by `height` box whose children use their own coordinates, for
+## plots and diagrams inside a layout.
+pub fn canvas(width: f64, height: f64, children: List[Node]) -> Node:
+    .Canvas(Size { width, height }, children)
+
+## Empty room that takes a `grow` share of what's over in a row or column.
+pub fn spacer(grow: f64 = 1.0) -> Node:
+    .Grow(box(Node.Empty), grow)
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64, fill: Color, radius: f64 = 0.0) -> Node:
+    .Fill(rounded_rect(x, y, w, h, radius), .Solid(fill))
+
+## Any outline, filled with `paint`.
+pub fn shape(outline: Outline, paint: Paint) -> Node:
+    .Fill(outline, paint)
+
+## The image the composition loaded as `name`. Give `width` or `height`, or
+## both; a side left at 0 keeps the image's shape.
+pub fn image(name: string, width: f64 = 0.0, height: f64 = 0.0) -> Node:
+    .Image(name, width.max(0.0), height.max(0.0))
+
+## A soft shadow under a rounded rectangle at (x, y), `w` by `h`.
+pub fn shadow(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    color: Color,
+    radius: f64 = 0.0,
+    blur: f64 = 24.0,
+) -> Node:
+    .Shadow(Rect { x, y, width: w, height: h }, radius, blur, color)
+
+## A rectangle's border, `width` wide.
+pub fn frame(x: f64, y: f64, w: f64, h: f64, width: f64, color: Color, radius: f64 = 0.0) -> Node:
+    .Stroke(rounded_rect(x, y, w, h, radius), width, .Solid(color))
+
+pub fn circle(cx: f64, cy: f64, r: f64, fill: Color) -> Node:
+    .Fill(ellipse(cx, cy, r, r), .Solid(fill))
+
+pub fn ring(cx: f64, cy: f64, r: f64, width: f64, color: Color) -> Node:
+    .Stroke(ellipse(cx, cy, r, r), width, .Solid(color))
+
+pub fn line(x1: f64, y1: f64, x2: f64, y2: f64, width: f64, color: Color) -> Node:
+    .Stroke(polyline([Point { x: x1, y: y1 }, Point { x: x2, y: y2 }]), width, .Solid(color))
+
+## A line through `points`, drawn on up to `progress` of its length.
+pub fn trace(points: List[Point], width: f64, color: Color, progress: f64 = 1.0) -> Node:
+    if progress <= 0.0 || points.len() < 2:
+        return .Empty
+    .Stroke(polyline(trim(points, progress)), width, .Solid(color))
+
+## A line from (x1, y1) toward (x2, y2) with a head at its tip, drawn on
+## up to `progress` of its length.
+pub fn arrow(
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    width: f64,
+    color: Color,
+    progress: f64 = 1.0,
+    head: f64 = 0.0,
+) -> Node:
+    if progress <= 0.0:
+        return .Empty
+    t := progress.min(1.0)
+    tip := Point { x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t }
+    size := if head > 0.0: head else: width * 4.0
+    dx := x2 - x1
+    dy := y2 - y1
+    long := (dx * dx + dy * dy).sqrt()
+    if long == 0.0:
+        return .Empty
+    ux := dx / long
+    uy := dy / long
+    # The shaft stops where the head begins.
+    back := Point { x: tip.x - ux * size, y: tip.y - uy * size }
+    group(
+        [
+            line(x1, y1, back.x, back.y, width, color),
+            polygon(
+                [
+                    tip,
+                    Point { x: back.x - uy * size * 0.6, y: back.y + ux * size * 0.6 },
+                    Point { x: back.x + uy * size * 0.6, y: back.y - ux * size * 0.6 },
+                ],
+                color,
+            ),
+        ],
+    )
+
+## A filled polygon through `points`.
+pub fn polygon(points: List[Point], fill: Color) -> Node:
+    .Fill(polyline(points, closed=true), .Solid(fill))
+
+## A label. In a layout its box is placed; elsewhere `x` and `y` anchor it.
+pub fn text(
+    content: string,
+    x: f64 = 0.0,
+    y: f64 = 0.0,
+    size: f64 = 32.0,
+    weight: f64 = 400.0,
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
+    align: Align = .Start,
+    valign: Align = .Start,
+    font: string = "system-ui",
+    max_width: f64 = 0.0,
+    reveal: f64 = 1.0,
+    spans: List[Span] = [],
+) -> Node:
+    .Text(
+        Label {
+            content,
+            at: Point { x, y },
+            size,
+            weight,
+            color,
+            font,
+            align,
+            valign,
+            max_width,
+            reveal,
+            spans,
+        },
+    )
+
+tests:
+    it("folds opacity and transforms into one group"):
+        node := circle(0.0, 0.0, 1.0, Color::white()).opacity(0.5).opacity(0.5).translate(3.0, 4.0)
+        match node:
+            .Group(children, opacity, transform, _) =>
+                assert_equal(children.len(), 1)
+                assert_equal(opacity, 0.25)
+                assert_equal(transform, Affine::translate(3.0, 4.0))
+            _ => panic("expected a group")
+
+    it("scales about the box's center unless told a point"):
+        dot := circle(0.0, 0.0, 1.0, Color::white())
+        match dot.scale(2.0).translate(5.0, 0.0):
+            .Group(_, _, transform, centered) =>
+                assert(centered)
+                assert_equal(transform, Affine::translate(5.0, 0.0).then(Affine::scale(2.0, 2.0)))
+            _ => panic("expected a group")
+        match dot.scale(2.0, about=.Some(Point { x: 1.0, y: 1.0 })):
+            .Group(_, _, _, centered) => assert(!centered)
+            _ => panic("expected a group")
+
+    it("draws nothing before a trace starts"):
+        assert_equal(
+            trace(
+                [Point { x: 0.0, y: 0.0 }, Point { x: 1.0, y: 0.0 }],
+                2.0,
+                Color::white(),
+                progress=0.0,
+            ),
+            .Empty,
+        )

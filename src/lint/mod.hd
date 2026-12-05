@@ -1,0 +1,112 @@
+## Checks a frame's display list for mistakes a person would see: text that
+## runs off the frame, and frames that draw nothing.
+##
+## It reads display lists, not pixels, so it needs no GPU and is exact.
+
+use pkg.display.{DisplayList, DrawOp}
+use pkg.geom.Point
+
+## What a check found in one frame.
+@derive(Eq, Debug)
+pub enum Finding:
+    ## A glyph of text starts outside the frame, past `edge`.
+    Offscreen(edge: string)
+    ## The frame draws nothing but its background.
+    Blank
+
+impl Finding:
+    pub fn describe(&self) -> string:
+        match self:
+            .Offscreen(edge) => "text runs off the $edge edge"
+            .Blank => "nothing is drawn"
+
+## The findings of one frame, `width` by `height`, each once.
+pub fn check(list: &DisplayList, width: f64, height: f64) -> List[Finding]:
+    let mut found: List[Finding] = []
+    note := fn(finding: Finding, into: &mut List[Finding]) -> void:
+        for seen in into:
+            if seen == finding:
+                return
+        into.push(finding)
+    if list.ops.is_empty():
+        note(.Blank, &mut found)
+    for op in list.ops:
+        match op:
+            .Glyphs(_, size, glyphs, color, transform) =>
+                if color.a <= 0.0:
+                    continue
+                let i = 0
+                while i + 2 < glyphs.len():
+                    at := transform.apply(Point { x: f64(glyphs[i + 1]), y: f64(glyphs[i + 2]) })
+                    if at.x < 0.0:
+                        note(.Offscreen("left"), &mut found)
+                    if at.x > width:
+                        note(.Offscreen("right"), &mut found)
+                    # The point is the baseline: the glyph's top is about a size above it.
+                    if at.y - size * 0.7 < 0.0:
+                        note(.Offscreen("top"), &mut found)
+                    if at.y > height:
+                        note(.Offscreen("bottom"), &mut found)
+                    i += 3
+            _ => pass
+    found
+
+## A finding over a span of frames.
+@derive(Eq, Debug)
+pub struct Report:
+    pub first: i32
+    pub last: i32
+    pub finding: Finding
+
+impl Report:
+    pub fn describe(&self) -> string:
+        frames := if self.first == self.last:
+            "frame ${self.first}"
+        else:
+            "frames ${self.first}-${self.last}"
+        "$frames: ${self.finding.describe()}"
+
+## Adds `frame`'s findings to `reports`, extending a report that ran up to `previous`.
+pub fn gather(
+    reports: &mut List[Report],
+    frame: i32,
+    previous: i32,
+    findings: List[Finding],
+) -> void:
+    for finding in findings:
+        let extended = false
+        for i in 0..reports.len():
+            if reports[i].finding == finding && reports[i].last == previous:
+                reports[i].last = frame
+                extended = true
+        if !extended:
+            reports.push(Report { first: frame, last: frame, finding })
+
+tests:
+    use pkg.geom.Affine
+    use pkg.style.Color
+
+    fn glyph_at(x: f32, y: f32) -> DisplayList:
+        DisplayList {
+            background: Color::black(),
+            ops: [.Glyphs(0, 40.0, [1.0f32, x, y], Color::white(), Affine::identity())],
+        }
+
+    it("finds text past the right and bottom edges"):
+        assert_equal(check(&glyph_at(2000.0, 500.0), 1920.0, 1080.0), [.Offscreen("right")])
+        assert_equal(check(&glyph_at(100.0, 1200.0), 1920.0, 1080.0), [.Offscreen("bottom")])
+        assert_equal(check(&glyph_at(100.0, 500.0), 1920.0, 1080.0), [])
+
+    it("finds a blank frame"):
+        assert_equal(check(&DisplayList { background: Color::black() }, 10.0, 10.0), [.Blank])
+
+    it("joins a finding over the frames it lasts"):
+        let mut reports: List[Report] = []
+        gather(&mut reports, 0, -1, [.Blank])
+        gather(&mut reports, 5, 0, [.Blank])
+        gather(&mut reports, 20, 5, [])
+        gather(&mut reports, 25, 20, [.Blank])
+        assert_equal(
+            [for r in reports => r.describe()],
+            ["frames 0-5: nothing is drawn", "frame 25: nothing is drawn"],
+        )

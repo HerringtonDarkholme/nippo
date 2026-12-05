@@ -1,0 +1,357 @@
+//! `native.Canvas`: decodes the display list hd encodes into a Vello scene,
+//! draws it on the GPU, and writes the pixels into the open encoder.
+//!
+//! Drawing is pipelined: `draw` submits its frame and then reads back the
+//! frame before it, so the GPU draws one frame while hd builds the next.
+//! Two readback buffers take turns; `flush` reads back the last one.
+//!
+//! The encoding is `pkg.display.encode`'s: a background `r g b a`, then
+//! operations, each an opcode and its numbers.
+
+use std::ffi::c_void;
+
+use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
+use vello::peniko::{Blob, Brush, Color, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix};
+use vello::wgpu;
+use vello::{AaConfig, AaSupport, Glyph, RenderParams, Renderer, RendererOptions, Scene};
+
+use crate::{bytes, floats, instance, release, shared, Shared, BAD_INPUT, ENCODER_FAILED, GPU_FAILED, NOT_OPEN, NO_GPU, OK};
+
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+}
+
+struct Target {
+    width: u32,
+    height: u32,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// Two buffers, so one frame can be read while the next is copied.
+    readback: [wgpu::Buffer; 2],
+    /// The buffer the next frame is copied into.
+    next: usize,
+    /// A frame submitted but not yet read back: its buffer and submission.
+    pending: Option<(usize, wgpu::SubmissionIndex)>,
+    padded_row: u32,
+    /// The last frame's pixels, kept for `repeat`.
+    pixels: Vec<u8>,
+    /// The encoder session frames go to.
+    session: i32,
+}
+
+struct Canvas {
+    gpu: Option<Gpu>,
+    target: Option<Target>,
+    scene: Scene,
+    /// Images hd loaded, by the ids `image` returned.
+    images: Vec<ImageBrush>,
+}
+
+#[no_mangle]
+pub extern "C" fn canvas_create() -> *mut c_void {
+    instance(Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new() })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn canvas_destroy(this: *mut c_void) {
+    release::<Canvas>(this)
+}
+
+fn gpu() -> Option<Gpu> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .ok()?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("hd motion"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .ok()?;
+    let options = RendererOptions { use_cpu: false, antialiasing_support: AaSupport::area_only(), num_init_threads: None, pipeline_cache: None };
+    let renderer = Renderer::new(&device, options).ok()?;
+    Some(Gpu { device, queue, renderer })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn canvas_open(this: *mut c_void, width: u32, height: u32, session: i32) -> i32 {
+    let canvas = &mut *(this as *mut Canvas);
+    if canvas.gpu.is_none() {
+        canvas.gpu = gpu();
+    }
+    let Some(gpu) = canvas.gpu.as_ref() else { return NO_GPU };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("frame"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let padded_row = (width * 4).div_ceil(256) * 256;
+    let buffer = || {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (padded_row * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })
+    };
+    let readback = [buffer(), buffer()];
+    let pixels = Vec::with_capacity((width * height * 4) as usize);
+    canvas.target = Some(Target { width, height, texture, view, readback, next: 0, pending: None, padded_row, pixels, session });
+    OK
+}
+
+/// Reads numbers off the front of an encoded list.
+struct Reader<'a> {
+    numbers: &'a [f32],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [f32]> {
+        let slice = self.numbers.get(self.at..self.at + n)?;
+        self.at += n;
+        Some(slice)
+    }
+
+    fn one(&mut self) -> Option<f32> {
+        self.take(1).map(|n| n[0])
+    }
+
+    fn color(&mut self) -> Option<Color> {
+        let c = self.take(4)?;
+        Some(Color::new([c[0], c[1], c[2], c[3]]))
+    }
+
+    fn transform(&mut self) -> Option<Affine> {
+        let t = self.take(6)?;
+        Some(Affine::new([t[0] as f64, t[1] as f64, t[2] as f64, t[3] as f64, t[4] as f64, t[5] as f64]))
+    }
+
+    /// A paint: a kind (0 solid, 1 linear, 2 radial), then its numbers.
+    fn paint(&mut self) -> Option<Brush> {
+        match self.one()? as u32 {
+            0 => Some(Brush::Solid(self.color()?)),
+            1 => {
+                let p = self.take(4)?;
+                let gradient = Gradient::new_linear((p[0] as f64, p[1] as f64), (p[2] as f64, p[3] as f64));
+                Some(Brush::Gradient(gradient.with_stops(self.stops()?.as_slice())))
+            }
+            2 => {
+                let p = self.take(3)?;
+                let gradient = Gradient::new_radial((p[0] as f64, p[1] as f64), p[2]);
+                Some(Brush::Gradient(gradient.with_stops(self.stops()?.as_slice())))
+            }
+            _ => None,
+        }
+    }
+
+    /// Gradient stops: a count, then `offset r g b a` each.
+    fn stops(&mut self) -> Option<Vec<(f32, Color)>> {
+        let count = self.one()? as usize;
+        (0..count).map(|_| Some((self.one()?, self.color()?))).collect()
+    }
+
+    /// A path: its length, then verbs, each followed by its points.
+    fn path(&mut self) -> Option<BezPath> {
+        let len = self.one()? as usize;
+        let p = self.take(len)?;
+        let point = |i: usize| Point::new(p[i] as f64, p[i + 1] as f64);
+        let mut path = BezPath::new();
+        let mut i = 0;
+        while i < p.len() {
+            let n = match p[i] as u32 { 0 | 1 => 2, 2 => 4, 3 => 6, 4 => 0, _ => return None };
+            if i + 1 + n > p.len() {
+                return None;
+            }
+            match p[i] as u32 {
+                0 => path.move_to(point(i + 1)),
+                1 => path.line_to(point(i + 1)),
+                2 => path.quad_to(point(i + 1), point(i + 3)),
+                3 => path.curve_to(point(i + 1), point(i + 3), point(i + 5)),
+                _ => path.close_path(),
+            }
+            i += 1 + n;
+        }
+        Some(path)
+    }
+}
+
+/// Builds `scene` from an encoded display list; returns its background.
+fn decode(scene: &mut Scene, list: &[f32], full: Rect, shared: &Shared, images: &[ImageBrush]) -> Option<Color> {
+    let mut r = Reader { numbers: list, at: 0 };
+    let background = r.color()?;
+    scene.reset();
+    while r.at < list.len() {
+        match r.one()? as u32 {
+            1 => {
+                let (transform, paint, path) = (r.transform()?, r.paint()?, r.path()?);
+                scene.fill(Fill::NonZero, transform, &paint, None, &path);
+            }
+            2 => {
+                let (transform, paint, width, path) = (r.transform()?, r.paint()?, r.one()?, r.path()?);
+                let stroke = Stroke::new(width as f64).with_caps(Cap::Round).with_join(Join::Round);
+                scene.stroke(&stroke, transform, &paint, None, &path);
+            }
+            3 => {
+                let (transform, color) = (r.transform()?, r.color()?);
+                let (font, size, len) = (r.one()? as usize, r.one()?, r.one()? as usize);
+                let glyphs = r.take(len)?;
+                let (data, coords) = shared.fonts.get(font)?;
+                scene
+                    .draw_glyphs(data)
+                    .font_size(size)
+                    .transform(transform)
+                    .normalized_coords(coords)
+                    .brush(color)
+                    .draw(Fill::NonZero, glyphs.chunks_exact(3).map(|g| Glyph { id: g[0] as u32, x: g[1], y: g[2] }));
+            }
+            4 => {
+                let opacity = r.one()?;
+                scene.push_layer(Fill::NonZero, Mix::Normal, opacity.clamp(0.0, 1.0), Affine::IDENTITY, &full);
+            }
+            5 => scene.pop_layer(),
+            6 => {
+                let (transform, color) = (r.transform()?, r.color()?);
+                let s = r.take(6)?;
+                let rect = Rect::new(s[0] as f64, s[1] as f64, (s[0] + s[2]) as f64, (s[1] + s[3]) as f64);
+                // `blur` is the shadow's reach; a gaussian reaches about two standard deviations.
+                scene.draw_blurred_rounded_rect(transform, rect, color, s[4] as f64, (s[5] / 2.0) as f64);
+            }
+            7 => {
+                let (transform, path) = (r.transform()?, r.path()?);
+                scene.push_clip_layer(Fill::NonZero, transform, &path);
+            }
+            8 => {
+                let transform = r.transform()?;
+                let s = r.take(3)?;
+                let image = images.get(s[0] as usize)?;
+                let (sx, sy) = (s[1] as f64 / image.image.width as f64, s[2] as f64 / image.image.height as f64);
+                scene.draw_image(image, transform * Affine::scale_non_uniform(sx, sy));
+            }
+            _ => return None,
+        }
+    }
+    Some(background)
+}
+
+/// Queues one frame of pixels for the writer thread of encoder `session`.
+fn send(session: i32, pixels: &[u8]) -> i32 {
+    let shared = shared();
+    let Some(pipe) = shared.sessions.get(&session) else { return NOT_OPEN };
+    let Some(frames) = pipe.frames.as_ref() else { return NOT_OPEN };
+    let mut buffer = pipe.spare.try_recv().unwrap_or_default();
+    buffer.clear();
+    buffer.extend_from_slice(pixels);
+    if frames.send(buffer).is_err() { ENCODER_FAILED } else { OK }
+}
+
+/// Waits for the pending frame, if any, copies its pixels out, and hands
+/// them to the encoder.
+fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
+    let Some((slot, submission)) = target.pending.take() else { return OK };
+    let wait = wgpu::PollType::Wait { submission_index: Some(submission), timeout: None };
+    if gpu.device.poll(wait).is_err() {
+        return GPU_FAILED;
+    }
+    let buffer = &target.readback[slot];
+    {
+        let Ok(data) = buffer.slice(..).get_mapped_range() else { return GPU_FAILED };
+        target.pixels.clear();
+        for row in data.chunks(target.padded_row as usize).take(target.height as usize) {
+            target.pixels.extend_from_slice(&row[..(target.width * 4) as usize]);
+        }
+    }
+    buffer.unmap();
+    send(target.session, &target.pixels)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn canvas_draw(this: *mut c_void, list: *const f32, list_len: usize) -> i32 {
+    let canvas = &mut *(this as *mut Canvas);
+    let (Some(gpu), Some(target)) = (canvas.gpu.as_mut(), canvas.target.as_mut()) else { return NOT_OPEN };
+    let full = Rect::new(0.0, 0.0, target.width as f64, target.height as f64);
+    let background = {
+        let shared = shared();
+        match decode(&mut canvas.scene, floats(list, list_len), full, &shared, &canvas.images) {
+            Some(background) => background,
+            None => return BAD_INPUT,
+        }
+    };
+    let params = RenderParams { base_color: background, width: target.width, height: target.height, antialiasing_method: AaConfig::Area };
+    // The queue runs in order, so this render starts after the last frame's copy.
+    if gpu.renderer.render_to_texture(&gpu.device, &gpu.queue, &canvas.scene, &target.view, &params).is_err() {
+        return GPU_FAILED;
+    }
+    let slot = target.next;
+    let mut commands = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
+    commands.copy_texture_to_buffer(
+        target.texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &target.readback[slot],
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(target.padded_row), rows_per_image: None },
+        },
+        wgpu::Extent3d { width: target.width, height: target.height, depth_or_array_layers: 1 },
+    );
+    let submission = gpu.queue.submit([commands.finish()]);
+    target.readback[slot].slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    target.next = 1 - slot;
+    let previous = read_back(gpu, target);
+    target.pending = Some((slot, submission));
+    previous
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn canvas_repeat(this: *mut c_void) -> i32 {
+    let canvas = &mut *(this as *mut Canvas);
+    let (Some(gpu), Some(target)) = (canvas.gpu.as_ref(), canvas.target.as_mut()) else { return NOT_OPEN };
+    // The frame to repeat may still be on the GPU: read it back first.
+    let code = read_back(gpu, target);
+    if code != OK {
+        return code;
+    }
+    if target.pixels.is_empty() { NOT_OPEN } else { send(target.session, &target.pixels) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn canvas_flush(this: *mut c_void) -> i32 {
+    let canvas = &mut *(this as *mut Canvas);
+    match (canvas.gpu.as_ref(), canvas.target.as_mut()) {
+        (Some(gpu), Some(target)) => read_back(gpu, target),
+        _ => NOT_OPEN,
+    }
+}
+
+/// Decodes a PNG or JPEG; writes its width and height into `size` and
+/// returns its id.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_image(this: *mut c_void, data: *const u8, data_len: usize, size: *mut f32, size_len: usize) -> i32 {
+    let canvas = &mut *(this as *mut Canvas);
+    if size.is_null() || size_len < 2 {
+        return BAD_INPUT;
+    }
+    let Ok(decoded) = image::load_from_memory(bytes(data, data_len)) else { return BAD_INPUT };
+    let pixels = decoded.to_rgba8();
+    let (width, height) = pixels.dimensions();
+    let image = ImageData {
+        data: Blob::new(std::sync::Arc::new(pixels.into_raw())),
+        format: ImageFormat::Rgba8,
+        alpha_type: ImageAlphaType::Alpha,
+        width,
+        height,
+    };
+    let out = std::slice::from_raw_parts_mut(size, size_len);
+    out[0] = width as f32;
+    out[1] = height as f32;
+    canvas.images.push(ImageBrush::new(image));
+    (canvas.images.len() - 1) as i32
+}
