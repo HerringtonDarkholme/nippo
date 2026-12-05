@@ -104,7 +104,9 @@ art := assembly.sample(start=ms(200), duration=ms(1100), color=hex("#67e8f9"), r
     .look(glow(12.0, 0.35))
 ```
 
-The recipe behind `sample` is ordinary hd over `particles(points, position, radius, color)`, so a variation such as per-word stagger stays local to the project. Particles are geometry: their data crosses the native boundary in one buffer, never per particle.
+Preparation lays the source out, turns its fills and glyphs into outlines (glyph outlines come from the shaper), and keeps seeded points inside them by the outlines' fill rules. Each point records which shape it landed in. Preparation therefore needs the `Shaper`; a project's `build` has it in its `Preparing` row.
+
+The recipe behind `sample` is ordinary hd over `dots`, so a variation such as per-word stagger stays local to the project. Particles are geometry: their data crosses the native boundary in one buffer, never per particle.
 
 ## Liquid text, glass and depth
 

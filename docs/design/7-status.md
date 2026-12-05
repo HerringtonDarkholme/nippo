@@ -7,6 +7,14 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 - Clips, local time as a `$ Frame` requirement, word reveals and styles, echo, speed, fades, series and parallel placement. `first-light` renders end to end.
 - Vello rendering with double-buffered readback and a bounded x264 writer.
 - GPU shaders with user WGSL, blend modes, alpha masks and the looks library (glow, shadow, sweep, card flip, ink and liquid reveals, luma mask, film finish). The `effects` project is the lab.
+- Geometry nodes, and particles as library code over them: dots, sparks, confetti, dust, and particle assembly from any fill, text included (`assembly`).
+- Bar charts with keyed marks (`data-story`, in three aspect ratios).
+- Code: a lexer, highlighting, morphs by token correspondence, and source focus (`walkthrough`).
+- Narration: recorded speech replayed by hash, voiceovers with cues and word timing, and captions with SRT and WebVTT export (`explainer`). `hd run record_speech` records missing segments with macOS `say` and estimates word timing.
+- Backgrounds (aurora, grid), neon titles and lower thirds, keyframed tracks, springs and speed ramps (`social`).
+- Checks: preflight, and every declared check at the first, last and every 8th frame: glyphs, text and captions inside the canvas or safe area, overlap, stable layout, chart labels and domain, morph endpoints and ties, captions covering speech (heard in the audio), asset failures, and identical frames when sampled in another order.
+
+All seven projects render and pass their checks.
 
 ## In progress
 
@@ -33,7 +41,10 @@ Scenes without effects stay within 5% of the vector-only path. Measure preparati
 
 ## Next
 
-- The stubs keeping the other examples from rendering: narration and speech providers (explainer, social), `prepare_code_morph!` (walkthrough), `check.verify` (data story), captions, charts, code (#3), particle assembly (`prepare_particle_assembly!`), `Background::aurora` and `Title`.
+- A speech provider with real word alignment (an HTTP TTS adapter writing the same recordings with confidence 1).
+- The linear color pipeline: `ColorPipeline::LinearToSdr` is accepted, and preflight warns that frames render in sRGB.
+- Pinned bundled fonts: `FontSet::bundled()` still uses the system's fonts.
+- `social` is GPU-bound at about 150 fps: its film finish takes the whole portrait frame, aurora included.
 - Depth for geometry, then meshes and product shots.
 - Native copies and locks: raw pixels are copied twice, a shared lock can be held during a blocking send, and finalization round-trips the whole movie through Wasm.
 

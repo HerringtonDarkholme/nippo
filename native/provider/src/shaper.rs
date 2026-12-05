@@ -85,3 +85,38 @@ pub unsafe extern "C" fn shaper_shape(
     out[2] = layout.width();
     count as i32
 }
+
+/// Writes glyph `glyph` of font `font` (an id `shaper_shape` gave) at
+/// `size` as path commands, y down: `0 x y` move, `1 x y` line,
+/// `2 x1 y1 x y` quad, `3 x1 y1 x2 y2 x y` cubic, `4` close. Returns the
+/// number of floats written.
+#[no_mangle]
+pub unsafe extern "C" fn shaper_outline(_this: *mut c_void, font: u32, glyph: u32, size: f32, out: *mut f32, out_len: usize) -> i32 {
+    use skrifa::outline::{DrawSettings, OutlinePen};
+    use skrifa::{instance::Size, MetadataProvider};
+
+    struct Pen(Vec<f32>);
+    impl OutlinePen for Pen {
+        fn move_to(&mut self, x: f32, y: f32) { self.0.extend([0.0, x, -y]) }
+        fn line_to(&mut self, x: f32, y: f32) { self.0.extend([1.0, x, -y]) }
+        fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) { self.0.extend([2.0, x1, -y1, x, -y]) }
+        fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) { self.0.extend([3.0, x1, -y1, x2, -y2, x, -y]) }
+        fn close(&mut self) { self.0.push(4.0) }
+    }
+
+    let shared = shared();
+    let Some((data, coords)) = shared.fonts.get(font as usize) else { return -1 };
+    let Ok(font_ref) = skrifa::FontRef::from_index(data.data.data(), data.index) else { return -1 };
+    let Some(glyph) = font_ref.outline_glyphs().get(skrifa::GlyphId::new(glyph)) else { return 0 };
+    let coords: Vec<skrifa::instance::NormalizedCoord> = coords.iter().map(|&c| skrifa::instance::NormalizedCoord::from_bits(c)).collect();
+    let location = skrifa::instance::LocationRef::new(&coords);
+    let mut pen = Pen(Vec::new());
+    if glyph.draw(DrawSettings::unhinted(Size::new(size), location), &mut pen).is_err() {
+        return -1;
+    }
+    if out.is_null() || pen.0.len() > out_len {
+        return SHORT;
+    }
+    std::slice::from_raw_parts_mut(out, out_len)[..pen.0.len()].copy_from_slice(&pen.0);
+    pen.0.len() as i32
+}

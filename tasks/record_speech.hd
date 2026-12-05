@@ -11,6 +11,7 @@ use std.http.Http
 use std.path.Path
 use std.process.{Command, Process}
 use pkg.examples.projects
+use pkg.native.Shaper
 use pkg.prepare.{AssetRead, FsAssets, Recording, Speech, Spoken, TimedWord, speech_key}
 use pkg.time.Time
 use pkg.wav.{Pcm, decode}
@@ -29,7 +30,7 @@ impl Speech for Collector:
         silence := Pcm { rate: 24000, channels: 1, data: [] }.then_silence(1.0)
         .Ok(Spoken { audio: silence.encode(), duration: Time::from_seconds(1.0), words: [] })
 
-pub fn main!() -> void $ Console + FsRead + FsWrite + Http + Process:
+pub fn main!() -> void $ Console + FsRead + FsWrite + Http + Process + Shaper:
     collector := box(Collector {})
     for project in projects():
         _ := $.with(AssetRead=box(FsAssets { root: "." }), Speech=collector):

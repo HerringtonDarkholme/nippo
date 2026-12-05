@@ -421,6 +421,7 @@ dependencies = [
  "image",
  "parley",
  "pollster",
+ "skrifa",
  "vello",
 ]
 

@@ -162,6 +162,54 @@ impl Outline:
     pub fn and(self, other: Outline) -> Outline:
         Outline { ...self, segments: [self.segments..., other.segments...] }
 
+    ## The outline moved by `t`.
+    pub fn transformed(&self, t: Affine) -> Outline:
+        segments := [for segment in self.segments => match segment:
+            .Move(p) => Segment.Move(t.apply(p))
+            .Line(p) => Segment.Line(t.apply(p))
+            .Cubic(a, b, p) => Segment.Cubic(t.apply(a), t.apply(b), t.apply(p))
+            .Close => Segment.Close]
+        Outline { segments, even_odd: self.even_odd }
+
+    ## Whether `p` is inside, by the outline's fill rule. Curves are
+    ## flattened to 16 lines each; contours close themselves.
+    pub fn contains(&self, p: Point) -> bool:
+        let winding = 0
+        let start = Point { x: 0.0, y: 0.0 }
+        let at = Point { x: 0.0, y: 0.0 }
+        for segment in self.segments:
+            match segment:
+                .Move(to) =>
+                    winding += crossing(at, start, p)
+                    start = to
+                    at = to
+                .Line(to) =>
+                    winding += crossing(at, to, p)
+                    at = to
+                .Cubic(c1, c2, to) =>
+                    let previous = at
+                    for k in 1..17:
+                        u := f64(k) / 16.0
+                        v := 1.0 - u
+                        next := Point {
+                            x: v * v * v * at.x
+                            + 3.0 * v * v * u * c1.x
+                            + 3.0 * v * u * u * c2.x
+                            + u * u * u * to.x,
+                            y: v * v * v * at.y
+                            + 3.0 * v * v * u * c1.y
+                            + 3.0 * v * u * u * c2.y
+                            + u * u * u * to.y,
+                        }
+                        winding += crossing(previous, next, p)
+                        previous = next
+                    at = to
+                .Close =>
+                    winding += crossing(at, start, p)
+                    at = start
+        winding += crossing(at, start, p)
+        if self.even_odd: winding % 2 != 0 else: winding != 0
+
     ## A box around every point and control point: the outline lies inside it.
     pub fn bounds(&self) -> Rect:
         let mut xs: List[f64] = []
@@ -203,6 +251,15 @@ impl Outline:
         out
 
 ## A polyline through `points`, closed back to its start when `closed`.
+## How the edge `a`→`b` winds around `p`: +1 crossing upward to its
+## left, -1 downward to its right, 0 otherwise.
+fn crossing(a: Point, b: Point, p: Point) -> i64:
+    side := (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y)
+    if a.y <= p.y:
+        if b.y > p.y && side > 0.0: 1 else: 0
+    else:
+        if b.y <= p.y && side < 0.0: -1 else: 0
+
 pub fn polyline(points: List[Point], closed: bool = false) -> Outline:
     let mut path = Outline {}
     for (i, p) in points.iter().enumerate():

@@ -230,7 +230,8 @@ pub fn encode_op(out: &mut List[f32], op: Op) -> void:
         .PushMask(invert) =>
             out.extend([PUSH_MASK, if invert: 1.0 else: 0.0])
         .PushBlend(blend) => out.extend([PUSH_BLEND, blend_code(blend)])
-        other => panic("todo(#7): encode ${debug(other)}")
+        # Offscreen work: `pkg.plan` turns these into textures and dispatches.
+        other => panic("encode_op can't draw ${debug(other)}; pkg.plan plans it")
 
 tests:
     use pkg.geom.Outline

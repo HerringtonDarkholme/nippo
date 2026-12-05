@@ -3,7 +3,7 @@
 ## only where a shader needs it.
 
 use pkg.display.{Op, Pass, Program}
-use pkg.geom.{Affine, Point, Rect, Size, rounded_rect}
+use pkg.geom.{Affine, Outline, Point, Rect, Size, rounded_rect}
 use pkg.layout.{Arranged, Flex, Insets, Item, arrange}
 use pkg.native.{SHORT, Shaper, describe}
 use pkg.node.{CodeNode, CodeToken, Extent, Node, Shader, TextNode}
@@ -126,6 +126,39 @@ impl Resolver:
             if !found.texts.any(fn(t): t.content == shown.content):
                 found.texts.push(shown)
         .Ok(found)
+
+    ## Where `node` is filled, as outlines in its own units: its fills, and
+    ## the outline of every glyph of its text. Strokes, images and
+    ## offscreen work don't count. For sampling shapes, not drawing.
+    pub fn shapes(&mut self, node: &Node) -> Result[List[Outline], ResolveError] $ Shaper:
+        let mut ops: List[Op] = []
+        self.walk(node, Affine::identity(), Size {}, &mut ops)?
+        let mut out: List[Outline] = []
+        for op in ops:
+            match op:
+                .Fill(outline, _, transform) => out.push(outline.transformed(transform))
+                .Glyphs(font, size, glyphs, _, transform) =>
+                    for k in 0..(glyphs.len() / 3):
+                        shape := self.glyph(font, u32(glyphs[3 * k]), size)?
+                        moved := transform.then(
+                            Affine::translate(f64(glyphs[3 * k + 1]), f64(glyphs[3 * k + 2])),
+                        )
+                        out.push(shape.transformed(moved))
+                _ => pass
+        .Ok(out)
+
+    ## One glyph's outline from the shaper, at the origin, y down.
+    fn glyph(&mut self, font: u32, glyph: u32, size: f64) -> Result[Outline, ResolveError] $ Shaper:
+        let capacity = 512
+        while true:
+            let mut out: List[f32] = [for _ in 0..capacity => 0.0f32]
+            count := $.use(Shaper).outline(font, glyph, f32(size), &mut out)
+            if count == SHORT:
+                capacity *= 4
+                continue
+            if count < 0:
+                return .Err(.Shape("glyph $glyph", describe(count)))
+            return .Ok(path_of(&out, usize(count)))
 
     ## Records a text node an inspection walked past: where it painted, and
     ## the characters no font had a glyph for.
@@ -636,6 +669,15 @@ tests:
                 out[at + 5] = f32(i)
             i32(bytes.len())
 
+        ## Every glyph is a square of `size`, sitting on the baseline.
+        fn outline(&mut self, font: u32, glyph: u32, size: f32, out: &mut List[f32]) -> i32:
+            path := [0.0f32, 0.0, 0.0, 1.0, size, 0.0, 1.0, size, -size, 1.0, 0.0, -size, 4.0]
+            if out.len() < path.len():
+                return SHORT
+            for i in 0..path.len():
+                out[i] = path[i]
+            i32(path.len())
+
     fn square(side: f64) -> Node:
         rect(0.0, 0.0, side, side, Color::white())
 
@@ -801,3 +843,31 @@ fn covered(source: string, needle: string, start: usize, end: usize) -> bool:
                 from = first + needle.len()
             .None => return false
     false
+
+## Reads the shaper's path commands into an outline.
+fn path_of(data: &List[f32], count: usize) -> Outline:
+    let outline = Outline {}
+    let i = 0
+    while i < count:
+        verb := data[i]
+        # The command's numbers, padded so short data reads zeros.
+        let mut v: List[f64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for k in 1..7:
+            if i + k < count:
+                v[k] = f64(data[i + k])
+        if verb == 0.0:
+            outline = outline.move_to(v[1], v[2])
+            i += 3
+        else if verb == 1.0:
+            outline = outline.line_to(v[1], v[2])
+            i += 3
+        else if verb == 2.0:
+            outline = outline.quad_to(v[1], v[2], v[3], v[4])
+            i += 5
+        else if verb == 3.0:
+            outline = outline.cubic_to(v[1], v[2], v[3], v[4], v[5], v[6])
+            i += 7
+        else:
+            outline = outline.close()
+            i += 1
+    outline

@@ -255,6 +255,50 @@ pub enum TimeMap:
     ## Applies `first`, then `then` to its result.
     Then(first: *TimeMap, then: *TimeMap)
 
+## The source time a speed curve reaches by `destination`: the integral
+## of its speed. Before the first point the speed is the first point's;
+## between points it eases from one to the next; after the last it holds.
+fn ramp(points: &List[RampPoint], destination: Time) -> Time:
+    if points.is_empty():
+        return destination
+    t := destination.seconds()
+    let total = 0.0
+    let at = 0.0
+    # Up to the first point, at its speed.
+    first := points[0]
+    edge := first.at.seconds().min(t)
+    if edge > 0.0:
+        total += edge * first.speed
+        at = edge
+    for i in 0..points.len():
+        if at >= t:
+            break
+        p := points[i]
+        if i + 1 == points.len():
+            total += (t - at) * p.speed
+            at = t
+            break
+        q := points[i + 1]
+        start := p.at.seconds()
+        end := q.at.seconds()
+        if end <= at:
+            continue
+        upto := end.min(t)
+        from := at.max(start)
+        # Simpson's rule over the eased speed.
+        n := 16
+        h := (upto - from) / f64(n)
+        speed := fn(x: f64) -> f64:
+            u := if end > start: (x - start) / (end - start) else: 1.0
+            p.speed + (q.speed - p.speed) * p.ease.apply(u)
+        let sum = speed(from) + speed(upto)
+        for k in 1..n:
+            weight := if k % 2 == 1: 4.0 else: 2.0
+            sum += weight * speed(from + h * f64(k))
+        total += sum * h / 3.0
+        at = upto
+    Time::from_seconds(total)
+
 ## One point of a speed curve: from `at`, play at `speed`.
 @derive(Eq, Debug)
 pub struct RampPoint:
@@ -268,7 +312,7 @@ impl TimeMap:
             .Identity => destination
             .Offset(from) => from + destination
             .Speed(factor) => destination * factor
-            .Ramp(_) => panic("todo: speed ramps")
+            .Ramp(points) => ramp(&points, destination)
             .Reverse(from) => from - destination
             .Freeze(at) => at
             .Loop(period) =>
@@ -357,3 +401,13 @@ tests:
         assert_equal(TimeMap.PingPong(sec(2)).source(sec(3)), sec(1))
         assert_equal(TimeMap.Speed(2.0).then(.Offset(sec(1))).source(sec(2)), sec(5))
         assert(!TimeMap.Freeze(sec(1)).invertible())
+
+    it("integrates a speed ramp"):
+        steady := TimeMap.Ramp([RampPoint { at: Time::zero(), speed: 2.0 }])
+        assert_equal(steady.source(sec(3)), sec(6))
+        # From speed 1 to 3 over the first two seconds: 4 s of source, then 3 a second.
+        ramped := TimeMap.Ramp(
+            [RampPoint { at: Time::zero(), speed: 1.0 }, RampPoint { at: sec(2), speed: 3.0 }],
+        )
+        assert((ramped.source(sec(2)).seconds() - 4.0).abs() < 0.001)
+        assert((ramped.source(sec(3)).seconds() - 7.0).abs() < 0.001)

@@ -1,5 +1,6 @@
 ## The example projects, by name: the CLI's registry.
 
+use pkg.examples.assembly
 use pkg.examples.data_story
 use pkg.examples.effects
 use pkg.examples.first_light
@@ -10,7 +11,7 @@ use pkg.examples.data_story.{Props as DataStoryProps}
 use pkg.examples.explainer.{Props as ExplainerProps}
 use pkg.examples.social.{Props as SocialProps}
 use pkg.examples.walkthrough.{Props as WalkthroughProps}
-use pkg.prepare.{PrepareError, Reading, Speaking}
+use pkg.prepare.{PrepareError, Preparing}
 use pkg.time.sec
 use pkg.video.{Project, Video}
 
@@ -49,6 +50,11 @@ pub fn projects() -> List[Project]:
             build: build_fx_particles,
         },
         Project {
+            name: "assembly",
+            about: "a title gathering from particles",
+            build: build_assembly,
+        },
+        Project {
             name: "explainer",
             about: "a narrated cache explainer, one clip per cue",
             build: build_explainer,
@@ -69,48 +75,51 @@ pub fn projects() -> List[Project]:
 pub fn find(name: string) -> Project?:
     projects().find(fn(p): p.name == name)
 
-fn build_first_light!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_first_light!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([first_light.video()])
 
-fn build_first_light_long!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_first_light_long!() -> Result[List[Video], PrepareError] $ Preparing:
     one := first_light.video()
     length := sec(44)
     .Ok([Video { ...one, duration: length, picture: one.picture.loop_for(length) }])
 
-fn build_effects!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_effects!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([effects.video()])
 
-fn build_fx_particles!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_fx_particles!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([effects.bench(-1)])
 
-fn build_fx_0!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_fx_0!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([effects.bench(0)])
 
-fn build_fx_1!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_fx_1!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([effects.bench(1)])
 
-fn build_fx_3!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_fx_3!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([effects.bench(3)])
 
-fn build_fx_nested!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_fx_nested!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([effects.bench(4)])
 
-fn build_explainer!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_assembly!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([assembly.video(assembly.prepare!()?)])
+
+fn build_explainer!() -> Result[List[Video], PrepareError] $ Preparing:
     props := ExplainerProps {}
     prepared := explainer.prepare!(props)?
     .Ok([explainer.video(props, prepared)])
 
-fn build_walkthrough!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_walkthrough!() -> Result[List[Video], PrepareError] $ Preparing:
     props := WalkthroughProps {}
     prepared := walkthrough.prepare!(props)?
     .Ok([walkthrough.video(props, prepared)])
 
-fn build_data_story!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_data_story!() -> Result[List[Video], PrepareError] $ Preparing:
     props := DataStoryProps {}
     prepared := data_story.prepare(props)?
     .Ok(data_story.variants(props, prepared))
 
-fn build_social!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+fn build_social!() -> Result[List[Video], PrepareError] $ Preparing:
     props := SocialProps {}
     prepared := social.prepare!(props)?
     .Ok([social.video(props, prepared)])

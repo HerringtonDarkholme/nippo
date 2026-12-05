@@ -3,7 +3,9 @@
 
 use pkg.geom.{Point, Rect}
 use pkg.style.Color
+use pkg.native.Shaper
 use pkg.node.{Node, geometry, group}
+use pkg.resolve.Resolver
 use pkg.prepare.PrepareError
 use pkg.time.{Frame, Time, now}
 
@@ -13,6 +15,8 @@ pub struct ParticlePoint:
     pub id: u32
     pub start: Point
     pub target: Point
+    ## Which filled shape of the source it lands in: a glyph, for text, in
+    ## drawing order.
     pub word_index: i64
 
 ## Stable points sampled from a source's fill, with the source kept exact
@@ -23,13 +27,30 @@ pub struct ParticleAssembly:
     pub source: Node
     pub width: f64
     pub height: f64
+    ## How many filled shapes the source has (glyphs, for text).
     pub word_count: i64
 
 impl ParticleAssembly:
     ## Points fly to their targets over `duration` from `start`; the last
     ## 200 ms cross-fade to the exact source.
     pub fn sample(&self, start: Time, duration: Time, color: Color, radius: f64) -> Node $ Frame:
-        panic("todo")
+        t := (now() - start).seconds()
+        span := duration.seconds().max(0.001)
+        if t < 0.0:
+            return group([])
+        u := smooth((t / span).min(1.0))
+        # The last 200 ms hand over to the exact source.
+        handoff := ((t - (span - 0.2)) / 0.2).max(0.0).min(1.0)
+        centers := [for p in self.points => Point {
+            x: p.start.x + (p.target.x - p.start.x) * u,
+            y: p.start.y + (p.target.y - p.start.y) * u,
+        }]
+        motes := dots(centers, [for _ in self.points => radius], [for _ in self.points => color])
+        if handoff <= 0.0:
+            return motes
+        if handoff >= 1.0:
+            return self.source
+        group([motes.opacity(1.0 - handoff), self.source.opacity(handoff)])
 
 ## Samples `count` points from `source`'s fill. The source is a node already
 ## laid out; the points follow its words when it is text.
@@ -38,8 +59,58 @@ pub fn prepare_particle_assembly!(
     count: usize,
     scatter_radius: f64,
     seed: u64,
-) -> Result[ParticleAssembly, PrepareError]:
-    panic("todo")
+) -> Result[ParticleAssembly, PrepareError] $ Shaper:
+    let mut resolver = Resolver::new()
+    shapes := match resolver.shapes(&source):
+        .Ok(s) => s
+        .Err(error) => return .Err(.Invalid("the assembly's source: $error"))
+    let area: Rect? = .None
+    for shape in shapes:
+        b := shape.bounds()
+        area = match area:
+            .Some(a) => .Some(a.union(b))
+            .None => .Some(b)
+    let .Some(box_) = area else:
+        return .Err(.Invalid("the assembly's source has no fill to gather into"))
+    # Seeded rejection sampling: candidates in the box, kept inside a shape.
+    let mut points: List[ParticlePoint] = []
+    let tries = 0u64
+    while points.len() < count && tries < u64(count) * 60:
+        x := box_.x + box_.width * hash(seed, tries, 11)
+        y := box_.y + box_.height * hash(seed, tries, 12)
+        tries += 1
+        target := Point { x, y }
+        let inside: usize? = .None
+        for (k, shape) in shapes.iter().enumerate():
+            if inside.is_none() && shape.contains(target):
+                inside = .Some(k)
+        let .Some(k) = inside else:
+            continue
+        id := u64(points.len())
+        angle := 6.283185307 * hash(seed, id, 13)
+        reach := scatter_radius * hash(seed, id, 14).sqrt()
+        points.push(
+            ParticlePoint {
+                id: u32(id),
+                start: Point { x: x + angle.cos() * reach, y: y + angle.sin() * reach },
+                target,
+                word_index: i64(k),
+            },
+        )
+    if points.len() < count:
+        return .Err(.Invalid("the source is too small to hold $count points; ask for fewer"))
+    .Ok(
+        ParticleAssembly {
+            points,
+            source,
+            width: box_.width,
+            height: box_.height,
+            word_count: i64(shapes.len()),
+        },
+    )
+
+fn smooth(u: f64) -> f64:
+    u * u * (3.0 - 2.0 * u)
 
 # ---------------------------------------------------------------- drawing
 

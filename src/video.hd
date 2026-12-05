@@ -6,7 +6,7 @@ use pkg.style.Color
 use pkg.clip.Clip
 use pkg.code.CodeMorphPlan
 use pkg.node.Node
-use pkg.prepare.{AudioClip, FontSet, PrepareError, Reading, Speaking}
+use pkg.prepare.{AudioClip, FontSet, PrepareError, Preparing}
 use pkg.time.{Frame, Rate, Time}
 
 ## Output size and the area content should stay inside.
@@ -165,4 +165,4 @@ impl Video:
 pub struct Project:
     pub name: string
     pub about: string
-    pub build: fn!() -> Result[List[Video], PrepareError] $ Speaking + Reading
+    pub build: fn!() -> Result[List[Video], PrepareError] $ Preparing
