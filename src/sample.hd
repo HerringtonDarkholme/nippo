@@ -1,0 +1,227 @@
+## Recorded sound as numbers (design §3, sound): a WAV file decoded to two
+## channels of floating-point samples at the rate a score is written in,
+## so a score can place recorded one-shots at sample positions it
+## computes (`synth.Stereo.play`). Reads integer PCM of 8, 16, 24 or 32
+## bits and 32- or 64-bit float, plain or WAVE_FORMAT_EXTENSIBLE, mono
+## or more channels (the first two are kept).
+
+use pkg.prepare.{AssetRead, PrepareError, Reading}
+
+## A decoded sound: `left` and `right` at `rate`, from -1 to 1. A mono
+## file has the same samples in both.
+@derive(Eq, Debug)
+pub struct Sample:
+    pub rate: f64
+    pub left: List[f64]
+    pub right: List[f64]
+
+impl Sample:
+    ## How many frames it holds.
+    pub fn len(&self) -> usize:
+        self.left.len()
+
+    ## How long it plays, in seconds.
+    pub fn seconds(&self) -> f64:
+        f64(self.len()) / self.rate
+
+    ## The same sound at `rate`, resampled by cubic (Hermite)
+    ## interpolation: cheap, and clean enough for one-shots.
+    pub fn at_rate(&self, rate: f64) -> Sample:
+        if rate == self.rate || self.len() == 0:
+            return Sample { rate, left: self.left, right: self.right }
+        step := self.rate / rate
+        count := usize(f64(self.len()) / step)
+        Sample {
+            rate,
+            left: [for k in 0..count => hermite(&self.left, f64(k) * step)],
+            right: [for k in 0..count => hermite(&self.right, f64(k) * step)],
+        }
+
+    ## The sound played backwards: a cymbal becomes a swell.
+    pub fn reversed(&self) -> Sample:
+        Sample { rate: self.rate, left: self.left.reversed(), right: self.right.reversed() }
+
+    ## The loudest sample of either channel.
+    pub fn peak(&self) -> f64:
+        let top = 0.0
+        for k in 0..self.len():
+            top = top.max(self.left[k].abs()).max(self.right[k].abs())
+        top
+
+    ## The same sound scaled so its loudest sample is `peak`.
+    pub fn normalized(&self, peak: f64 = 1.0) -> Sample:
+        top := self.peak()
+        g := if top > 0.0: peak / top else: 1.0
+        Sample {
+            rate: self.rate,
+            left: [for v in self.left => v * g],
+            right: [for v in self.right => v * g],
+        }
+
+## The value of `xs` at fractional index `at`, by cubic Hermite
+## interpolation through its four neighbours; 0 outside.
+pub fn hermite(xs: &List[f64], at: f64) -> f64:
+    i := at.floor()
+    f := at - i
+    k := i64(i)
+    y0 := around(xs, k - 1)
+    y1 := around(xs, k)
+    y2 := around(xs, k + 1)
+    y3 := around(xs, k + 2)
+    c1 := 0.5 * (y2 - y0)
+    c2 := y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+    c3 := 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+    ((c3 * f + c2) * f + c1) * f + y1
+
+fn around(xs: &List[f64], j: i64) -> f64:
+    if j >= 0 && j < i64(xs.len()): xs[usize(j)] else: 0.0
+
+## Reads a WAV file's samples.
+pub fn decode(bytes: &List[u8]) -> Result[Sample, string]:
+    if bytes.len() < 12 || tag(bytes, 0) != "RIFF" || tag(bytes, 8) != "WAVE":
+        return .Err("not a WAV file")
+    let format = 0u32
+    let channels = 0
+    let rate = 0u32
+    let bits = 0u32
+    let at = 12
+    while at + 8 <= bytes.len():
+        name := tag(bytes, at)
+        size := usize(get32(bytes, at + 4))
+        body := at + 8
+        if name == "fmt ":
+            if body + 16 > bytes.len():
+                return .Err("the format chunk runs past the end")
+            format = get16(bytes, body)
+            channels = usize(get16(bytes, body + 2))
+            rate = get32(bytes, body + 4)
+            bits = get16(bytes, body + 14)
+            # WAVE_FORMAT_EXTENSIBLE: the real format leads the sub-format GUID.
+            if format == 0xFFFE && size >= 26 && body + 26 <= bytes.len():
+                format = get16(bytes, body + 24)
+        else if name == "data":
+            # Some writers leave the size too large; read what is there.
+            end := if body + size < bytes.len(): body + size else: bytes.len()
+            return frames(bytes, body, end, format, channels, bits, f64(rate))
+        at = body + size + size % 2
+    .Err("no data chunk")
+
+## Reads `path` from the project's assets as a sample at `rate`.
+pub fn load!(path: string, rate: f64 = 48000.0) -> Result[Sample, PrepareError] $ Reading:
+    bytes := match $.use(AssetRead).read!(path):
+        .Ok(b) => b
+        .Err(reason) => return .Err(.Asset(path, reason))
+    match decode(&bytes):
+        .Ok(sample) => .Ok(sample.at_rate(rate))
+        .Err(reason) => .Err(.Asset(path, reason))
+
+fn frames(
+    bytes: &List[u8],
+    first: usize,
+    end: usize,
+    format: u32,
+    channels: usize,
+    bits: u32,
+    rate: f64,
+) -> Result[Sample, string]:
+    if channels == 0 || rate <= 0.0:
+        return .Err("no format chunk before the data")
+    width := usize(bits / 8)
+    known := match (format, bits):
+        (1, 8) => true
+        (1, 16) => true
+        (1, 24) => true
+        (1, 32) => true
+        (3, 32) => true
+        (3, 64) => true
+        _ => false
+    if !known:
+        return .Err("format $format with $bits-bit samples isn't read; PCM or float is")
+    frame := width * channels
+    count := (end - first) / frame
+    second := if channels > 1: width else: 0
+    left := [for k in 0..count => value(bytes, first + k * frame, format, width)]
+    right := [for k in 0..count => value(bytes, first + k * frame + second, format, width)]
+    .Ok(Sample { rate, left, right })
+
+fn value(bytes: &List[u8], at: usize, format: u32, width: usize) -> f64:
+    if format == 3:
+        if width == 4:
+            return f64(f32::from_bits(get32(bytes, at)))
+        return f64::from_bits(u64(get32(bytes, at)) | (u64(get32(bytes, at + 4)) << 32))
+    match width:
+        1 => (f64(bytes[at]) - 128.0) / 128.0
+        2 => f64(signed(u64(get16(bytes, at)), 16)) / 32768.0
+        3 => f64(signed(u64(get16(bytes, at)) | (u64(bytes[at + 2]) << 16), 24)) / 8388608.0
+        _ => f64(signed(u64(get32(bytes, at)), 32)) / 2147483648.0
+
+fn signed(v: u64, bits: u64) -> i64:
+    half := 1u64 << (bits - 1)
+    if v >= half: i64(v) - i64(half << 1) else: i64(v)
+
+fn tag(bytes: &List[u8], at: usize) -> string:
+    string::from_utf8(bytes.slice(at, at + 4)).unwrap_or("")
+
+fn get16(bytes: &List[u8], at: usize) -> u32:
+    u32(bytes[at]) | (u32(bytes[at + 1]) << 8)
+
+fn get32(bytes: &List[u8], at: usize) -> u32:
+    get16(bytes, at) | (get16(bytes, at + 2) << 16)
+
+## A WAV header for `count` bytes of data in `format` (1 PCM, 3 float).
+fn header(format: u32, channels: u32, bits: u32, count: u32) -> List[u8]:
+    let mut out: List[u8] = []
+    out.extend("RIFF".to_utf8())
+    put32(&mut out, 36 + count)
+    out.extend("WAVEfmt ".to_utf8())
+    put32(&mut out, 16)
+    put32(&mut out, format | (channels << 16))
+    put32(&mut out, 8000)
+    put32(&mut out, 8000 * channels * bits / 8)
+    put32(&mut out, (channels * bits / 8) | (bits << 16))
+    out.extend("data".to_utf8())
+    put32(&mut out, count)
+    out
+
+fn put32(out: &mut List[u8], v: u32):
+    out.push(u8(v & 255))
+    out.push(u8((v >> 8) & 255))
+    out.push(u8((v >> 16) & 255))
+    out.push(u8(v >> 24))
+
+tests:
+    use pkg.wav.Pcm
+
+    it("reads 16-bit stereo PCM"):
+        # Two frames: (16384, -16384) and (-32768, 32767).
+        pcm := Pcm { rate: 8000, channels: 2, data: [0u8, 64, 0, 192, 0, 128, 255, 127] }
+        let .Ok(s) = decode(&pcm.encode()) else:
+            panic("not read")
+        assert_equal(s.left, [0.5, -1.0])
+        assert_equal(s.right[0], -0.5)
+        assert_equal(s.rate, 8000.0)
+
+    it("reads 24-bit PCM and 32-bit float, mono into both channels"):
+        let mut wav24: List[u8] = header(1, 1, 24, 3)
+        wav24.extend([0u8, 0, 64])
+        let .Ok(a) = decode(&wav24) else:
+            panic("24-bit not read")
+        assert_equal(a.left, [0.5])
+        assert_equal(a.right, [0.5])
+        bits := (0.25f32).to_bits()
+        let mut wavf: List[u8] = header(3, 1, 32, 4)
+        wavf.extend([u8(bits & 255), u8((bits >> 8) & 255), u8((bits >> 16) & 255), u8(bits >> 24)])
+        let .Ok(b) = decode(&wavf) else:
+            panic("float not read")
+        assert_equal(b.left, [0.25])
+
+    it("resamples, keeping the length in seconds and the shape"):
+        s := Sample {
+            rate: 100.0,
+            left: [for k in 0..100 => f64(k) / 100.0],
+            right: [for _ in 0..100 => 0.0],
+        }
+        up := s.at_rate(150.0)
+        assert_equal(up.len(), 150)
+        assert((up.left[75] - 0.5).abs() < 1e-9)
+        assert_equal(s.reversed().left[0], 0.99)

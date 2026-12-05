@@ -107,7 +107,9 @@ pub fn program!(video: &Video) -> Result[List[f32], string] $ Media:
     .Ok(out)
 
 ## A track's sound from its file's start, mono 48 kHz: WAV read here,
-## anything else decoded by `Media`.
+## anything else decoded by `Media`. Channels are summed at 1/√n each, as
+## ffmpeg's `-ac 1` does for stereo, so a stereo WAV measures as its
+## export will (`check_export!`) and near what BS.1770 reads in stereo.
 fn mono!(track: &AudioClip) -> Result[List[f32], string] $ Media:
     match decode_wav(&track.bytes):
         .Ok(pcm) =>
@@ -119,7 +121,7 @@ fn mono!(track: &AudioClip) -> Result[List[f32], string] $ Media:
                     k := (f * usize(pcm.channels) + c) * 2
                     v := i64(pcm.data[k]) | (i64(pcm.data[k + 1]) << 8)
                     sum += f64(if v >= 32768: v - 65536 else: v) / 32768.0
-                samples.push(f32(sum / f64(pcm.channels)))
+                samples.push(f32(sum / f64(pcm.channels).sqrt()))
             .Ok(resample(&samples, f64(pcm.rate)))
         .Err(_) => decoded!(&track.bytes, track.provenance.source)
 

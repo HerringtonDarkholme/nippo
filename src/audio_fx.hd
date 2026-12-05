@@ -1,0 +1,303 @@
+## Effects over whole buffers (design §3, sound): what a produced track
+## runs its voices through. Filters that move with time, a ping-pong
+## delay, an algorithmic reverb, sidechain ducking, saturation, a soft
+## clipper and fades. Each works in place on a `synth.Stereo` or
+## `synth.Track`, once, while preparing; all are deterministic.
+
+use std.cmp.max
+use pkg.synth.{Stereo, Svf, Track}
+
+let PI: f64 = 3.141592653589793
+
+## `buf` through a low pass whose cutoff, in Hz, is `cutoff(seconds)`:
+## retuned every 32 samples, so a pad can open over a section.
+pub fn low_pass(buf: &mut Stereo, cutoff: fn(f64) -> f64, q: f64 = 0.707) -> void:
+    rate := buf.rate
+    let mut fl = Svf::new(cutoff(0.0), rate, q=q)
+    let mut fr = Svf::new(cutoff(0.0), rate, q=q)
+    for i in 0..buf.len():
+        if i % 32 == 0:
+            f := cutoff(f64(i) / rate)
+            fl.tune(f, rate, q=q)
+            fr.tune(f, rate, q=q)
+        buf.left[i] = fl.low(buf.left[i])
+        buf.right[i] = fr.low(buf.right[i])
+
+## `buf` through a fixed high pass at `cutoff` Hz: clears the low end a
+## pad or a reverb would muddy.
+pub fn high_pass(buf: &mut Stereo, cutoff: f64, q: f64 = 0.707) -> void:
+    let mut fl = Svf::new(cutoff, buf.rate, q=q)
+    let mut fr = Svf::new(cutoff, buf.rate, q=q)
+    for i in 0..buf.len():
+        buf.left[i] = fl.high(buf.left[i])
+        buf.right[i] = fr.high(buf.right[i])
+
+## A ping-pong delay added into `buf`: its mono sum echoes `time`
+## seconds later on the left, then the right, and so on, each repeat
+## `feedback` as loud and darker (a low pass at `tone` Hz), mixed in at
+## `mix`.
+pub fn ping_pong(
+    buf: &mut Stereo,
+    time: f64,
+    feedback: f64 = 0.45,
+    mix: f64 = 0.35,
+    tone: f64 = 3500.0,
+) -> void:
+    size := max(usize(time * buf.rate), 1)
+    let mut dl: List[f64] = [for _ in 0..size => 0.0]
+    let mut dr: List[f64] = [for _ in 0..size => 0.0]
+    damp := (-2.0 * PI * tone / buf.rate).exp()
+    let at = 0
+    let ll = 0.0
+    let lr = 0.0
+    for i in 0..buf.len():
+        ol := dl[at]
+        or := dr[at]
+        input := 0.5 * (buf.left[i] + buf.right[i])
+        # Each side feeds the other, through a one-pole low pass.
+        ll = (1.0 - damp) * (input + or * feedback) + damp * ll
+        lr = (1.0 - damp) * (ol * feedback) + damp * lr
+        dl[at] = ll
+        dr[at] = lr
+        at += 1
+        if at == size:
+            at = 0
+        buf.left[i] += ol * mix
+        buf.right[i] += or * mix
+
+# The delays of the reverb's eight lines, in milliseconds at size 1:
+# mutually prime-ish, so their echoes don't line up.
+let LINES: List[f64] = [29.7, 37.1, 41.1, 43.7, 31.3, 34.9, 47.3, 53.9]
+
+## `buf` replaced by its reverb (wet only; mix it back as a send): a
+## feedback delay network of eight lines with a Householder matrix,
+## two all-pass diffusers on the way in, `decay` seconds to fall 60 dB,
+## `damping` (0 to 1) making the highs die sooner, after `predelay`
+## seconds. The left input feeds four lines and the right the other
+## four; each output takes a different four, so the tail is wide. Runs
+## at half the rate (a tail has nothing above 12 kHz worth the time).
+pub fn reverb(
+    buf: &mut Stereo,
+    decay: f64 = 2.5,
+    size: f64 = 1.0,
+    damping: f64 = 0.4,
+    predelay: f64 = 0.02,
+) -> void:
+    rate := buf.rate * 0.5
+    half := buf.len() / 2
+    let mut lengths: List[usize] = []
+    let mut offsets: List[usize] = []
+    let total = 0
+    for ms in LINES:
+        n := max(usize(ms * size * rate / 1000.0), 8)
+        offsets.push(total)
+        lengths.push(n)
+        total += n
+    gains := [for n in lengths => 10.0 ** (-3.0 * f64(n) / (decay * rate))]
+    let mut lines: List[f64] = [for _ in 0..total => 0.0]
+    let mut pos: List[usize] = [for _ in 0..8 => 0]
+    let mut low: List[f64] = [for _ in 0..8 => 0.0]
+    let mut out: List[f64] = [for _ in 0..8 => 0.0]
+    let mut dl = Diffuser::new(usize(0.0047 * rate), 0.6)
+    let mut dl2 = Diffuser::new(usize(0.0029 * rate), 0.6)
+    let mut dr = Diffuser::new(usize(0.0041 * rate), 0.6)
+    let mut dr2 = Diffuser::new(usize(0.0033 * rate), 0.6)
+    pre := usize(predelay * rate)
+    # A first-order high pass at 180 Hz on the input keeps the tail clear.
+    hp := (-2.0 * PI * 180.0 / rate).exp()
+    let (hl, hr, xl, xr) = (0.0, 0.0, 0.0, 0.0)
+    let mut wet_l: List[f64] = [for _ in 0..(half + 1) => 0.0]
+    let mut wet_r: List[f64] = [for _ in 0..(half + 1) => 0.0]
+    for j in 0..half:
+        # The input, averaged down to half rate, `pre` frames late.
+        let (il, ir) = (0.0, 0.0)
+        if j >= pre:
+            k := (j - pre) * 2
+            il = 0.5 * (buf.left[k] + buf.left[k + 1])
+            ir = 0.5 * (buf.right[k] + buf.right[k + 1])
+        hl = hp * (hl + il - xl)
+        xl = il
+        hr = hp * (hr + ir - xr)
+        xr = ir
+        inl := dl2.step(dl.step(hl))
+        inr := dr2.step(dr.step(hr))
+        let sum = 0.0
+        for k in 0..8:
+            v := lines[offsets[k] + pos[k]]
+            low[k] = v + damping * (low[k] - v)
+            out[k] = low[k] * gains[k]
+            sum += out[k]
+        h := sum * 0.25
+        for k in 0..8:
+            input := if k < 4: inl else: inr
+            lines[offsets[k] + pos[k]] = out[k] - h + input
+            pos[k] += 1
+            if pos[k] == lengths[k]:
+                pos[k] = 0
+        wet_l[j] = (out[0] - out[1] + out[4] + out[6]) * 0.5
+        wet_r[j] = (out[2] - out[3] + out[5] + out[7]) * 0.5
+    # Back to the full rate by linear interpolation.
+    for i in 0..buf.len():
+        j := i / 2
+        if j >= half:
+            buf.left[i] = 0.0
+            buf.right[i] = 0.0
+        else if i % 2 == 0:
+            buf.left[i] = wet_l[j]
+            buf.right[i] = wet_r[j]
+        else:
+            buf.left[i] = 0.5 * (wet_l[j] + wet_l[j + 1])
+            buf.right[i] = 0.5 * (wet_r[j] + wet_r[j + 1])
+
+## A Schroeder all-pass: smears a click into a burst without colouring.
+struct Diffuser:
+    line: List[f64]
+    at: usize = 0
+    gain: f64
+
+impl Diffuser:
+    fn new(size: usize, gain: f64) -> Diffuser:
+        Diffuser { line: [for _ in 0..max(size, 1) => 0.0], gain }
+
+    fn step(&mut self, x: f64) -> f64:
+        delayed := self.line[self.at]
+        v := x + self.gain * delayed
+        self.line[self.at] = v
+        self.at += 1
+        if self.at == self.line.len():
+            self.at = 0
+        delayed - self.gain * v
+
+## How far a sidechain holds the gain down `since` seconds after a
+## trigger, as the gain: down to `1 - depth` over `attack`, back to 1
+## by `release` on a cosine.
+pub fn duck_gain(since: f64, depth: f64, release: f64 = 0.2, attack: f64 = 0.004) -> f64:
+    if since < 0.0 || since >= attack + release:
+        return 1.0
+    if since < attack:
+        return 1.0 - depth * since / attack
+    r := (since - attack) / release
+    1.0 - depth * 0.5 * (1.0 + (PI * r).cos())
+
+## How far a sidechain holds each frame down, 0 to 1, for `length`
+## seconds at `rate`: 1 right after each time in `triggers`, back to 0
+## by `release`. One curve serves every bus that ducks (`duck`).
+pub fn sidechain(
+    length: f64,
+    rate: f64,
+    triggers: &List[f64],
+    release: f64 = 0.2,
+    attack: f64 = 0.004,
+) -> List[f64]:
+    n := usize(length * rate)
+    let mut amount: List[f64] = [for _ in 0..n => 0.0]
+    for t in triggers:
+        first := usize((t * rate).max(0.0))
+        last := usize(((t + attack + release) * rate).max(0.0))
+        for i in first..(if last < n: last else: n):
+            a := 1.0 - duck_gain(f64(i) / rate - t, 1.0, release=release, attack=attack)
+            if a > amount[i]:
+                amount[i] = a
+    amount
+
+## `buf` ducked by a `sidechain` curve to `1 - depth` at its deepest: the
+## pump that makes room for a kick.
+pub fn duck(buf: &mut Stereo, curve: &List[f64], depth: f64) -> void:
+    n := if curve.len() < buf.len(): curve.len() else: buf.len()
+    for i in 0..n:
+        g := 1.0 - depth * curve[i]
+        buf.left[i] *= g
+        buf.right[i] *= g
+
+## A mono `track` ducked the same way.
+pub fn duck_track(track: &mut Track, curve: &List[f64], depth: f64) -> void:
+    n := if curve.len() < track.samples.len(): curve.len() else: track.samples.len()
+    for i in 0..n:
+        track.samples[i] *= 1.0 - depth * curve[i]
+
+## A mono `track` through soft saturation at `drive`, level kept: adds
+## the harmonics that let a sub bass be heard on small speakers. A
+## rational fit of tanh, cheap enough for a whole film.
+pub fn saturate(track: &mut Track, drive: f64) -> void:
+    norm := 1.0 / soft(drive)
+    for i in 0..track.samples.len():
+        track.samples[i] = soft(track.samples[i] * drive) * norm
+
+## tanh, near enough: exact at 0, within 2% to ±3, then held at ±1.
+fn soft(x: f64) -> f64:
+    if x > 3.0:
+        return 1.0
+    if x < -3.0:
+        return -1.0
+    x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
+
+## `buf` scaled so its peak is 1 times `drive`, then rounded above
+## `knee` toward 1 (a soft clipper, as a master bus uses on drum peaks);
+## nothing ends above 1.
+pub fn soft_clip(buf: &mut Stereo, drive: f64 = 1.0, knee: f64 = 0.7) -> void:
+    top := buf.peak()
+    g := if top > 0.0: drive / top else: 1.0
+    for i in 0..buf.len():
+        buf.left[i] = clip(buf.left[i] * g, knee)
+        buf.right[i] = clip(buf.right[i] * g, knee)
+
+fn clip(x: f64, knee: f64) -> f64:
+    a := x.abs()
+    if a <= knee:
+        return x
+    v := knee + (1.0 - knee) * ((a - knee) / (1.0 - knee)).tanh()
+    if x < 0.0: -v else: v
+
+## `buf` faded to silence from `from` to `to` seconds (an equal-power
+## curve), and silent after.
+pub fn fade_out(buf: &mut Stereo, from: f64, to: f64) -> void:
+    first := usize((from * buf.rate).max(0.0))
+    for i in first..buf.len():
+        u := ((f64(i) / buf.rate - from) / (to - from)).min(1.0)
+        g := if u >= 1.0: 0.0 else: (0.5 * PI * u).cos()
+        buf.left[i] *= g
+        buf.right[i] *= g
+
+fn rms(xs: &List[f64], rate: f64, from: f64, to: f64) -> f64:
+    let sum = 0.0
+    for i in usize(from * rate)..usize(to * rate):
+        sum += xs[i] * xs[i]
+    (sum / ((to - from) * rate)).sqrt()
+
+tests:
+    it("ducks to the depth and recovers by the release"):
+        curve := sidechain(1.0, 1000.0, &[0.5], release=0.2)
+        assert_equal(curve[0], 0.0)
+        assert((curve[504] - 1.0).abs() < 1e-9)
+        assert_equal(curve[800], 0.0)
+        assert((soft(1.0) - 1.0f64.tanh()).abs() < 0.02)
+        assert_equal(duck_gain(0.004, 0.8), 1.0 - 0.8)
+        assert(duck_gain(0.1, 0.8) > 0.2 && duck_gain(0.1, 0.8) < 1.0)
+        assert_equal(duck_gain(0.3, 0.8), 1.0)
+        assert_equal(duck_gain(-0.1, 0.8), 1.0)
+
+    it("echoes left, then right"):
+        let mut s = Stereo::new(1.0, rate=1000.0)
+        s.left[0] = 1.0
+        s.right[0] = 1.0
+        ping_pong(&mut s, 0.1, feedback=0.5, mix=1.0, tone=20000.0)
+        assert(s.left[100] > 0.5 && s.right[100].abs() < 1e-9)
+        assert(s.right[200] > 0.2 && s.left[200].abs() < 0.1)
+
+    it("rings on after an impulse and dies away"):
+        let mut s = Stereo::new(4.0, rate=8000.0)
+        s.left[0] = 1.0
+        reverb(&mut s, decay=1.0, predelay=0.0)
+        early := rms(&s.left, 8000.0, 0.05, 0.3)
+        assert(early > 0.0)
+        assert(rms(&s.left, 8000.0, 1.5, 1.75) < early / 1000.0)
+        # The left input reaches the right output too: the tail is wide.
+        assert(rms(&s.right, 8000.0, 0.05, 0.3) > early / 10.0)
+
+    it("clips softly, never past 1"):
+        let mut s = Stereo::new(0.01, rate=1000.0)
+        s.left[0] = 2.0
+        s.left[1] = 0.5
+        soft_clip(&mut s, drive=2.0, knee=0.7)
+        assert(s.left[0] <= 1.0 && s.left[0] > 0.9)
+        assert_equal(s.left[1], 0.5)

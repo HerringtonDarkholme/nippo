@@ -1,10 +1,14 @@
-## A small synthesizer (design §3, sound): voices written into a mono
-## buffer at preparation, so a video can carry a score made in code and
-## drive its visuals from the same notes. Each voice adds into `Track`'s
-## samples at a time in seconds; `Track.clip` normalizes and encodes it.
-## Everything is deterministic: noise comes from a seeded hash.
+## A small synthesizer (design §3, sound): voices written into a buffer
+## at preparation, so a video can carry a score made in code and drive its
+## visuals from the same notes. Each voice adds into a buffer's samples at
+## a time in seconds: `Track` is mono, `Stereo` two channels that also
+## play recorded samples (`pkg.sample`); `clip` normalizes and encodes.
+## Effects that run over a whole buffer (filters, delay, reverb, ducking)
+## are in `pkg.audio_fx`. Everything is deterministic: noise comes from a
+## seeded hash.
 
 use pkg.prepare.{AudioClip, Provenance}
+use pkg.sample.{Sample, hermite}
 use pkg.wav.Pcm
 use std.crypto.sha256.sha256
 
@@ -88,6 +92,30 @@ impl Track:
                     v += (TAU * frequency * (1.0 + detune) * h * t).sin() / h
             self.samples[i] += gain * v * rise * fall * tail
 
+    ## A pure sine held for `length` seconds, with a linear `attack` and
+    ## `release`: a sub bass. Turned by a rotation each sample, not a
+    ## `sin` call, so a long note costs little.
+    pub fn sine(
+        &mut self,
+        at: f64,
+        length: f64,
+        frequency: f64,
+        gain: f64,
+        attack: f64 = 0.01,
+        release: f64 = 0.05,
+    ) -> void:
+        let (first, last) = self.span(at, length)
+        w := TAU * frequency / self.rate
+        let (cr, ci) = (w.cos(), w.sin())
+        let (re, im) = (1.0, 0.0)
+        origin := at * self.rate
+        for i in first..last:
+            t := (f64(i) - origin) / self.rate
+            self.samples[i] += im * gain * envelope(t, length, attack, release)
+            nr := re * cr - im * ci
+            im = re * ci + im * cr
+            re = nr
+
     ## Noise rising over `length` to end at `at + length`: a riser before a
     ## cut.
     pub fn riser(&mut self, at: f64, length: f64, gain: f64 = 0.25, seed: u64 = 9) -> void:
@@ -122,6 +150,386 @@ impl Track:
     pub fn mono(&self) -> List[f32]:
         [for s in self.samples => f32(s)]
 
+## A stereo buffer being mixed: two channels at `rate`. Voices and
+## samples add into it at a time in seconds, placed by `pan` from -1
+## (left) to 1 (right) at equal power, unity in the centre.
+pub struct Stereo:
+    pub rate: f64 = 48000.0
+    pub left: List[f64] = []
+    pub right: List[f64] = []
+
+impl Stereo:
+    ## `seconds` of silence at `rate`.
+    pub fn new(seconds: f64, rate: f64 = 48000.0) -> Stereo:
+        n := usize(seconds * rate)
+        Stereo { rate, left: [for _ in 0..n => 0.0], right: [for _ in 0..n => 0.0] }
+
+    ## How many frames it holds.
+    pub fn len(&self) -> usize:
+        self.left.len()
+
+    ## The frames from `at` for `length` seconds, clipped to the buffer.
+    pub fn span(&self, at: f64, length: f64) -> (usize, usize):
+        n := self.len()
+        first := usize((at * self.rate).max(0.0))
+        last := usize(((at + length) * self.rate).max(0.0))
+        (if first < n: first else: n, if last < n: last else: n)
+
+    ## Every sample to silence, keeping the length.
+    pub fn clear(&mut self) -> void:
+        self.left.fill(0.0)
+        self.right.fill(0.0)
+
+    ## A mono `track` added at `gain`, placed at `pan`.
+    pub fn add(&mut self, track: &Track, gain: f64 = 1.0, pan: f64 = 0.0) -> void:
+        let (lg, rg) = balance(pan)
+        n := if track.samples.len() < self.len(): track.samples.len() else: self.len()
+        for i in 0..n:
+            v := track.samples[i] * gain
+            self.left[i] += v * lg
+            self.right[i] += v * rg
+
+    ## `other` added at `gain`, its start at `at` seconds: a rendered
+    ## phrase or chord can be placed again without rendering it again.
+    pub fn mix(&mut self, other: &Stereo, gain: f64 = 1.0, at: f64 = 0.0) -> void:
+        shift := usize((at * self.rate).round().max(0.0))
+        if shift >= self.len():
+            return
+        room := self.len() - shift
+        n := if other.len() < room: other.len() else: room
+        for i in 0..n:
+            self.left[shift + i] += other.left[i] * gain
+            self.right[shift + i] += other.right[i] * gain
+
+    ## `sample` played at `at` seconds: from `from` seconds into it, at
+    ## `speed` (2 is an octave up and twice as fast), for `length`
+    ## seconds (0 is to its end), with a `fade` at a cut-off end so a
+    ## choked hat never clicks, and a linear `attack` from silence for a
+    ## sample entered part-way. A stereo sample keeps its image; `pan`
+    ## shifts the balance. Starts on the exact frame `at` names.
+    pub fn play(
+        &mut self,
+        sample: &Sample,
+        at: f64,
+        gain: f64 = 1.0,
+        pan: f64 = 0.0,
+        speed: f64 = 1.0,
+        from: f64 = 0.0,
+        length: f64 = 0.0,
+        fade: f64 = 0.004,
+        attack: f64 = 0.0,
+    ) -> void:
+        step := speed * sample.rate / self.rate
+        start := from * sample.rate
+        available := (f64(sample.len()) - start) / step / self.rate
+        if available <= 0.0:
+            return
+        cut := length > 0.0 && length < available
+        span := if cut: length else: available
+        origin := (at * self.rate).round()
+        let (first, last) = self.span(origin / self.rate, span)
+        let (lg, rg) = balance(pan)
+        let (gl, gr) = (gain * lg, gain * rg)
+        fade_frames := (fade * self.rate).max(1.0)
+        # Past `fading` the cut-off end fades out.
+        end := span * self.rate
+        fading := if cut: origin + end - fade_frames else: 1.0e18
+        # Before `rising` the start fades in.
+        rise_frames := attack * self.rate
+        rising := origin + rise_frames
+        whole := (start - start.round()).abs() < 1e-6
+        if step == 1.0 && whole:
+            # Frame for frame: the usual case, samples at the mix's rate.
+            shift := i64(start.round()) - i64(origin)
+            n := i64(sample.len())
+            for i in first..last:
+                j := i64(i) + shift
+                if j < 0 || j >= n:
+                    continue
+                let (a, b) = (gl, gr)
+                if f64(i) > fading:
+                    f := ((origin + end - f64(i)) / fade_frames).max(0.0)
+                    a = gl * f
+                    b = gr * f
+                if f64(i) < rising:
+                    f := (f64(i) - origin) / rise_frames
+                    a = a * f
+                    b = b * f
+                self.left[i] += sample.left[usize(j)] * a
+                self.right[i] += sample.right[usize(j)] * b
+            return
+        for i in first..last:
+            pos := start + (f64(i) - origin) * step
+            let g = 1.0
+            if f64(i) > fading:
+                g = ((origin + end - f64(i)) / fade_frames).max(0.0)
+            if f64(i) < rising:
+                g = g * (f64(i) - origin) / rise_frames
+            self.left[i] += hermite(&sample.left, pos) * gl * g
+            self.right[i] += hermite(&sample.right, pos) * gr * g
+
+    ## A stack of `voices` saws detuned across `detune` semitones and
+    ## spread across `width` of the stereo field: a wide pad or lead.
+    ## Band-limited (PolyBLEP), so high notes don't alias. A linear
+    ## `attack` and `release`, held between; `length` includes the
+    ## release.
+    pub fn saws(
+        &mut self,
+        at: f64,
+        length: f64,
+        frequency: f64,
+        gain: f64,
+        voices: usize = 3,
+        detune: f64 = 0.2,
+        width: f64 = 1.0,
+        attack: f64 = 0.01,
+        release: f64 = 0.1,
+        seed: u64 = 1,
+    ) -> void:
+        let (first, last) = self.span(at, length)
+        origin := at * self.rate
+        level := gain / f64(voices).sqrt()
+        # One envelope for every voice.
+        env := [for i in first..last => level * envelope(
+            (f64(i) - origin) / self.rate,
+            length,
+            attack,
+            release,
+        )]
+        for v in 0..voices:
+            spread := if voices > 1: 2.0 * f64(v) / f64(voices - 1) - 1.0 else: 0.0
+            dt := frequency * 2.0 ** (detune * 0.5 * spread / 12.0) / self.rate
+            let (lg, rg) = balance(width * spread)
+            let p = hash(seed, u64(v))
+            for i in first..last:
+                # A naive saw, its jump rounded by PolyBLEP.
+                let s = 2.0 * p - 1.0
+                if p < dt:
+                    x := p / dt
+                    s -= x + x - x * x - 1.0
+                else if p > 1.0 - dt:
+                    x := (p - 1.0) / dt
+                    s -= x * x + x + x + 1.0
+                e := s * env[i - first]
+                self.left[i] += e * lg
+                self.right[i] += e * rg
+                p += dt
+                if p >= 1.0:
+                    p -= 1.0
+
+    ## A plucked string (Karplus-Strong): a noise burst, `bright` from 0
+    ## (dull) to 1, circulating in a delay one period long and decaying
+    ## by 60 dB over `decay` seconds. Tuned exactly with an all-pass.
+    pub fn pluck(
+        &mut self,
+        at: f64,
+        frequency: f64,
+        gain: f64,
+        decay: f64 = 1.0,
+        bright: f64 = 0.6,
+        pan: f64 = 0.0,
+        seed: u64 = 5,
+    ) -> void:
+        let (first, last) = self.span(at, decay)
+        if last <= first:
+            return
+        # The loop is the delay, half a sample of averaging and the
+        # all-pass's fraction.
+        period := self.rate / frequency
+        let size = usize((period - 0.5).floor())
+        let fraction = period - 0.5 - f64(size)
+        if fraction < 0.1:
+            size -= 1
+            fraction += 1.0
+        c := (1.0 - fraction) / (1.0 + fraction)
+        loss := 10.0 ** (-3.0 / (decay * frequency))
+        # The excitation: noise through a one-pole low pass.
+        smooth := 1.0 - bright.max(0.02).min(1.0)
+        let mut line: List[f64] = []
+        let lp = 0.0
+        for k in 0..size:
+            n := hash(seed, u64(k)) * 2.0 - 1.0
+            lp = n + smooth * (lp - n)
+            line.push(lp)
+        # Remove the burst's offset, so the string doesn't thump.
+        let mean = 0.0
+        for v in line:
+            mean += v
+        mean = mean / f64(size)
+        for v in &mut line:
+            *v -= mean
+        let (lg, rg) = balance(pan)
+        let at_line = 0
+        let previous = 0.0
+        let ap_in = 0.0
+        let ap_out = 0.0
+        fade := 0.01 * self.rate
+        for i in first..last:
+            y := line[at_line]
+            averaged := 0.5 * (y + previous)
+            previous = y
+            out := c * averaged + ap_in - c * ap_out
+            ap_in = averaged
+            ap_out = out
+            line[at_line] = out * loss
+            at_line += 1
+            if at_line == size:
+                at_line = 0
+            tail := (f64(last - i) / fade).min(1.0)
+            s := y * gain * tail
+            self.left[i] += s * lg
+            self.right[i] += s * rg
+
+    ## A bell or glass tone: four inharmonic sine partials, the higher
+    ## dying faster, over `decay` seconds (to -60 dB).
+    pub fn bell(
+        &mut self,
+        at: f64,
+        frequency: f64,
+        gain: f64,
+        decay: f64 = 2.0,
+        pan: f64 = 0.0,
+    ) -> void:
+        let (first, last) = self.span(at, decay)
+        ratios := [1.0, 2.76, 5.4, 8.93]
+        levels := [1.0, 0.45, 0.22, 0.1]
+        let (lg, rg) = balance(pan)
+        origin := at * self.rate
+        for p in 0..4:
+            w := TAU * frequency * ratios[p] / self.rate
+            # 60 dB over `decay`, faster for higher partials: a decaying
+            # phasor, turned by one complex multiply a sample.
+            fall := (-6.9 / (decay / ratios[p].sqrt()) / self.rate).exp()
+            let (cr, ci) = (fall * w.cos(), fall * w.sin())
+            let (re, im) = (1.0, 0.0)
+            for i in first..last:
+                k := f64(i) - origin
+                attack := (k / 96.0).min(1.0)
+                v := im * levels[p] * gain * attack
+                self.left[i] += v * lg
+                self.right[i] += v * rg
+                nr := re * cr - im * ci
+                im = re * ci + im * cr
+                re = nr
+
+    ## Noise swept up through a band pass from `low` to `high` Hz over
+    ## `length` seconds, growing to full at the end: a riser into a cut.
+    ## Each channel has its own noise, so it's wide.
+    pub fn sweep(
+        &mut self,
+        at: f64,
+        length: f64,
+        gain: f64,
+        low: f64 = 300.0,
+        high: f64 = 8000.0,
+        seed: u64 = 11,
+    ) -> void:
+        let (first, last) = self.span(at, length)
+        let mut fl = Svf::new(low, self.rate, q=2.0)
+        let mut fr = Svf::new(low, self.rate, q=2.0)
+        origin := at * self.rate
+        for i in first..last:
+            u := ((f64(i) - origin) / (length * self.rate)).max(0.0).min(1.0)
+            if (i - first) % 32 == 0:
+                f := low * (high / low) ** u
+                fl.tune(f, self.rate, q=2.0)
+                fr.tune(f, self.rate, q=2.0)
+            env := u * u * gain
+            self.left[i] += fl.band(hash(seed, u64(i)) * 2.0 - 1.0) * env
+            self.right[i] += fr.band(hash(seed + 1, u64(i)) * 2.0 - 1.0) * env
+
+    ## The loudest sample of either channel.
+    pub fn peak(&self) -> f64:
+        let top = 0.0
+        for i in 0..self.len():
+            top = top.max(self.left[i].abs()).max(self.right[i].abs())
+        top
+
+    ## The samples scaled so the loudest is `peak` (0 to 1), as an audio
+    ## clip of 16-bit stereo WAV named `name`.
+    pub fn clip(&self, name: string, peak: f64 = 0.89) -> AudioClip:
+        top := self.peak()
+        scale := if top > 0.0: peak / top * 32767.0 else: 32767.0
+        let mut data: List[u8] = [for _ in 0..(self.len() * 4) => 0u8]
+        for i in 0..self.len():
+            l := u16_of(self.left[i] * scale)
+            r := u16_of(self.right[i] * scale)
+            k := i * 4
+            data[k] = u8(l & 255)
+            data[k + 1] = u8(l >> 8)
+            data[k + 2] = u8(r & 255)
+            data[k + 3] = u8(r >> 8)
+        bytes := Pcm { rate: u32(self.rate), channels: 2, data }.encode()
+        AudioClip { bytes, provenance: Provenance { source: name, hash: sha256(bytes).to_hex() } }
+
+    ## The two channels averaged, as f32, for analysis.
+    pub fn mono(&self) -> List[f32]:
+        [for i in 0..self.len() => f32(0.5 * (self.left[i] + self.right[i]))]
+
+## A state-variable filter (Simper's trapezoidal SVF): one state gives
+## low, band and high pass, and it stays stable while its cutoff moves,
+## so it can be swept every few samples. `q` 0.707 is flat; higher rings.
+pub struct Svf:
+    a1: f64 = 0.0
+    a2: f64 = 0.0
+    a3: f64 = 0.0
+    k: f64 = 1.414
+    ic1: f64 = 0.0
+    ic2: f64 = 0.0
+
+impl Svf:
+    pub fn new(cutoff: f64, rate: f64, q: f64 = 0.707) -> Svf:
+        let mut f = Svf {}
+        f.tune(cutoff, rate, q=q)
+        f
+
+    ## A new cutoff and `q`, keeping the state.
+    pub fn tune(&mut self, cutoff: f64, rate: f64, q: f64 = 0.707) -> void:
+        g := (3.141592653589793 * cutoff.max(10.0).min(rate * 0.49) / rate).tan()
+        self.k = 1.0 / q
+        self.a1 = 1.0 / (1.0 + g * (g + self.k))
+        self.a2 = g * self.a1
+        self.a3 = g * self.a2
+
+    fn step(&mut self, x: f64) -> (f64, f64):
+        v3 := x - self.ic2
+        v1 := self.a1 * self.ic1 + self.a2 * v3
+        v2 := self.ic2 + self.a2 * self.ic1 + self.a3 * v3
+        self.ic1 = 2.0 * v1 - self.ic1
+        self.ic2 = 2.0 * v2 - self.ic2
+        (v1, v2)
+
+    ## The next sample through the low pass.
+    pub fn low(&mut self, x: f64) -> f64:
+        self.step(x)._1
+
+    ## The next sample through the band pass.
+    pub fn band(&mut self, x: f64) -> f64:
+        self.step(x)._0
+
+    ## The next sample through the high pass.
+    pub fn high(&mut self, x: f64) -> f64:
+        let (b, l) = self.step(x)
+        x - self.k * b - l
+
+## Equal-power gains for `pan` from -1 to 1, both 1 in the centre.
+pub fn balance(pan: f64) -> (f64, f64):
+    if pan == 0.0:
+        return (1.0, 1.0)
+    a := (pan.max(-1.0).min(1.0) + 1.0) * 0.25 * 3.141592653589793
+    (a.cos() * 1.4142135623730951, a.sin() * 1.4142135623730951)
+
+## A linear attack from 0 and release to 0 at `length`, 1 between.
+fn envelope(t: f64, length: f64, attack: f64, release: f64) -> f64:
+    rise := if attack > 0.0: (t / attack).min(1.0) else: 1.0
+    fall := if release > 0.0: ((length - t) / release).min(1.0).max(0.0) else: 1.0
+    rise * fall
+
+## A sample as 16-bit two's complement, rounded and held in range.
+fn u16_of(value: f64) -> i64:
+    v := i64(value.round().max(-32768.0).min(32767.0))
+    if v < 0: v + 65536 else: v
+
 ## A note's frequency: MIDI note numbers, 69 is A 440 Hz.
 pub fn midi(note: i64) -> f64:
     440.0 * 2.0 ** (f64(note - 69) / 12.0)
@@ -146,3 +554,46 @@ tests:
                 top = s.abs()
         assert(top > 0.5)
         assert((midi(81) - 880.0).abs() < 1e-9)
+
+    it("plays a sample on the frame it names, and chokes it without a click"):
+        let mut mix = Stereo::new(1.0, rate=1000.0)
+        click := Sample { rate: 1000.0, left: [1.0, 0.5, 0.25], right: [1.0, 0.5, 0.25] }
+        mix.play(&click, 0.25)
+        assert_equal(mix.left[250], 1.0)
+        assert_equal(mix.right[251], 0.5)
+        assert_equal(mix.left[249], 0.0)
+        long := Sample {
+            rate: 1000.0,
+            left: [for _ in 0..500 => 1.0],
+            right: [for _ in 0..500 => 1.0],
+        }
+        let mut choked = Stereo::new(1.0, rate=1000.0)
+        choked.play(&long, 0.0, length=0.1, fade=0.01)
+        assert_equal(choked.left[50], 1.0)
+        assert(choked.left[99] < 0.2)
+        assert_equal(choked.left[100], 0.0)
+
+    it("tunes a plucked string to its note"):
+        let mut s = Stereo::new(1.0)
+        s.pluck(0.0, 220.0, 1.0, decay=2.0)
+        # The period is the lag that best repeats the steady part: 48000 /
+        # 220 is 218.2 samples.
+        let best = 0
+        let most = -1.0e9
+        for lag in 150..300:
+            let sum = 0.0
+            for i in 4800..9600:
+                sum += s.left[i] * s.left[i + lag]
+            if sum > most:
+                most = sum
+                best = lag
+        assert_equal(best, 218)
+
+    it("pans at equal power, unity in the centre, and encodes stereo"):
+        let (l, r) = balance(0.0)
+        assert((l - 1.0).abs() < 1e-12 && (r - 1.0).abs() < 1e-12)
+        let (hl, hr) = balance(-1.0)
+        assert(hl > 1.41 && hr.abs() < 1e-12)
+        let mut s = Stereo::new(0.5)
+        s.saws(0.0, 0.5, 220.0, 0.5)
+        assert_equal(s.clip("test").bytes.len(), 44 + 24000 * 4)

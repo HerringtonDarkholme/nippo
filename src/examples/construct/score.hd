@@ -1,10 +1,34 @@
-## The film's score, written in code (design §5.2): 120 BPM, 4/4, in D
-## minor. A rounded kick on every beat, a pad changing every two bars,
-## plucks from the chord, and a riser and crash into every cut. The same
-## event times drive Scene 04's pulses (`pulse`).
+## The film's score (design §5.2): 120 BPM, 4/4, in D minor, written in
+## code and mixed like a produced track, in stereo.
+##
+## Recorded drums, CC0 one-shots in `assets/construct/audio/` (see its
+## `SOURCES.md`), land on sample positions the arrangement computes
+## (`hits`). Synthesized around them (`pkg.synth`, `pkg.audio_fx`): a wide
+## detuned pad through a low pass that opens over the film, a plucked
+## arpeggio through a ping-pong delay, a sub bass ducking under every
+## kick, and a reverb on a send. Every cut lands on an impact, with a
+## reversed cymbal and a noise sweep into it.
+##
+## The arrangement follows the scenes: 01 pad and bells, no drums; 02 a
+## light groove; 03-07 the full groove, a fill before each cut; 08 a
+## breakdown that builds; 09 the drop; 10 the final chord and its tail,
+## silent at 90 s. Scene 05 moves with `pulse`, on a kick every beat.
 
-use pkg.prepare.AudioClip
-use pkg.synth.{Track, midi}
+use pkg.prepare.{AudioClip, PrepareError, Reading}
+use pkg.sample.{Sample, load}
+use pkg.synth.{Stereo, Track, midi}
+use pkg.audio_fx.{
+    duck,
+    duck_track,
+    fade_out,
+    high_pass,
+    low_pass,
+    ping_pong,
+    reverb,
+    saturate,
+    sidechain,
+    soft_clip,
+}
 
 ## Where the ten scenes start, in seconds, on bar lines; the film is
 ## 90 s. A transition runs from each start for `TRANSITION` seconds, the
@@ -14,77 +38,455 @@ pub let LENGTH: f64 = 90.0
 pub let TRANSITION: f64 = 0.6
 pub let BEAT: f64 = 0.5
 
-let TAU: f64 = 6.283185307179586
+## A sixteenth note, the grid every hit sits on.
+pub let STEP: f64 = 0.125
+
+let FOLDER: string = "assets/construct/audio"
+
+## What sounds at a hit.
+@derive(Eq, Debug)
+pub enum HitKind:
+    Kick
+    Clap
+    Snare
+    Hat
+    OpenHat
+    Shaker
+    Rim
+    ## A cut: a long 808 boom and a crash.
+    Impact
+    ## A reversed cymbal from `at` for `length` seconds, peaking on the
+    ## impact at its end.
+    Swell
+
+## One drum or transition hit: when (film seconds), what, how hard (1 is
+## a full hit; the breakdown's last snares go past it), and for how long
+## when it is cut short or swells (0: the whole sample).
+@derive(Eq, Debug)
+pub struct Hit:
+    pub at: f64
+    pub kind: HitKind
+    pub gain: f64 = 1.0
+    pub length: f64 = 0.0
+
+## The recorded one-shots, read once while preparing.
+pub struct Kit:
+    pub kick: Sample
+    pub boom: Sample
+    pub clap: Sample
+    pub snare: Sample
+    pub hat: Sample
+    pub open_hat: Sample
+    pub shaker: Sample
+    pub rim: Sample
+    pub crash: Sample
+
+## Reads the kit from `assets/construct/audio/`, each at 48 kHz and
+## normalized, so the score's gains are the mix.
+pub fn kit!() -> Result[Kit, PrepareError] $ Reading:
+    .Ok(
+        Kit {
+            kick: one!("kick-2-A.wav")?,
+            boom: one!("x0xproc2-kick.wav")?,
+            clap: one!("x0xproc1-clap.wav")?,
+            snare: one!("x0xproc2-snare.wav")?,
+            hat: one!("x0xproc2-hatclsd.wav")?,
+            open_hat: one!("x0xproc1-hatopen.wav")?,
+            shaker: one!("x0xproc2-maracas.wav")?,
+            rim: one!("x0xproc2-rimshot.wav")?,
+            crash: one!("x0xproc2-cymbal.wav")?,
+        },
+    )
+
+fn one!(name: string) -> Result[Sample, PrepareError] $ Reading:
+    .Ok(load!("$FOLDER/$name")?.normalized())
+
+## The score, mixed and encoded: what the film plays.
+pub fn prepare!() -> Result[AudioClip, PrepareError] $ Reading:
+    .Ok(compose(&kit!()?).clip("construct score: written in code, CC0 drums", peak=0.89))
+
+## Which scene plays at `seconds`: an index into `STARTS`.
+pub fn scene_at(seconds: f64) -> usize:
+    let k = 0
+    for i in 0..STARTS.len():
+        if seconds >= STARTS[i]:
+            k = i
+    k
+
+## The first cut after `seconds`, or the end of the film.
+fn next_cut(seconds: f64) -> f64:
+    for s in STARTS:
+        if s > seconds + 1e-9:
+            return s
+    LENGTH
 
 ## The pad's chord (MIDI notes) at `seconds`: four chords, two bars each,
-## resolving to the first for the finale.
+## F - C - Dm - Bb, so the breakdown climbs F, C into the drop on Dm at
+## 72 s; the finale resolves to Dm(add9).
 pub fn chord(seconds: f64) -> List[i64]:
-    if seconds >= STARTS[STARTS.len() - 1]:
+    if seconds >= STARTS[9]:
         return [50, 53, 57, 64]
-    match i64(seconds / 4.0) % 4:
+    match (i64(seconds / 4.0) + 2) % 4:
         0 => [50, 53, 57, 64]
         1 => [46, 50, 53, 57]
         2 => [53, 57, 60, 67]
         _ => [48, 52, 55, 62]
 
-## The kick at `at`: 48 Hz with a falling 64 Hz chirp, phase integrated
-## exactly, an 8 ms attack and a 450 ms cutoff.
-fn kick(track: &mut Track, at: f64, gain: f64) -> void:
-    first := usize(at * track.rate)
-    last := usize((at + 0.45) * track.rate)
-    n := track.samples.len()
-    for i in first..(if last < n: last else: n):
-        a := f64(i - first) / track.rate
-        phase := TAU * (48.0 * a + 1.6 * (1.0 - (-a / 0.025).exp()))
-        attack := (a / 0.008).min(1.0)
-        # A 20 ms fade into the cutoff, so it never clicks.
-        tail := ((0.45 - a) / 0.02).min(1.0)
-        track.samples[i] += gain * 0.45 * (-a / 0.12).exp() * attack * tail * phase.sin()
-
-## The score as written: a mono track before normalization.
-pub fn compose() -> Track:
-    let mut t = Track::new(LENGTH)
-    # A kick on every beat, 116 of them.
-    for k in 0..usize(LENGTH / BEAT):
-        kick(&mut t, f64(k) * BEAT, 1.0)
-    # The pad: each chord from its start, attack 500 ms, held 4 s and
-    # ringing 800 ms past the next chord's start, which covers the 400 ms
-    # crossfade.
-    let start = 0.0
-    while start < LENGTH:
-        # Two bars a chord; the last chord lands on the finale's cut and
-        # holds to the end.
-        last := STARTS[STARTS.len() - 1]
-        held := if start >= last: LENGTH - start else: (last - start).min(4.0)
-        for note in chord(start):
-            t.tone(start, held + 0.8, midi(note), 0.028, attack=0.5, decay=6.0, harmonics=3, detune=0.003)
-        start += held
-    # Plucks: the chord's notes 0, 2, 1, 3 an octave up, at 0, 750, 1000
-    # and 1750 ms into every bar.
-    offsets := [0.0, 0.75, 1.0, 1.75]
-    order := [0, 2, 1, 3]
-    for bar in 0..usize(LENGTH / (4.0 * BEAT)):
-        at := f64(bar) * 2.0
-        notes := chord(at)
-        for k in 0..4:
-            t.tone(at + offsets[k], 0.9, midi(notes[order[k]] + 12), 0.05, attack=0.005, decay=0.35, harmonics=2)
-    # A riser into every cut and a crash on it; the finale's 3 dB louder.
+## The drum and transition hits of the whole film in time order: what
+## the mix plays, and what visuals can sync to.
+pub fn hits() -> List[Hit]:
+    let mut out: List[Hit] = []
+    for step in 0..usize(LENGTH / STEP):
+        t := f64(step) * STEP
+        groove(&mut out, t, step % 16)
+    # Every cut: an impact, with a reversed cymbal swelling into it.
     for k in 1..STARTS.len():
         cut := STARTS[k]
-        t.riser(cut - 1.0, 1.0, gain=0.08, seed=u64(40 + k))
-        crash := if k == 8: 0.2 * 1.4125 else: 0.2
-        t.noise(cut, 0.45, crash, u64(70 + k), bright=0.6)
-    # The last half second fades the mix to silence.
-    rate := t.rate
-    fade_from := usize((LENGTH - 0.5) * rate)
-    for i in fade_from..t.samples.len():
-        t.samples[i] *= (LENGTH - f64(i) / rate) / 0.5
-    t
+        big := k == 8 || k == 9
+        swell := if big: 2.0 else if k == 1: 1.5 else: 1.0
+        out.push(Hit { at: cut - swell, kind: .Swell, gain: if big: 0.8 else: 0.6, length: swell })
+        out.push(Hit { at: cut, kind: .Impact, gain: if big: 1.0 else: 0.75 })
+    out.sort_by(fn(a, b): a.at.total_cmp(b.at))
+    out
 
-pub fn score() -> AudioClip:
-    compose().clip("construct score: written in code", peak=0.89)
+## The drums on sixteenth `s` of its bar at `t`, by scene: 02 a light
+## groove, 03-07 and 09 the full one with each scene's own percussion,
+## a fill into every cut, and 08's snare build into the drop.
+fn groove(out: &mut List[Hit], t: f64, s: usize) -> void:
+    k := scene_at(t)
+    cut := next_cut(t)
+    to_cut := cut - t
+    full := (k >= 2 && k <= 6) || k == 8
+    light := k == 1
+    bar := usize((t - STARTS[k] + 1e-9) / 2.0)
+    last_bar := to_cut <= 2.0 + 1e-9
+    # A small random lift, the same every render.
+    lift := 0.9 + 0.1 * hash(u64(t * 8.0 + 0.5))
+    if full || light:
+        # The kick on every beat, resting on the last beat before the
+        # cuts that open a new section (28, 56, 64, 82).
+        rests := to_cut <= BEAT + 1e-9 && (cut == 28.0 || cut == 56.0 || cut == 64.0 || cut == 82.0)
+        if s % 4 == 0 && !rests:
+            out.push(Hit { at: t, kind: .Kick, gain: if light: 0.8 else: 1.0 })
+    if light:
+        if s % 4 == 2:
+            out.push(Hit { at: t, kind: .Hat, gain: 0.55 * lift })
+        if t >= 10.0 && s % 2 == 1:
+            out.push(
+                Hit { at: t + 0.01, kind: .Shaker, gain: (if s % 4 == 3: 0.35 else: 0.22) * lift }
+            )
+        if last_bar && s == 12:
+            out.push(Hit { at: t, kind: .Clap, gain: 0.7 })
+    if full:
+        if s == 4 || s == 12:
+            out.push(Hit { at: t, kind: .Clap, gain: 1.0 })
+            if k == 8:
+                out.push(Hit { at: t, kind: .Snare, gain: 0.55 })
+        if s % 4 == 2:
+            # Open on the off-beat, choked before the next kick.
+            out.push(Hit { at: t, kind: .OpenHat, gain: 0.8 * lift, length: 0.22 })
+        else if k == 8 || k == 5 || s % 2 == 0:
+            out.push(Hit { at: t, kind: .Hat, gain: (if s % 2 == 0: 0.6 else: 0.38) * lift })
+        if k == 4 || k == 5 || k == 8:
+            out.push(
+                Hit {
+                    at: t + (if s % 2 == 1: 0.01 else: 0.0),
+                    kind: .Shaker,
+                    gain: (if s % 4 == 3: 0.4 else: 0.25) * lift
+                }
+            )
+        rims := match k:
+            3 => s == 3 || s == 11
+            5 => s == 3 || s == 6 || s == 11 || s == 14
+            8 => s == 3 || s == 10
+            _ => false
+        if rims:
+            out.push(Hit { at: t, kind: .Rim, gain: 0.7 * lift })
+        if last_bar && to_cut <= 1.0 + 1e-9:
+            # The fill: sixteenth snares rising over the last two beats.
+            u := 1.0 - to_cut
+            out.push(Hit { at: t, kind: .Snare, gain: 0.35 + 0.55 * u })
+        else if bar % 4 == 3 && s >= 13:
+            # A pickup closing each four-bar phrase.
+            out.push(Hit { at: t, kind: .Rim, gain: 0.5 + 0.15 * f64(s - 13) })
+    if k == 7:
+        # The breakdown: no kick; hats from its third bar, and a snare
+        # build doubling its rate each bar to the drop.
+        if bar >= 2 && s % 4 == 2:
+            out.push(Hit { at: t, kind: .Hat, gain: 0.45 * lift })
+        build := t - 66.0
+        rate := if build < 0.0: 0 else if build < 2.0: 4 else if build < 4.0: 2 else: 1
+        if rate > 0 && s % rate == 0:
+            u := build / 6.0
+            out.push(Hit { at: t, kind: .Snare, gain: 0.4 + 0.9 * u * u })
+            if build >= 5.0:
+                # Thirty-seconds in the last bar.
+                out.push(Hit { at: t + STEP / 2.0, kind: .Snare, gain: 0.4 + 0.9 * u * u })
 
-## How hard the latest kick hits at `ms` since it (design §4, Scene 04):
+## The times of every kick and impact: what the sidechain ducks under.
+pub fn kicks() -> List[f64]:
+    let mut out: List[f64] = []
+    for h in hits():
+        if h.kind == .Kick || h.kind == .Impact:
+            if out.is_empty() || h.at - out[out.len() - 1] > 0.01:
+                out.push(h.at)
+    out
+
+## The mix: pad, plucks and bells, bass, drums and impacts, a reverb send,
+## then a soft clipper on the master and a fade to silence at 90 s.
+pub fn compose(kit: &Kit) -> Stereo:
+    let mut master = Stereo::new(LENGTH)
+    let mut send = Stereo::new(LENGTH)
+    let mut bus = Stereo::new(LENGTH)
+    # One sidechain curve from every kick and impact, for every bus.
+    pump := sidechain(LENGTH, master.rate, &kicks(), release=0.22)
+    # The pad: each chord's notes as three detuned saws, wide, through a
+    # low pass that opens with the film.
+    pad(&mut bus)
+    low_pass(&mut bus, pad_cutoff, q=0.8)
+    high_pass(&mut bus, 140.0)
+    duck(&mut bus, &pump, 0.35)
+    master.mix(&bus, gain=1.0)
+    # The finale's chord rings into a long tail.
+    for i in 0..send.len():
+        g := if f64(i) / send.rate >= STARTS[9]: 0.7 else: 0.25
+        send.left[i] += bus.left[i] * g
+        send.right[i] += bus.right[i] * g
+    # Plucks and bells, echoing left and right on the dotted eighth.
+    bus.clear()
+    arpeggio(&mut bus)
+    ping_pong(&mut bus, 0.375, feedback=0.42, mix=0.32, tone=3200.0)
+    duck(&mut bus, &pump, 0.2)
+    master.mix(&bus, gain=1.0)
+    send.mix(&bus, gain=0.4)
+    # The bass, centred, ducking hard under every kick.
+    let mut low = bass()
+    saturate(&mut low, 2.5)
+    duck_track(&mut low, &pump, 0.85)
+    master.add(&low, gain=0.17)
+    # Drums, impacts and sweeps.
+    drums(&mut master, &mut send, kit)
+    reverb(&mut send, decay=3.2, size=1.1, damping=0.45, predelay=0.025)
+    master.mix(&send, gain=0.8)
+    soft_clip(&mut master, drive=1.25, knee=0.6)
+    fade_out(&mut master, LENGTH - 1.2, LENGTH)
+    master
+
+## The pad's cutoff in Hz at `t`: closed in the intro and opening, moving
+## slowly through the groove, swept wide over the breakdown, open for
+## the drop, closing on the final chord.
+fn pad_cutoff(t: f64) -> f64:
+    if t < 6.0:
+        return 500.0 * (1800.0 / 500.0) ** (t / 6.0)
+    if t < 18.0:
+        return 1800.0 + 800.0 * (t - 6.0) / 12.0
+    if t < 64.0:
+        return 3500.0 + 800.0 * (6.283185307179586 * (t - 18.0) / 16.0).sin()
+    if t < 72.0:
+        return 700.0 * 11.0 ** ((t - 64.0) / 8.0)
+    if t < 82.0:
+        return 6500.0
+    6500.0 * (1200.0 / 6500.0) ** ((t - 82.0) / 8.0).min(1.0)
+
+## The pad: each two-bar chord fading in over 1.2 s (3 s for the first)
+## and ringing 1.5 s into the next; the finale's chord holds to 88.5 s.
+## A chord that comes back is placed again, not rendered again.
+fn pad(bus: &mut Stereo) -> void:
+    let mut rendered: List[(List[i64], f64, f64, Stereo)] = []
+    let start = 0.0
+    while start < STARTS[9]:
+        # Two bars a chord; the finale's lands on its cut.
+        next := (start + 4.0 - start % 4.0).min(STARTS[9])
+        length := next - start + 1.5
+        attack := if start == 0.0: 3.0 else: 1.2
+        notes := chord(start)
+        found := rendered.find(fn(r): r._0 == notes && r._1 == length && r._2 == attack)
+        let .Some(entry) = found else:
+            let mut one = Stereo::new(length)
+            for (i, note) in notes.iter().enumerate():
+                one.saws(
+                    0.0,
+                    length,
+                    midi(note),
+                    0.12,
+                    voices=3,
+                    detune=0.22,
+                    width=0.9,
+                    attack=attack,
+                    release=1.5,
+                    seed=u64(i * 7 + 3),
+                )
+            bus.mix(&one, at=start)
+            rendered.push((notes, length, attack, one))
+            start = next
+            continue
+        bus.mix(&entry._3, at=start)
+        start = next
+    # The final chord, and its root an octave down, ringing to 88.5 s.
+    last := STARTS[9]
+    notes := chord(last)
+    for (i, note) in notes.iter().enumerate():
+        bus.saws(
+            last,
+            88.5 - last,
+            midi(note),
+            0.12,
+            voices=3,
+            detune=0.22,
+            width=0.9,
+            attack=1.2,
+            release=1.5,
+            seed=u64(i * 7 + 3),
+        )
+    bus.saws(
+        last,
+        88.5 - last,
+        midi(notes[0] - 12),
+        0.06,
+        voices=3,
+        detune=0.15,
+        width=0.5,
+        attack=0.8,
+        release=2.5,
+        seed=91,
+    )
+
+## Plucks and bells by scene: bells over the intro's pad, eighths in 02,
+## sixteenths through the groove and the drop, slow eighths through the
+## breakdown, and the final chord falling into the finale.
+fn arpeggio(bus: &mut Stereo) -> void:
+    # The intro's shimmer: bells two octaves up, every dotted quarter.
+    let t = 1.5
+    let n = 0
+    while t < STARTS[1]:
+        notes := chord(t)
+        order := [0, 2, 3, 1]
+        bus.bell(
+            t,
+            midi(notes[order[n % 4]] + 24),
+            0.08 + 0.04 * t / 6.0,
+            decay=2.8,
+            pan=if n % 2 == 0: -0.6 else: 0.6
+        )
+        t += 0.75
+        n += 1
+    patterns := [[0, 1, 2, 3, 2, 1, 2, 3], [0, 2, 1, 3, 2, 3, 1, 2], [3, 2, 1, 0, 1, 2, 0, 1]]
+    for step in 0..usize(STARTS[9] / STEP):
+        t := f64(step) * STEP
+        k := scene_at(t)
+        if k == 0:
+            continue
+        sixteenths := (k >= 2 && k <= 6) || k == 8
+        if !sixteenths && step % 2 == 1:
+            continue
+        notes := chord(t)
+        pattern := patterns[k % 3]
+        index := pattern[(step / (if sixteenths: 1 else: 2)) % 8]
+        # Up an octave on the second half of each bar.
+        octave := if step % 16 >= 8 && sixteenths: 24 else: 12
+        note := notes[index] + octave
+        let (gain, bright, decay) = match k:
+            1 => (0.4, 0.5, 0.7)
+            7 => (0.35 + 0.2 * (t - 64.0) / 8.0, 0.4 + 0.4 * (t - 64.0) / 8.0, 0.9)
+            8 => (0.55, 0.8, 0.45)
+            _ => (0.45, 0.7, 0.5)
+        accent := if step % 4 == 0: 1.0 else: 0.75
+        pan := if step % 2 == 0: -0.35 else: 0.35
+        bus.pluck(
+            t,
+            midi(note),
+            gain * accent,
+            decay=decay,
+            bright=bright,
+            pan=pan,
+            seed=u64(step + 17),
+        )
+    # The finale: the chord falling, slowing, and a last bell.
+    final := chord(STARTS[9])
+    times := [0.0, 0.375, 0.75, 1.25, 2.0, 3.0]
+    for i in 0..times.len():
+        note := final[3 - i % 4] + (if i < 4: 24 else: 12)
+        bus.pluck(
+            STARTS[9] + times[i],
+            midi(note),
+            0.22 - 0.02 * f64(i),
+            decay=2.2,
+            bright=0.5,
+            pan=if i % 2 == 0: -0.4 else: 0.4,
+            seed=u64(300 + i),
+        )
+    bus.bell(STARTS[9], midi(final[0] + 36), 0.07, decay=5.0)
+
+## The bass: a sub on each chord's root through the groove and the drop,
+## with saw-ish off-beat stabs an octave up in the drop, and the finale's
+## low D. Mono, centred.
+fn bass() -> Track:
+    let mut low = Track::new(LENGTH)
+    let t = STARTS[1]
+    while t < LENGTH:
+        k := scene_at(t)
+        next := (t + 4.0 - t % 4.0).min(next_cut(t))
+        if k == 9:
+            low.sine(t, 6.5, midi(chord(t)[0] - 12), 0.8, attack=0.02, release=4.0)
+            break
+        if k != 7:
+            root := chord(t)[0] - 12
+            gain := if k == 1: 0.55 else: 0.8
+            low.sine(t, next - t, midi(root), gain, attack=0.02, release=0.04)
+            if k == 8:
+                let s = t + 0.25
+                while s < next:
+                    low.tone(s, 0.16, midi(root + 12), 0.25, attack=0.004, decay=0.08, harmonics=6)
+                    s += 0.5
+        t = next
+    low
+
+## The drums and the transitions into the mix, with claps, snares and
+## impacts also into the reverb send; a noise sweep under each swell.
+fn drums(master: &mut Stereo, send: &mut Stereo, kit: &Kit) -> void:
+    reversed := kit.crash.reversed()
+    for h in hits():
+        g := h.gain
+        match h.kind:
+            .Kick => master.play(&kit.kick, h.at, gain=0.6 * g, length=0.48, fade=0.03)
+            .Clap =>
+                master.play(&kit.clap, h.at, gain=0.6 * g)
+                send.play(&kit.clap, h.at, gain=0.35 * g)
+            .Snare =>
+                master.play(&kit.snare, h.at, gain=0.42 * g)
+                send.play(&kit.snare, h.at, gain=0.2 * g)
+            .Hat => master.play(&kit.hat, h.at, gain=0.55 * g, pan=0.25)
+            .OpenHat =>
+                master.play(
+                    &kit.open_hat,
+                    h.at,
+                    gain=0.45 * g,
+                    pan=-0.2,
+                    length=h.length,
+                    fade=0.04,
+                )
+            .Shaker => master.play(&kit.shaker, h.at, gain=0.36 * g, pan=0.45)
+            .Rim =>
+                master.play(&kit.rim, h.at, gain=0.3 * g, pan=-0.4)
+                send.play(&kit.rim, h.at, gain=0.15 * g)
+            .Impact =>
+                master.play(&kit.boom, h.at, gain=0.85 * g, speed=0.9)
+                master.play(&kit.crash, h.at, gain=0.42 * g)
+                send.play(&kit.crash, h.at, gain=0.3 * g)
+                send.play(&kit.boom, h.at, gain=0.15 * g, speed=0.9)
+            .Swell =>
+                # The reversed cymbal's last `length` seconds, so its
+                # onset lands on the cut.
+                from := reversed.seconds() - h.length
+                rise := 0.4 * h.length
+                master.play(&reversed, h.at, gain=0.45 * g, from=from, attack=rise)
+                send.play(&reversed, h.at, gain=0.25 * g, from=from, attack=rise)
+                master.sweep(h.at, h.length, 0.07 * g, seed=u64(h.at * 10.0))
+    # The breakdown's long rise into the drop.
+    master.sweep(64.0, 8.0, 0.16, low=200.0, high=9000.0, seed=640)
+    send.sweep(64.0, 8.0, 0.08, low=200.0, high=9000.0, seed=641)
+
+## How hard the latest kick hits at `ms` since it (design §4, Scene 05):
 ## a fast rise and a 110 ms fall, 1 at its peak.
 pub fn pulse(since: f64) -> f64:
     if since < 0.0:
@@ -92,9 +494,55 @@ pub fn pulse(since: f64) -> f64:
     v := (1.0 - (-since / 8.0).exp()) * (-since / 110.0).exp() / 0.766
     v.max(0.0).min(1.0)
 
+## A uniform number in [0, 1) from `i`.
+fn hash(i: u64) -> f64:
+    let x = i.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(0xBF58476D1CE4E5B9)
+    x = (x ^ (x >> 31)).wrapping_mul(0x94D049BB133111EB)
+    x = x ^ (x >> 29)
+    f64(x >> 11) / 9007199254740992.0
+
 tests:
-    it("is the film's length at 48 kHz"):
-        assert_equal(compose().samples.len(), usize(LENGTH * 48000.0))
+    it("kicks on every beat while Scene 05 plays"):
+        all := hits()
+        for b in 0..16:
+            t := 38.0 + f64(b) * BEAT
+            assert(
+                all.any(fn(h): h.kind == .Kick && (h.at - t).abs() < 1e-9),
+                reason="no kick at $t",
+            )
+
+    it("lands an impact on every cut, with a swell ending on it"):
+        all := hits()
+        for k in 1..STARTS.len():
+            cut := STARTS[k]
+            assert(all.any(fn(h): h.kind == .Impact && h.at == cut))
+            assert(all.any(fn(h): h.kind == .Swell && (h.at + h.length - cut).abs() < 1e-9))
+
+    it("keeps the intro and the finale free of drums, and every hit on the grid"):
+        for h in hits():
+            if h.kind == .Kick || h.kind == .Clap || h.kind == .Hat:
+                assert(h.at >= STARTS[1] && h.at < STARTS[9])
+                steps := h.at / STEP
+                assert((steps - steps.round()).abs() < 1e-9, reason="off the grid at ${h.at}")
+        assert(!hits().any(fn(h): h.kind == .Kick && h.at >= 64.0 && h.at < 72.0))
+
+    it("is the film's length, stereo, at 48 kHz"):
+        quiet := Sample { rate: 48000.0, left: [0.5, 0.25], right: [0.5, 0.25] }
+        kit := Kit {
+            kick: quiet,
+            boom: quiet,
+            clap: quiet,
+            snare: quiet,
+            hat: quiet,
+            open_hat: quiet,
+            shaker: quiet,
+            rim: quiet,
+            crash: quiet,
+        }
+        mix := compose(&kit)
+        assert_equal(mix.len(), usize(LENGTH * 48000.0))
+        assert(mix.peak() <= 1.0)
+        assert(mix.left[mix.len() - 1].abs() < 1e-6)
 
     it("pulses to 1 near 30 ms after a kick and fades by the next"):
         assert(pulse(30.0) > 0.95)
