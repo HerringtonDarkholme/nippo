@@ -48,20 +48,21 @@ Blue and lime are the only chromatic accents. The opening particle gradient uses
 
 ### 2.2 Type
 
-All text uses pinned project copies of Inter and JetBrains Mono. For variable Inter, disable automatic optical sizing and set `opsz=14`; use static weights with matching metrics where available. Disable discretionary ligatures in code and use tabular figures for counters and timers. Tracking is added after kerning.
+All text uses pinned project copies of Figtree (a geometric sans, as the scene designs `scene-*.jpg` set it) and JetBrains Mono. Disable discretionary ligatures in code and use tabular figures for counters and timers. Tracking is added after kerning.
 
 | Role | Family / weight | Size | Tracking | Line height |
 |---|---|---:|---:|---:|
-| Display / result | Inter 600 | 176 px | −7.04 px | 192 px |
-| Headline | Inter 600 | 96 px | −3.84 px | 104 px |
-| Body | Inter 500 | 40 px | −0.8 px | 52 px |
+| Display / result | Figtree 800 | 184 px | −3.7 px | 196 px |
+| Headline | Figtree 800 | 112 px | −1.7 px | 122 px |
+| Tagline | Figtree 700 | 84 px | −0.9 px | 96 px |
+| Body | Figtree 600 | 40 px | 0 px | 52 px |
 | Label | JetBrains Mono 400 | 24 px | 0 px | 32 px |
 | Code | JetBrains Mono 400 | 32 px | 0 px | 44 px |
-| Text-scene override | Inter 600 | 112 px | −4.48 px | 128 px |
+| Text-scene override | Figtree 800 | 112 px | −1.7 px | 128 px |
 | Data-code override | JetBrains Mono 400 | 40 px | 0 px | 56 px |
 | Formula | Typst math, regular | 160 px nominal | Native math spacing | 192 px |
 
-Brand marks are outlined graphic assets. Make the lowercase `nippo` from Inter Black 900, tracking −0.04 em; normalize its tight ink bounds to the stated logo rectangle. Make uppercase `NIPPO` the same way. This explicit normalization is confined to the logo assets; never stretch ordinary copy to fit.
+Brand marks are outlined graphic assets. Make the lowercase `nippo` from Figtree ExtraBold 800, tracking +0.02 em; normalize its tight ink bounds to the stated logo rectangle. Make uppercase `NIPPO` the same way, from Figtree at about 850 and slanted as in `scene-09-finale.jpg`. This explicit normalization is confined to the logo assets; never stretch ordinary copy to fit.
 
 At most three sizes are visible in any frame. The benchmark headline disappears before its 176 px ratio appears. Chart numbers, code, and math in Scene 05 occupy separate moments. Tiny perspective-projected bottle artwork is treated as surface artwork rather than an additional caption.
 
@@ -446,7 +447,7 @@ This deliberate cyclic source starts all three panels on frame 0; the reverse pa
 | 30 | Headline, two lines | `(144,288,804,208)` | Headline, White |
 | 30 | Supporting line | `(144,552,804,104)` | Body, White; one line |
 
-The supporting line is 27 characters and must fit without forced stretching. Use the pinned Inter metrics; its box includes spare line height but does not request a second line.
+The supporting line is 27 characters and must fit without forced stretching. Use the pinned Figtree metrics; its box includes spare line height but does not request a second line.
 
 ### Mesh and camera
 
@@ -463,7 +464,7 @@ Orthographic camera looks along −z with no elevation; vertical span is 1.45 wo
 
 The label must visibly rotate with the bottle. The constant-radius body allows a custom screen-space cylindrical projection without assuming a general imported texture/PBR system. At label height, compute `φ=asin(clamp((screen_x−1386)/(0.24×1080/1.45),−1,1))`. Let `λ=wrap_to_pi(φ−yaw)`. Show the Paper label only when `abs(λ)≤55°` and body height is 0.33…0.57. Use `u=λ/110°+0.5`, `v=1−(height−0.33)/0.24` to sample a prepared vector label whose origin is top-left. Clip to the front visible bottle body and shade with its surface normal. For the object's entrance, subtract its current screen translation before this calculation.
 
-Prepare the label as Paper with centered outlined `nippo`, Inter Black, fitting a 220×64 reference rectangle within a 320×160 label canvas. It is an artwork mask, not a floating caption.
+Prepare the label as Paper with centered outlined `nippo`, Figtree ExtraBold, fitting a 220×64 reference rectangle within a 320×160 label canvas. It is an artwork mask, not a floating caption.
 
 ### Motion timeline
 
@@ -587,7 +588,7 @@ The two feature lines belong to the sculpture hold. The final explanatory line b
 | 30 | Final tagline | `(144,688,1400,52)` | Body, White |
 | 30 | Final explanatory line | `(144,928,1632,32)` | Label, Muted on ink |
 
-Build NIPPO from outlined Inter Black, normalized to a front face 1344×320. Extrusion depth is 76 px; bevel width 8 px with two bevel segments inset into that silhouette. Use the same simple key/fill/rim lighting as Scene 07, with White front faces and Blue side faces. The orthographic camera has a fixed scale of 1 pixel per model unit. The pivot is the front face's center; its coordinates span x=−672…672, y=−160…160, z=0, with extrusion toward z=−76. Model y points up. Apply yaw around y, then pitch around x, then screen-clockwise roll; in column-vector notation use `Rz(−roll) Rx(pitch) Ry(yaw)`. Project with `screen_x=center_x+scale×x`, `screen_y=center_y−scale×y`. The table rectangle is a conservative allocation rather than an exact-fit camera target. During the swing, the full visible wordmark stays within `(192,144,1536,544)`, comfortably inside title safe. The apparent entrance is an edge-on rotation from a smaller pose, not a flight through the frame edge.
+Build NIPPO from outlined Figtree (about 850, slanted), normalized to a front face 1344×320. Extrusion depth is 76 px; bevel width 8 px with two bevel segments inset into that silhouette. Use the same simple key/fill/rim lighting as Scene 07, with White front faces and Blue side faces. The orthographic camera has a fixed scale of 1 pixel per model unit. The pivot is the front face's center; its coordinates span x=−672…672, y=−160…160, z=0, with extrusion toward z=−76. Model y points up. Apply yaw around y, then pitch around x, then screen-clockwise roll; in column-vector notation use `Rz(−roll) Rx(pitch) Ry(yaw)`. Project with `screen_x=center_x+scale×x`, `screen_y=center_y−scale×y`. The table rectangle is a conservative allocation rather than an exact-fit camera target. During the swing, the full visible wordmark stays within `(192,144,1536,544)`, comfortably inside title safe. The apparent entrance is an edge-on rotation from a smaller pose, not a flight through the frame edge.
 
 Swing keyframes, with screen-positive rotation clockwise:
 
@@ -665,7 +666,7 @@ The score event table is authored in code and prepared alongside the visual asse
 
 ### Prepared assets
 
-1. Pinned Inter and JetBrains Mono files; outlined lowercase and uppercase wordmarks.
+1. Pinned Figtree, Inter and JetBrains Mono files; outlined lowercase and uppercase wordmarks.
 2. Scene 01 glyph mask and exactly 3,000 immutable target/path records.
 3. The shared shader fields, rounded-rectangle SDF, and word-morph distance masks.
 4. Typst equation outlines.

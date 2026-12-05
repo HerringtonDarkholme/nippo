@@ -15,7 +15,7 @@ use pkg.node.{Build, Node, add, group, path, stroke}
 use pkg.prepare.Preparing
 use pkg.resolve.Resolver
 use pkg.solid.{contours, lathe}
-use pkg.style.{MONO, SANS, Paint, Stop, StrokeStyle}
+use pkg.style.{MONO, Paint, Stop, StrokeStyle}
 use pkg.examples.construct.kit
 
 # Where the model's base projects, and pixels per world unit (a vertical
@@ -112,7 +112,7 @@ fn unit(x: f64, y: f64) -> Point:
 ## The label's signed-distance grid, row by row from the top left, in
 ## label pixels.
 fn label_grid!() -> Result[List[f32], PrepareError] $ Preparing:
-    word := Node::text("nippo", size=200.0, weight=900.0, font=SANS, tracking=-8.0)
+    word := Node::text("nippo", size=200.0, weight=800.0, font=kit.DISPLAY, tracking=4.0)
     let mut resolver = Resolver::new()
     shapes := match resolver.shapes(&word):
         .Ok(s) => s
