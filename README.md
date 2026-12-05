@@ -74,7 +74,7 @@ Projects worth starting with:
 ## Speed
 
 Speed comes first: an effect that costs too much gets a cheaper level or is cut. nippo renders in one
-process at roughly 80–90 frames per second for the 1080p showcase cut on an M3 Max. `bench/race.py`
+process at roughly 160–200 frames per second for the 1080p showcase cut on an M3 Max, waiting mostly on x264. `bench/race.py`
 times nippo against the same film in Remotion with matching encoder settings. A clean, quiet-machine
 result is pending ([#17](https://github.com/HerringtonDarkholme/nippo/issues/17)), and the open speed
 work is tracked in issues [#13](https://github.com/HerringtonDarkholme/nippo/issues/13)–[#16](https://github.com/HerringtonDarkholme/nippo/issues/16).
