@@ -21,7 +21,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 - Code: a lexer, highlighting, morphs by token correspondence, and source focus (`walkthrough`).
 - Narration: recorded speech replayed by hash, voiceovers with cues and word timing, and captions with SRT and WebVTT export (`explainer`). `hd run record_speech` records missing segments: with `ELEVENLABS_API_KEY` set, through ElevenLabs' `with-timestamps` endpoint (`pkg.tts`: character times grouped into words, confidence 1, timing "aligned by ElevenLabs"; `ELEVENLABS_VOICE` picks the voice); otherwise with macOS `say`, with word timing estimated from syllables (confidence 0.6).
 - Backgrounds (aurora, grid), neon titles and lower thirds, keyframed tracks, springs and speed ramps (`social`).
-- Checks: preflight, and every declared check at the first, last and every 8th frame: glyphs, text and captions inside the canvas or safe area, overlap, stable layout, chart labels and domain, morph endpoints and ties, captions covering speech (heard in the audio), asset failures, and identical frames when sampled in another order.
+- Checks: preflight; every pixel kernel and geometry shader used at the key times compiled once, a failure reported with the compiler's message; and every declared check at the first, last and every 8th frame: glyphs, text and captions inside the canvas or safe area, overlap, stable layout, chart labels and domain, morph endpoints and ties, captions covering speech (heard in the audio), asset failures, and identical frames when sampled in another order.
 
 - The integration gate (`gate`): chapter 1's `headline` and chapter 3's `emphasized_headline`, reused with other props and clocks, retimed by a speed ramp and echoed, glow and mask in both orders, a particle assembly from the title's fill, a film finish under captions that stay sharp. Shuffled-order sampling gives identical programs.
 
@@ -56,7 +56,6 @@ Scenes without effects stay within 5% of the vector-only path. Measure preparati
 - `style_words(scale=...)` scales a word about its center without reflow, so a long emphasized word can close the space before it. A spacing-aware emphasis is a recipe to add, not a change to the primitive.
 - `social` is GPU-bound at about 150 fps: its film finish takes the whole portrait frame, aurora included.
 - Depth for geometry, then meshes and product shots.
-- `check` doesn't compile WGSL: a kernel that fails to compile (a reserved word, say) passes `check` and fails at the first render. Compile every distinct kernel during preflight.
 
 ## Milestones
 

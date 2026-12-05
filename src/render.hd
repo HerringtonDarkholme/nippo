@@ -184,6 +184,44 @@ fn geometry_sources(program: &Program) -> List[string]:
     out
 
 ## Compiles complete WGSL; its pipeline id, or the compiler's message.
+## Compiles every kernel and geometry shader the video uses at `times`,
+## as a render would, so a shader that doesn't compile is a finding before
+## any frame is drawn. Each distinct source compiles once.
+pub fn compile_shaders!(video: &Video, times: &List[Time]) -> List[Finding] $ Gpu + Shaper:
+    let mut resolver = Resolver::with_pictures(video.pictures())
+    let mut tried: Map[string, bool] = {}
+    let mut out: List[Finding] = []
+    for t in times:
+        index := video.rate.frames_in(t)
+        node := video.picture.sample(t, .Some(video.rate), index)
+        program := match resolver.resolve(&node, video.background):
+            .Ok(p) => p
+            .Err(_) => continue
+        let mut framed: List[(string, string, string)] = []
+        for wgsl in kernel_sources(&program):
+            framed.push((wgsl, frame(wgsl), "pixel kernel"))
+        for wgsl in geometry_sources(&program):
+            framed.push((wgsl, geometry_frame(wgsl), "geometry shader"))
+        for (wgsl, full, kind) in framed:
+            if tried.contains_key(wgsl):
+                continue
+            _ := tried.insert(wgsl, true)
+            match compile_wgsl(full):
+                .Ok(_) => pass
+                .Err(error) =>
+                    lines := [for line in "$error".split("\n") if line.trim() != "" => line.trim()]
+                    out.push(
+                        Finding {
+                            severity: .Error,
+                            check: "shader compiles",
+                            time: .Some(t),
+                            expected: "the $kind to compile",
+                            actual: lines.join(" "),
+                            fix: "fix the WGSL; line numbers count from the top of the framed source",
+                        },
+                    )
+    out
+
 fn compile_wgsl(wgsl: string) -> Result[u32, RenderError] $ Gpu:
     let mut message: List[u8] = [for _ in 0..8192 => 0u8]
     id := $.use(Gpu).compile(wgsl, &mut message)

@@ -7,12 +7,12 @@ use std.fs.FsRead
 use std.http.Http
 use std.process.ExitCode
 use std.time.Clock
-use pkg.check.verify
+use pkg.check.{key_times, verify}
 use pkg.examples.{find, projects}
 use pkg.native.{Gpu, Media, Output, Shaper}
 use pkg.math.{RetainedMath, Typesetter}
 use pkg.prepare.{AssetRead, FontSet, FsAssets, RecordedSpeech, Speech, register_fonts}
-use pkg.render.{ExportProfile, build_only, render, sheet, still}
+use pkg.render.{ExportProfile, build_only, compile_shaders, render, sheet, still}
 use pkg.time.ms
 use pkg.video.Video
 
@@ -86,7 +86,8 @@ fn run!(
     out := if options.out != "": options.out else: "${options.name}.mp4"
     match options.command:
         "check" =>
-            findings := verify(&video)._0
+            let mut findings = verify(&video)._0
+            findings.extend(compile_shaders!(&video, &key_times(&video)))
             let errors = 0
             for finding in findings:
                 level := match finding.severity:
