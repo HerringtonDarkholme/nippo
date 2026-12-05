@@ -1,0 +1,62 @@
+{
+  "voice": "narrator",
+  "text": "A cache stores the result under a stable key.",
+  "seconds": 2.4231666666666665,
+  "words": [
+    {
+      "text": "A",
+      "start": 0.005916666666666666,
+      "end": 0.1758154761904762,
+      "confidence": 0.6
+    },
+    {
+      "text": "cache",
+      "start": 0.1758154761904762,
+      "end": 0.4670705782312925,
+      "confidence": 0.6
+    },
+    {
+      "text": "stores",
+      "start": 0.4670705782312925,
+      "end": 0.7583256802721088,
+      "confidence": 0.6
+    },
+    {
+      "text": "the",
+      "start": 0.7583256802721088,
+      "end": 0.9282244897959183,
+      "confidence": 0.6
+    },
+    {
+      "text": "result",
+      "start": 0.9282244897959183,
+      "end": 1.2194795918367347,
+      "confidence": 0.6
+    },
+    {
+      "text": "under",
+      "start": 1.2194795918367347,
+      "end": 1.510734693877551,
+      "confidence": 0.6
+    },
+    {
+      "text": "a",
+      "start": 1.510734693877551,
+      "end": 1.6806335034013604,
+      "confidence": 0.6
+    },
+    {
+      "text": "stable",
+      "start": 1.6806335034013604,
+      "end": 1.9718886054421767,
+      "confidence": 0.6
+    },
+    {
+      "text": "key.",
+      "start": 1.9718886054421767,
+      "end": 2.1417874149659863,
+      "confidence": 0.6
+    }
+  ],
+  "timing": "estimated from syllables"
+}

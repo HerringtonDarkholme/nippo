@@ -7,6 +7,7 @@ use pkg.native.Shaper
 use pkg.resolve.{Inspection, Placed, Resolver}
 use pkg.time.Time
 use pkg.video.{Check, Video}
+use pkg.wav.decode as decode_wav
 
 @derive(Eq, Debug)
 pub enum Severity:
@@ -240,6 +241,55 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding]:
                         )
                         break
                     .None => pass
+        .CaptionsInsideSafeArea =>
+            captions := [for s in seen => Inspection {
+                ...s,
+                texts: [for t in s.texts if t.path.starts_with("captions") => t],
+            }]
+            out.extend(texts_inside(&captions, video.target.safe(), "captions inside safe area"))
+        .CaptionsCoverSpeech =>
+            for s in seen:
+                if !speaking(video, s.time):
+                    continue
+                if !s.texts.any(fn(t): t.path.starts_with("captions")):
+                    out.push(
+                        Finding {
+                            severity: .Error,
+                            check: "captions cover speech",
+                            time: .Some(s.time),
+                            expected: "a caption while someone speaks",
+                            actual: "speech with no caption showing",
+                            fix: "name the caption node \"captions\" and give it the voice track's words",
+                        },
+                    )
+                    break
+        .NoSilentAssetFailures =>
+            for track in video.audio:
+                let broken: string? = if track.bytes.is_empty():
+                    .Some("it has no bytes")
+                else if (
+                    track.bytes.len() >= 12
+                    && string::from_utf8(track.bytes.slice(8, 12)).unwrap_or("") == "WAVE"
+                ):
+                    match decode_wav(&track.bytes):
+                        .Ok(_) => .None
+                        .Err(reason) => .Some(reason)
+                else:
+                    .None
+                match broken:
+                    .Some(reason) =>
+                        out.push(
+                            Finding {
+                                severity: .Error,
+                                check: "no silent asset failures",
+                                id: track.provenance.source,
+                                time: .None,
+                                expected: "audio that plays",
+                                actual: reason,
+                                fix: "prepare the asset again",
+                            },
+                        )
+                    .None => pass
         .MorphEndpointsEqualSources(plan) =>
             if !plan.endpoints_match():
                 out.push(
@@ -277,6 +327,30 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding]:
                 },
             )
     out
+
+## Whether any WAV track is loud around `t`: speech, for caption checks.
+fn speaking(video: &Video, t: Time) -> bool:
+    for track in video.audio:
+        let .Ok(pcm) = decode_wav(&track.bytes) else:
+            continue
+        local := (t - track.start).seconds()
+        step := usize(pcm.channels) * 2
+        centre := i64(local * f64(pcm.rate))
+        window := i64(pcm.rate) / 20
+        let sum = 0.0
+        let n = 0
+        let k = centre - window
+        while k < centre + window:
+            if k >= 0 && usize(k) * step + 1 < pcm.data.len():
+                at := usize(k) * step
+                v := i64(pcm.data[at]) | (i64(pcm.data[at + 1]) << 8)
+                x := f64(if v >= 32768: v - 65536 else: v) / 32768.0
+                sum += x * x
+                n += 1
+            k += 1
+        if n > 0 && (sum / f64(n)).sqrt() > 0.02:
+            return true
+    false
 
 ## Each text box outside `area`, once per text.
 fn texts_inside(seen: &List[Inspection], area: Rect, name: string) -> List[Finding]:

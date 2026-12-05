@@ -1,0 +1,134 @@
+## WAV files of 16-bit PCM: enough to join narration segments, put silence
+## between them, and find where speech starts and stops.
+
+## PCM samples and their format.
+@derive(Eq, Debug)
+pub struct Pcm:
+    pub rate: u32
+    pub channels: u32
+    ## Interleaved 16-bit samples, little-endian, as in the file.
+    pub data: List[u8]
+
+impl Pcm:
+    ## How many seconds the samples last.
+    pub fn seconds(&self) -> f64:
+        frame := self.channels * 2
+        if self.rate == 0 || frame == 0:
+            return 0.0
+        f64(self.data.len()) / f64(frame) / f64(self.rate)
+
+    ## The same samples, then `seconds` of silence.
+    pub fn then_silence(self, seconds: f64) -> Pcm:
+        frames := usize(seconds * f64(self.rate))
+        let mut data = self.data
+        data.extend([for _ in 0..(frames * usize(self.channels) * 2) => 0u8])
+        Pcm { ...self, data }
+
+    ## The same samples, then `other`'s, which must share the format.
+    pub fn then(self, other: &Pcm) -> Result[Pcm, string]:
+        if other.rate != self.rate || other.channels != self.channels:
+            return .Err(
+                "audio formats differ: ${self.rate} Hz × ${self.channels} and ${other.rate} Hz × ${other.channels}",
+            )
+        let mut data = self.data
+        data.extend(other.data)
+        .Ok(Pcm { ...self, data })
+
+    ## Where sound louder than `threshold` (0 to 1) starts and stops, in
+    ## seconds; the whole length when it never does.
+    pub fn voiced(&self, threshold: f64) -> (f64, f64):
+        step := usize(self.channels) * 2
+        count := self.data.len() / step
+        limit := i64(threshold * 32767.0)
+        let first: usize? = .None
+        let last = 0
+        for k in 0..count:
+            v := sample(&self.data, k * step)
+            if v > limit || v < -limit:
+                if first.is_none():
+                    first = .Some(k)
+                last = k
+        match first:
+            .Some(f) => (f64(f) / f64(self.rate), f64(last + 1) / f64(self.rate))
+            .None => (0.0, self.seconds())
+
+    ## A WAV file holding the samples.
+    pub fn encode(&self) -> List[u8]:
+        let mut out: List[u8] = []
+        out.extend("RIFF".to_utf8())
+        put32(&mut out, u32(36 + self.data.len()))
+        out.extend("WAVEfmt ".to_utf8())
+        put32(&mut out, 16)
+        put16(&mut out, 1)
+        put16(&mut out, self.channels)
+        put32(&mut out, self.rate)
+        put32(&mut out, self.rate * self.channels * 2)
+        put16(&mut out, self.channels * 2)
+        put16(&mut out, 16)
+        out.extend("data".to_utf8())
+        put32(&mut out, u32(self.data.len()))
+        out.extend(self.data)
+        out
+
+## Reads a WAV file of 16-bit PCM, skipping chunks it doesn't need.
+pub fn decode(bytes: &List[u8]) -> Result[Pcm, string]:
+    if bytes.len() < 12 || tag(bytes, 0) != "RIFF" || tag(bytes, 8) != "WAVE":
+        return .Err("not a WAV file")
+    let rate = 0u32
+    let channels = 0u32
+    let bits = 0u32
+    let at = 12
+    while at + 8 <= bytes.len():
+        name := tag(bytes, at)
+        size := usize(get32(bytes, at + 4))
+        body := at + 8
+        if body + size > bytes.len():
+            return .Err("the \"$name\" chunk runs past the end")
+        if name == "fmt ":
+            if get16(bytes, body) != 1:
+                return .Err("only PCM WAV is supported")
+            channels = get16(bytes, body + 2)
+            rate = get32(bytes, body + 4)
+            bits = get16(bytes, body + 14)
+        else if name == "data":
+            if bits != 16:
+                return .Err("only 16-bit samples are supported, not $bits")
+            return .Ok(Pcm { rate, channels, data: bytes.slice(body, body + size) })
+        at = body + size + size % 2
+    .Err("no data chunk")
+
+fn tag(bytes: &List[u8], at: usize) -> string:
+    string::from_utf8(bytes.slice(at, at + 4)).unwrap_or("")
+
+fn get16(bytes: &List[u8], at: usize) -> u32:
+    u32(bytes[at]) | (u32(bytes[at + 1]) << 8)
+
+fn get32(bytes: &List[u8], at: usize) -> u32:
+    get16(bytes, at) | (get16(bytes, at + 2) << 16)
+
+fn sample(bytes: &List[u8], at: usize) -> i64:
+    v := i64(get16(bytes, at))
+    if v >= 32768: v - 65536 else: v
+
+fn put16(out: &mut List[u8], v: u32):
+    out.push(u8(v & 255))
+    out.push(u8((v >> 8) & 255))
+
+fn put32(out: &mut List[u8], v: u32):
+    put16(out, v & 65535)
+    put16(out, v >> 16)
+
+tests:
+    it("round-trips samples and joins them with silence"):
+        a := Pcm { rate: 100, channels: 1, data: [1, 0, 0, 128] }
+        back := decode(&a.encode())
+        assert_equal(back, .Ok(a))
+        longer := a.then_silence(0.1)
+        assert_equal(longer.data.len(), 4 + 20)
+        assert_equal(longer.seconds(), 0.12)
+
+    it("finds where sound starts and stops"):
+        quiet := [for _ in 0..20 => 0u8]
+        loud := [0u8, 64, 0, 64]
+        pcm := Pcm { rate: 10, channels: 1, data: [quiet..., loud..., quiet...] }
+        assert_equal(pcm.voiced(0.1), (1.0, 1.2))

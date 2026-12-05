@@ -5,9 +5,14 @@
 ## Each outside service is an effect trait: a real provider in `main`, a
 ## recorded fixture in tests.
 
-use std.fs.FsRead
+use std.crypto.sha256.sha256
+use std.encoding.{Deserialize, Serialize}
+use std.encoding.json.decode
+use std.fs.{FsRead, read_bytes}
 use std.http.Http
+use std.path.Path
 use pkg.time.{Span, Time}
+use pkg.wav.{Pcm, decode as decode_wav}
 
 @error
 @derive(Eq, Debug)
@@ -42,7 +47,9 @@ pub struct FsAssets:
 
 impl AssetRead for FsAssets:
     fn read!(&mut self, path: string) -> Result[List[u8], string] $ FsRead:
-        panic("todo")
+        match read_bytes!(Path(self.root).join(path)):
+            .Ok(bytes) => .Ok(bytes)
+            .Err(error) => .Err("$error")
 
 ## Replays speech recorded under `root`, one file per segment text hash.
 ## Tests and offline renders use it; a provider adapter records into it.
@@ -51,7 +58,50 @@ pub struct RecordedSpeech:
 
 impl Speech for RecordedSpeech:
     fn speak!(&mut self, voice: string, text: string) -> Result[Spoken, string] $ Http + FsRead:
-        panic("todo")
+        key := speech_key(voice, text)
+        folder := Path(self.root)
+        missing := "no recording of \"$text\" in ${self.root}; run `hd run record_speech` to record it"
+        let .Ok(json) = read_bytes!(folder.join("$key.json")) else:
+            return .Err(missing)
+        let .Ok(audio) = read_bytes!(folder.join("$key.wav")) else:
+            return .Err(missing)
+        let .Ok(text_json) = string::from_utf8(json) else:
+            return .Err("$key.json isn't UTF-8")
+        recording := match decode::[Recording](text_json):
+            .Ok(r) => r
+            .Err(error) => return .Err("$key.json: $error")
+        .Ok(recording.spoken(audio))
+
+## The file name a recording of `text` in `voice` is kept under.
+pub fn speech_key(voice: string, text: string) -> string:
+    sha256("$voice\n$text".to_utf8()).to_hex().slice(0, 16)
+
+## A recording's timing, kept as JSON beside its WAV file.
+@derive(Eq, Debug, Serialize, Deserialize)
+pub struct Recording:
+    pub voice: string
+    pub text: string
+    pub seconds: f64
+    pub words: List[TimedWord]
+    ## Who timed the words: a provider's alignment, or an estimate.
+    pub timing: string
+
+@derive(Eq, Debug, Serialize, Deserialize)
+pub struct TimedWord:
+    pub text: string
+    pub start: f64
+    pub end: f64
+    pub confidence: f64
+
+impl Recording:
+    pub fn spoken(&self, audio: List[u8]) -> Spoken:
+        words := [for w in self.words => Word {
+            spoken: w.text,
+            display: w.text,
+            span: Span { start: Time::from_seconds(w.start), end: Time::from_seconds(w.end) },
+            confidence: w.confidence,
+        }]
+        Spoken { audio, duration: Time::from_seconds(self.seconds), words }
 
 ## What a speech provider returns.
 @derive(Eq, Debug)
@@ -90,7 +140,15 @@ impl FontSet:
 
 ## The bytes of every face, checked against their hashes.
 pub fn load_fonts!(fonts: FontSet) -> Result[List[List[u8]], PrepareError] $ Reading:
-    panic("todo")
+    let mut out: List[List[u8]] = []
+    for face in fonts.faces:
+        bytes := match $.use(AssetRead).read!(face.path):
+            .Ok(b) => b
+            .Err(reason) => return .Err(.Asset(face.path, reason))
+        if face.hash != "" && sha256(bytes).to_hex() != face.hash:
+            return .Err(.Asset(face.path, "its hash isn't the pinned one; the font changed"))
+        out.push(bytes)
+    .Ok(out)
 
 # ---------------------------------------------------------------- narration
 
@@ -129,7 +187,9 @@ impl VoiceTrack:
     ## The span of segment `id`. Missing ids fail in preparation, so this
     ## lookup only panics on a cue the video never declared.
     pub fn cue(&self, id: string) -> Span:
-        panic("todo")
+        match self.cues.get(id):
+            .Some(span) => span
+            .None => panic("no cue \"$id\": the video asked for a segment it never declared")
     pub fn audio(&self) -> AudioClip:
         self.audio
 
@@ -139,7 +199,51 @@ pub fn voiceover!(
     segments: List[SpeechSegment],
     gap: Time = Time { flicks: 0 },
 ) -> Result[VoiceTrack, PrepareError] $ Speaking:
-    panic("todo")
+    let pcm: Pcm? = .None
+    let mut words: List[Word] = []
+    let mut cues: Map[string, Span] = {}
+    for segment in segments:
+        if cues.contains_key(segment.id):
+            return .Err(.Invalid("two segments are called \"${segment.id}\""))
+        spoken := match $.use(Speech).speak!(voice.name, segment.text):
+            .Ok(s) => s
+            .Err(reason) => return .Err(.Speech(segment.id, reason))
+        part := match decode_wav(&spoken.audio):
+            .Ok(p) => p
+            .Err(reason) => return .Err(.Speech(segment.id, reason))
+        let mut joined = match pcm:
+            .Some(so_far) => so_far.then_silence(gap.seconds())
+            .None => Pcm { rate: part.rate, channels: part.channels, data: [] }
+        offset := Time::from_seconds(joined.seconds())
+        joined = match joined.then(&part):
+            .Ok(p) => p
+            .Err(reason) => return .Err(.Speech(segment.id, reason))
+        for w in spoken.words:
+            words.push(
+                Word {
+                    ...w,
+                    span: Span { start: offset + w.span.start, end: offset + w.span.end },
+                },
+            )
+        cues[segment.id] = Span { start: offset, end: offset + Time::from_seconds(part.seconds()) }
+        pcm = .Some(joined)
+    let .Some(all) = pcm else:
+        return .Err(.Invalid("narration needs at least one segment"))
+    bytes := all.encode()
+    .Ok(
+        VoiceTrack {
+            duration: Time::from_seconds(all.seconds()),
+            words,
+            cues,
+            audio: AudioClip {
+                bytes,
+                provenance: Provenance {
+                    source: "speech:${voice.name}",
+                    hash: sha256(bytes).to_hex(),
+                },
+            },
+        },
+    )
 
 # ---------------------------------------------------------------- audio
 
@@ -161,7 +265,10 @@ impl AudioClip:
         AudioClip { ...self, fade_out: span }
 
 pub fn audio_file!(path: string) -> Result[AudioClip, PrepareError] $ Reading:
-    panic("todo")
+    bytes := match $.use(AssetRead).read!(path):
+        .Ok(b) => b
+        .Err(reason) => return .Err(.Asset(path, reason))
+    .Ok(AudioClip { bytes, provenance: Provenance { source: path, hash: sha256(bytes).to_hex() } })
 
 ## Loudness, beats and an envelope, computed once.
 @derive(Eq, Debug)
@@ -170,8 +277,41 @@ pub struct AudioAnalysis:
     pub hop: Time
     pub onsets: List[Time]
 
+## Reads WAV audio: an RMS envelope every 1024 samples, and onsets where
+## the envelope jumps well above its recent average.
 pub fn analyze_audio!(clip: AudioClip) -> Result[AudioAnalysis, PrepareError]:
-    panic("todo")
+    pcm := match decode_wav(&clip.bytes):
+        .Ok(p) => p
+        .Err(reason) =>
+            return .Err(.Asset(clip.provenance.source, "analysis reads 16-bit WAV: $reason"))
+    hop := 1024
+    step := usize(pcm.channels) * 2
+    count := pcm.data.len() / step
+    let mut rms: List[f32] = []
+    let at = 0
+    while at < count:
+        end := if at + hop < count: at + hop else: count
+        let sum = 0.0
+        for k in at..end:
+            v := f64(sample_at(&pcm.data, k * step)) / 32768.0
+            sum += v * v
+        rms.push(f32((sum / f64(end - at)).sqrt()))
+        at = end
+    hop_time := Time::from_seconds(f64(hop) / f64(pcm.rate))
+    let mut onsets: List[Time] = []
+    let recent = 0.0
+    for (i, value) in rms.iter().enumerate():
+        v := f64(value)
+        if i > 4 && v > 0.02 && v > recent * 1.8:
+            t := Time::from_seconds(f64(i * hop) / f64(pcm.rate))
+            if onsets.is_empty() || (t - onsets[onsets.len() - 1]).seconds() > 0.1:
+                onsets.push(t)
+        recent = recent * 0.8 + v * 0.2
+    .Ok(AudioAnalysis { rms, hop: hop_time, onsets })
+
+fn sample_at(bytes: &List[u8], at: usize) -> i64:
+    v := i64(bytes[at]) | (i64(bytes[at + 1]) << 8)
+    if v >= 32768: v - 65536 else: v
 
 # ---------------------------------------------------------------- validation
 

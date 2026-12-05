@@ -1,0 +1,80 @@
+{
+  "voice": "narrator",
+  "text": "The next request reuses that result. Less work, with the same answer.",
+  "seconds": 4.354166666666667,
+  "words": [
+    {
+      "text": "The",
+      "start": 0.0040416666666666665,
+      "end": 0.22893625621890548,
+      "confidence": 0.6
+    },
+    {
+      "text": "next",
+      "start": 0.22893625621890548,
+      "end": 0.4538308457711443,
+      "confidence": 0.6
+    },
+    {
+      "text": "request",
+      "start": 0.4538308457711443,
+      "end": 0.8393644278606966,
+      "confidence": 0.6
+    },
+    {
+      "text": "reuses",
+      "start": 0.8393644278606966,
+      "end": 1.224898009950249,
+      "confidence": 0.6
+    },
+    {
+      "text": "that",
+      "start": 1.224898009950249,
+      "end": 1.4497925995024876,
+      "confidence": 0.6
+    },
+    {
+      "text": "result.",
+      "start": 1.4497925995024876,
+      "end": 1.8353261815920399,
+      "confidence": 0.6
+    },
+    {
+      "text": "Less",
+      "start": 2.156604166666667,
+      "end": 2.381498756218906,
+      "confidence": 0.6
+    },
+    {
+      "text": "work,",
+      "start": 2.381498756218906,
+      "end": 2.606393345771145,
+      "confidence": 0.6
+    },
+    {
+      "text": "with",
+      "start": 2.767032338308458,
+      "end": 2.991926927860697,
+      "confidence": 0.6
+    },
+    {
+      "text": "the",
+      "start": 2.991926927860697,
+      "end": 3.216821517412936,
+      "confidence": 0.6
+    },
+    {
+      "text": "same",
+      "start": 3.216821517412936,
+      "end": 3.6023550995024882,
+      "confidence": 0.6
+    },
+    {
+      "text": "answer.",
+      "start": 3.6023550995024882,
+      "end": 3.9878886815920405,
+      "confidence": 0.6
+    }
+  ],
+  "timing": "estimated from syllables"
+}

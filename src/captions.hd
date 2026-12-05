@@ -3,9 +3,9 @@
 
 use pkg.geom.Rect
 use pkg.style.Color
-use pkg.node.Node
+use pkg.node.{Node, Select, text}
 use pkg.prepare.Word
-use pkg.time.{Frame, Time}
+use pkg.time.{Frame, Time, now}
 
 ## A versioned caption look.
 @derive(Eq, Debug)
@@ -20,18 +20,165 @@ pub struct CaptionStyle:
     pub dwell: Time
 
 impl CaptionStyle:
+    ## Calm captions under a diagram: two lines, the spoken word in cyan.
     pub fn explainer() -> CaptionStyle:
-        panic("todo")
+        CaptionStyle {
+            size: 40.0,
+            weight: 600.0,
+            color: Color { r: 1.0, g: 1.0, b: 1.0, a: 0.82 },
+            active: Color { r: 0.4, g: 0.91, b: 0.98 },
+            dwell: Time::from_seconds(2.6),
+        }
+    ## Big, short captions for phones: the spoken word in yellow.
     pub fn social() -> CaptionStyle:
-        panic("todo")
+        CaptionStyle {
+            size: 58.0,
+            weight: 800.0,
+            color: Color::white(),
+            active: Color { r: 0.98, g: 0.8, b: 0.08 },
+            dwell: Time::from_seconds(1.4),
+        }
+
+## A run of words shown together, and when.
+@derive(Eq, Debug)
+pub struct Page:
+    pub words: List[Word]
+    pub start: Time
+    pub end: Time
+
+impl Page:
+    pub fn text(&self) -> string:
+        [for w in self.words => w.display].join(" ")
 
 ## The caption showing now, wrapped inside `area`. Lines break at
 ## punctuation and dwell time; words keep their source correspondence.
 pub fn captions(words: List[Word], style: CaptionStyle, area: Rect) -> Node $ Frame:
-    panic("todo")
+    t := now()
+    for page in pages(&words, &style, area.width):
+        if t < page.start || t >= page.end:
+            continue
+        let spoken: usize? = .None
+        for (i, w) in page.words.iter().enumerate():
+            if t >= w.span.start:
+                spoken = .Some(i)
+        let shown = text(
+            page.text(),
+            size=style.size,
+            weight=style.weight,
+            color=style.color,
+            max_width=area.width,
+            max_lines=style.max_lines,
+            align=.Center,
+        )
+        match spoken:
+            .Some(i) => shown = shown.style_words(.Index(i), color=.Some(style.active))
+            .None => pass
+        return shown.center_in(area.width, area.height).translate(area.x, area.y)
+    Node.Empty
+
+## Groups words into pages: a page ends after sentence punctuation, when
+## it has held for `dwell`, or when it would need more than `max_lines`
+## lines of `width`. Each page shows until the next begins, or a little
+## after its last word.
+pub fn pages(words: &List[Word], style: &CaptionStyle, width: f64) -> List[Page]:
+    # A rough line length: an average glyph is about 0.55 em wide.
+    per_line := (width / (style.size * 0.55)).max(8.0)
+    budget := per_line * f64(style.max_lines) * 0.9
+    let mut out: List[Page] = []
+    let mut current: List[Word] = []
+    let chars = 0.0
+    for w in words:
+        length := f64(w.display.chars().count()) + 1.0
+        if !current.is_empty():
+            first := current[0].span.start
+            if chars + length > budget || w.span.end - first > style.dwell:
+                out.push(page_of(current))
+                current = []
+                chars = 0.0
+        current.push(w)
+        chars += length
+        if ends_sentence(w.display):
+            out.push(page_of(current))
+            current = []
+            chars = 0.0
+    if !current.is_empty():
+        out.push(page_of(current))
+    # Each page appears a little before its first word, and holds until
+    # the next starts, or to its last word plus a beat.
+    lead := Time::from_seconds(0.15)
+    for i in 0..out.len():
+        out[i].start = if out[i].start > lead: out[i].start - lead else: Time::zero()
+    for i in 0..out.len():
+        last := out[i].words[out[i].words.len() - 1].span.end + Time::from_seconds(0.4)
+        out[i].end = if i + 1 < out.len(): out[i + 1].start else: last
+    out
+
+fn page_of(words: List[Word]) -> Page:
+    Page { start: words[0].span.start, end: words[words.len() - 1].span.end, words }
+
+fn ends_sentence(word: string) -> bool:
+    match word.chars().last():
+        .Some(c) => c == '.' || c == '?' || c == '!'
+        .None => false
 
 ## The same words as SubRip and WebVTT text, for export beside the video.
 pub fn srt(words: List[Word], style: CaptionStyle) -> string:
-    panic("todo")
+    let mut out: List[string] = []
+    for (i, page) in pages(&words, &style, 1600.0).iter().enumerate():
+        out.push(
+            "${i + 1}\n${stamp(page.start, ",")} --> ${stamp(page.end, ",")}\n${page.text()}\n",
+        )
+    out.join("\n")
+
 pub fn vtt(words: List[Word], style: CaptionStyle) -> string:
-    panic("todo")
+    let mut out: List[string] = ["WEBVTT\n"]
+    for page in pages(&words, &style, 1600.0):
+        out.push("${stamp(page.start, ".")} --> ${stamp(page.end, ".")}\n${page.text()}\n")
+    out.join("\n")
+
+## `hh:mm:ss` and milliseconds after `mark`.
+fn stamp(t: Time, mark: string) -> string:
+    total := i64((t.seconds() * 1000.0).round())
+    ms := total % 1000
+    s := (total / 1000) % 60
+    m := (total / 60000) % 60
+    h := total / 3600000
+    "${pad(h, 2)}:${pad(m, 2)}:${pad(s, 2)}$mark${pad(ms, 3)}"
+
+fn pad(n: i64, width: usize) -> string:
+    let digits = "$n"
+    while digits.len() < width:
+        digits = "0$digits"
+    digits
+
+tests:
+    use pkg.time.{Span, ms}
+
+    fn word(text: string, from: i64, to: i64) -> Word:
+        Word { spoken: text, display: text, span: Span { start: ms(from), end: ms(to) } }
+
+    fn sample() -> List[Word]:
+        [
+            word("A", 0, 200),
+            word("cache", 200, 600),
+            word("helps.", 600, 1000),
+            word("It", 1300, 1500),
+            word("stores", 1500, 1900),
+        ]
+
+    it("breaks pages after sentences and holds each until the next"):
+        found := pages(&sample(), &CaptionStyle::explainer(), 1600.0)
+        assert_equal([for p in found => p.text()], ["A cache helps.", "It stores"])
+        assert_equal(found[0].start, ms(0))
+        assert_equal(found[0].end, ms(1150))
+        assert_equal(found[1].end, ms(2300))
+
+    it("writes SubRip and WebVTT"):
+        assert(
+            srt(sample(), CaptionStyle::explainer())
+                .starts_with("1\n00:00:00,000 --> 00:00:01,150\nA cache helps.\n"),
+        )
+        assert(
+            vtt(sample(), CaptionStyle::explainer())
+                .starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:01.150\n"),
+        )
