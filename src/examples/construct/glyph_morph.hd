@@ -18,7 +18,8 @@ use pkg.resolve.Resolver
 ## (top-left, top-right, bottom-left, bottom-right), then the new field.
 ## `param(0)` the blend, `param(1..3)` the fill (sRGB), `param(4)` the
 ## opacity, `param(5)` the cell size, `param(6)` how much of the material
-## field replaces the fill, `param(7)` the field's time in seconds.
+## field replaces the fill, `param(7)` the field's time in seconds,
+## `param(8)` how soft the edge goes mid-morph, in units.
 pub let MORPH: string = """
 fn vertex(vertex: u32, instance: u32) -> Corner {
     let corner = (quad(vertex) + vec2<f32>(1.0)) * 0.5;
@@ -40,15 +41,18 @@ fn material_field(x: f32, tau: f32) -> vec3<f32> {
 
 fn fragment(c: Corner) -> vec4<f32> {
     // A blur dissolve between the two shapes: each keeps its own glyphs,
-    // its edge softening to 8 px (and swelling 2) mid-morph while the old
+    // its edge softening to `reach` (and swelling a quarter of it)
+    // mid-morph, in proportion to the type, while the old
     // fades out and the new fades in. Blending the distance fields
     // themselves tears words of different lengths into blobs and slivers.
     // Both ends are exact and one pixel sharp.
     let u = clamp(param(0), 0.0, 1.0);
     let middle = sin(3.14159265 * u);
-    let soft = 1.0 + 7.0 * middle;
-    let fading = clamp(0.5 - (c.extra.x - 2.0 * middle) * SCALE / soft, 0.0, 1.0);
-    let arriving = clamp(0.5 - (c.extra.y - 2.0 * middle) * SCALE / soft, 0.0, 1.0);
+    let reach = param(8);
+    let soft = 1.0 + (reach * SCALE - 1.0) * middle;
+    let swell = 0.25 * reach * middle;
+    let fading = clamp(0.5 - (c.extra.x - swell) * SCALE / soft, 0.0, 1.0);
+    let arriving = clamp(0.5 - (c.extra.y - swell) * SCALE / soft, 0.0, 1.0);
     let w = u * u * (3.0 - 2.0 * u);
     let a = mix(fading, arriving, w) * param(4);
     let fill = vec3<f32>(param(1), param(2), param(3));
@@ -64,6 +68,8 @@ pub struct GlyphMorph:
     pub count: usize
     pub cell: f64
     pub bounds: Rect
+    ## How soft the edges go mid-morph, in units.
+    pub reach: f64 = 8.0
 
 impl GlyphMorph:
     ## The morph at `u` (0 the old glyphs, 1 the new; eased by the caller),
@@ -93,7 +99,17 @@ impl GlyphMorph:
             10,
             self.count,
             self.bounds,
-            params=[u, color.r, color.g, color.b, opacity * color.a, self.cell, field, tau],
+            params=[
+                u,
+                color.r,
+                color.g,
+                color.b,
+                opacity * color.a,
+                self.cell,
+                field,
+                tau,
+                self.reach,
+            ],
         )
 
 ## The glyph outlines `node` paints, where it paints them.
@@ -113,21 +129,20 @@ pub fn bounds_of(shapes: &List[Outline]) -> Rect:
             .None => .Some(b)
     out.unwrap_or(Rect {})
 
-# How far past either shape the soft mid-morph edge can reach.
-let REACH: f64 = 8.0
-
 ## Samples both shapes' signed distance fields every `cell` units and keeps
-## the cells either can cover.
+## the cells either can cover. Mid-morph the edges soften to `reach` units:
+## about a twelfth of the type size keeps strokes legible.
 pub fn prepare_glyph_morph(
     before: List[Outline],
     after: List[Outline],
     cell: f64 = 2.0,
+    reach: f64 = 8.0,
 ) -> GlyphMorph:
     old := flatten(&before)
     new := flatten(&after)
     area := bounds_of(&before)
         .union(bounds_of(&after))
-        .grow(3.0 * cell + REACH, 3.0 * cell + REACH, 3.0 * cell + REACH, 3.0 * cell + REACH)
+        .grow(3.0 * cell + reach, 3.0 * cell + reach, 3.0 * cell + reach, 3.0 * cell + reach)
     x0 := (area.x / cell).floor() * cell
     y0 := (area.y / cell).floor() * cell
     nx := usize(((area.x + area.width - x0) / cell).ceil()) + 1
@@ -149,7 +164,7 @@ pub fn prepare_glyph_morph(
             let low = 1.0e9
             for c in corners:
                 low = low.min(a[c]).min(b[c])
-            if low >= 0.75 + REACH:
+            if low >= 0.75 + reach:
                 continue
             data.push(f32(x0 + f64(i) * cell))
             data.push(f32(y0 + f64(j) * cell))
@@ -163,6 +178,7 @@ pub fn prepare_glyph_morph(
         count,
         cell,
         bounds: Rect { x: x0, y: y0, width: f64(nx - 1) * cell, height: f64(ny - 1) * cell },
+        reach,
     }
 
 ## Outlines as straight segments, glyph by glyph: `segments` holds

@@ -1,111 +1,223 @@
-## Scene 05, Data (design spec §4, "05"). Times are milliseconds
-## from the scene's start.
+## Scene 05, Data (design spec §4, "05"; art direction
+## docs/design/showcase/scene-05-data.jpg). Times are milliseconds from
+## the scene's start.
 ##
-## Three demonstrations take turns under one fixed headline: a bar chart
-## with its counter (0–2000), a schematic config whose values morph glyph
-## to glyph while the keys stay put (2000–4000), and Euler's identity,
-## typeset by Typst (4000–6000).
+## Three demonstrations take turns under one fixed headline, all set as
+## large and heavy as the design's chart: seven gradient bars rising over
+## a spray of colored dust with a huge counter beside them (0–2400), a
+## schematic config whose values morph glyph to glyph while the keys stay
+## put (2400–4300), and Euler's identity, typeset by Typst (4300–6000).
+##
+## The chart holds longer than the spec's 300 ms: it is the scene's
+## designed frame. Its baseline rule and "SAMPLE VALUES" label are left
+## out, as the design has neither; the dust marks the baseline.
 
-use pkg.prelude.{Child, Drawing, Point, PrepareError, Rect}
+use pkg.prelude.{Child, Color, Drawing, Point, PrepareError, Rect, hex}
 use pkg.math.{Math, prepare_math}
-use pkg.node.{Build, Node, TextNode, add, group, rect}
+use pkg.node.{Build, Node, TextNode, add, group, node, rect}
 use pkg.prepare.Preparing
-use pkg.style.SANS
+use pkg.geom.rounded_rect
+use pkg.style.{MONO, Paint, Stop}
 use pkg.examples.construct.kit
+use pkg.examples.construct.light
 use pkg.examples.construct.glyph_morph.{GlyphMorph, bounds_of, outlines, prepare_glyph_morph}
 
-# The chart fixture: sample values, not measurements, and their heights.
-let HEIGHTS: List[f64] = [54.0, 96.0, 138.0, 192.0, 249.0, 312.0, 384.0]
+TAU := 6.283185307179586
+
+# The chart, as the design draws it: bar lefts, one width, the baseline,
+# and the heights of sample values (not measurements).
+let BAR_X: List[f64] = [168.0, 309.0, 450.0, 591.0, 733.0, 875.0, 1020.0]
+BAR_W := 111.0
+BASE := 815.0
+let HEIGHTS: List[f64] = [78.0, 132.0, 189.0, 250.0, 315.0, 382.0, 452.0]
+# Each blue bar's color at its top: the design's blues drift a little.
+let TOPS: List[string] = ["#6C86F2", "#6A8AF4", "#6386F6", "#5E9BF6", "#6486F6", "#5D97F2"]
 
 # The code fixture: keys stay, values change.
 let KEYS: List[string] = ["duration:", "ease:", "color:"]
 let BEFORE: List[string] = ["1.0", "linear", "blue"]
 let AFTER: List[string] = ["0.6", "smooth", "lime"]
-let ROWS: List[f64] = [400.0, 456.0, 512.0]
+let ROWS: List[f64] = [490.0, 620.0, 750.0]
+KEY_X := 168.0
+VALUE_X := 840.0
+
+CHART_OUT := 2100.0
+CODE_IN := 2400.0
+MORPH_AT := 2800.0
+CODE_OUT := 4000.0
+FORMULA_IN := 4300.0
+
+fn headline_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 800.0, size: 124.0, tracking: -1.8, leading: 130.0 }
+
+fn counter_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 800.0, size: 372.0, tracking: -8.0, leading: 372.0 }
+
+## The code, as heavy as the headline.
+fn code_role() -> kit.Role:
+    kit.Role { font: MONO, weight: 760.0, size: 104.0, tracking: -1.0, leading: 130.0 }
+
+fn lime() -> Color:
+    hex("#BDF23A")
 
 ## What this scene prepares once: each value's morph and the highlight
-## behind it, and the formula.
+## behind it, the formula, and the dust under the bars.
 pub struct Assets:
     pub values: List[GlyphMorph]
     pub marks: List[Rect]
     pub euler: Math
+    pub dust: List[Mote]
 
-fn value(content: string, y: f64) -> Node:
-    kit.styled(content, kit.data_code(), kit.ink()).translate(736.0, y)
+pub struct Mote:
+    pub at: Point
+    pub radius: f64
+    pub color: Color
+    pub opacity: f64
+    pub phase: f64
+    pub speed: f64
+
+## A line of `role` text whose baseline is at `baseline`, starting at `x`.
+fn on_baseline(content: string, role: kit.Role, color: Color, x: f64, baseline: f64) -> Node:
+    ascent := if role.font == MONO: 1.02 else: 0.95
+    Node::text(
+        content,
+        size=role.size,
+        weight=role.weight,
+        color=color,
+        font=role.font,
+        tracking=role.tracking,
+    )
+        .translate(x, baseline - ascent * role.size)
+
+fn value(content: string, row: usize) -> Node:
+    on_baseline(content, code_role(), kit.ink(), VALUE_X, ROWS[row])
 
 pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
     let mut values: List[GlyphMorph] = []
     let mut marks: List[Rect] = []
     for j in 0..3:
-        old := match outlines(value(BEFORE[j], ROWS[j])):
-            .Ok(shapes) => shapes
-            .Err(error) => return .Err(error)
-        new := match outlines(value(AFTER[j], ROWS[j])):
-            .Ok(shapes) => shapes
-            .Err(error) => return .Err(error)
-        values.push(prepare_glyph_morph(old, new, cell=1.0))
+        old := outlines(value(BEFORE[j], j))?
+        new := outlines(value(AFTER[j], j))?
+        values.push(prepare_glyph_morph(old, new, cell=1.5, reach=7.0))
         ink := bounds_of(&old).union(bounds_of(&new))
-        marks.push(ink.grow(8.0, 8.0, 8.0, 8.0))
-    .Ok(Assets { values, marks, euler: prepare_math!("e^(i pi) + 1 = 0")? })
+        marks.push(ink.grow(14.0, 12.0, 14.0, 12.0))
+    .Ok(Assets { values, marks, euler: prepare_math!("e^(i pi) + 1 = 0")?, dust: dust() })
 
-pub fn view(a: Assets) -> Child $ Drawing:
-    t := kit.ms_now()
-    group:
-        kit.paper_ground()
-        kit.show(
-            kit.words("Make change visible.", kit.headline(), kit.ink(), 144.0, 96.0),
-            t,
-            0.0,
-            duration=300.0,
-            rise=16.0,
+# ---------------------------------------------------------------- chart
+
+## The spray along the baseline: pale blue at the left, cyan, lime at the
+## right, densest in a band just under the bars.
+fn dust() -> List[Mote]:
+    seed := kit.seed(5)
+    let mut motes: List[Mote] = []
+    for i in 0..3600:
+        n := u64(i)
+        h := fn(c: u64) -> f64: kit.h(seed, n, c)
+        f := h(0).powf(0.9)
+        x := 10.0 + 1300.0 * f
+        # A band that swells in the middle and thins at both ends.
+        body := (TAU / 2.0 * f).sin().powf(0.6)
+        side := 2.0 * h(1) - 1.0
+        y := (
+            880.0
+            - 8.0 * f
+            + side * (if side < 0.0: 0.6 else: 1.0) * (8.0 + 44.0 * body) * h(2).powf(0.8)
         )
-        if t < 2000.0: chart(t) else if t < 4000.0: config(a, t) else: formula(a, t)
+        hue := if f < 0.55:
+            kit.mixed(hex("#8FA6FA"), hex("#6FB8EE"), f / 0.55)
+        else:
+            kit.mixed(hex("#6FC6E0"), hex("#BDEC2A"), ((f - 0.55) / 0.3).min(1.0))
+        motes.push(
+            Mote {
+                at: Point { x, y },
+                radius: 1.0 + 1.7 * h(3) * h(3) + 1.8 * h(4).powf(20.0),
+                color: hue,
+                opacity: (0.45 + 0.55 * h(5)) * (0.45 + 0.55 * body),
+                phase: TAU * h(6),
+                speed: 6.0 + 10.0 * h(7),
+            },
+        )
+    motes
 
-## The bars rising in turn, the counter running to the last value; all
-## gone by 2000.
-fn chart(t: f64) -> Child $ Build:
-    off := 1.0 - kit.progress(t, 1700.0, 300.0, kit.exit())
+fn spray(a: Assets, t: f64, opacity: f64) -> Child $ Build:
+    tau := t / 1000.0
+    let mut data: List[f32] = []
+    for m in a.dust:
+        p := Point {
+            x: m.at.x + m.speed * (0.6 * tau + m.phase).sin(),
+            y: m.at.y + 2.5 * (1.1 * tau + 2.0 * m.phase).cos(),
+        }
+        light.spark(&mut data, p, m.radius, m.color, opacity * m.opacity)
+    # Solid dots: no glow, which would wash out on paper.
+    add(
+        Node::geometry(
+            light.SPARKS,
+            data,
+            7,
+            data.len() / 7,
+            Rect { x: 0.0, y: 760.0, width: 1400.0, height: 200.0 },
+            params=[0.4, 0.0],
+        ),
+    )
+
+## Bar `j`'s paint: its blue at the top, paler toward the baseline, the
+## taller the paler.
+fn bar_paint(j: usize) -> Paint:
+    top := hex(TOPS[j])
+    tall := HEIGHTS[j] / HEIGHTS[6]
+    foot := kit.mixed(top, kit.white(), 0.2 + 0.45 * tall)
+    Paint.Linear(
+        Point { x: 0.0, y: BASE - HEIGHTS[j] },
+        Point { x: 0.0, y: BASE },
+        [Stop { offset: 0.0, color: top }, Stop { offset: 1.0, color: foot }],
+    )
+
+## The bars rising in turn, the counter running to the last value, the
+## dust settling under them; all gone by `CODE_IN`.
+fn chart(a: Assets, t: f64) -> Child $ Build:
+    off := 1.0 - kit.progress(t, CHART_OUT, 300.0, kit.exit())
     on := kit.progress(t, 100.0, 300.0, kit.enter())
     count := (128.0 * kit.progress(t, 100.0, 1300.0, kit.enter())).round()
-    role := kit.display_role()
+    role := counter_role()
     group:
-        rect(144.0, 799.0, 976.0, 2.0, kit.rule()).opacity(on * off)
+        spray(a, t, kit.progress(t, 100.0, 900.0, kit.enter()) * off)
         for j in 0..7:
             height := HEIGHTS[j] * kit.progress(t, 100.0 + 100.0 * f64(j), 700.0, kit.enter()) * off
             if height > 0.0:
-                rect(
-                    144.0 + 144.0 * f64(j),
-                    800.0 - height,
-                    88.0,
-                    height,
-                    if j == 6: kit.lime() else: kit.blue()
-                )
+                if j == 6:
+                    rect(BAR_X[j], BASE - height, BAR_W, height, lime())
+                else:
+                    add(
+                        Node::path(
+                            rounded_rect(BAR_X[j], BASE - height, BAR_W, height),
+                            bar_paint(j),
+                        ),
+                    )
         counter := Node.Text(
             TextNode {
                 content: "${i64(count)}",
                 size: role.size,
                 weight: role.weight,
                 color: kit.ink(),
-                font: SANS,
-                tabular: true,
+                font: role.font,
                 tracking: role.tracking,
-                leading: role.leading,
             },
         )
-        add(counter.translate(1248.0, 456.0 + kit.settle(role))).opacity(on * off)
-        kit.words("SAMPLE VALUES", kit.label(), kit.muted_paper(), 1248.0, 680.0).opacity(on * off)
+        add(counter.translate(1246.0, 714.0 - 0.95 * role.size)).opacity(on * off)
+
+# ---------------------------------------------------------------- code
 
 ## The schematic config: each value turns into its replacement in place,
 ## Blue to Ink, over a brief lime highlight; the keys never move.
 fn config(a: Assets, t: f64) -> Child $ Build:
-    leaving := kit.progress(t, 3700.0, 300.0, kit.exit())
-    shown := kit.progress(t, 2000.0, 200.0, kit.enter()) * (1.0 - leaving)
-    role := kit.data_code()
+    leaving := kit.progress(t, CODE_OUT, 300.0, kit.exit())
+    shown := kit.progress(t, CODE_IN, 200.0, kit.enter()) * (1.0 - leaving)
+    role := code_role()
     code := group:
         for j in 0..3:
-            start := 2500.0 + 100.0 * f64(j)
+            start := MORPH_AT + 100.0 * f64(j)
             glow := (
-                0.15
+                0.4
                 * (
                     kit.progress(t, start, 200.0, kit.enter())
                     - kit.progress(t, start + 200.0, 600.0, kit.move())
@@ -113,29 +225,55 @@ fn config(a: Assets, t: f64) -> Child $ Build:
             )
             if glow > 0.0:
                 m := a.marks[j]
-                rect(m.x, m.y, m.width, m.height, kit.lime().fade(glow), radius=4.0)
-        kit.words("CODE / SCHEMATIC", kit.label(), kit.muted_paper(), 144.0, 296.0)
+                rect(m.x, m.y, m.width, m.height, lime().fade(glow), radius=8.0)
+        kit.words("CODE / SCHEMATIC", kit.label(), kit.muted_paper(), KEY_X, 340.0)
         for j in 0..3:
-            kit.words(KEYS[j], role, kit.ink(), 420.0, ROWS[j])
-            start := 2500.0 + 100.0 * f64(j)
+            add(on_baseline(KEYS[j], role, kit.ink(), KEY_X, ROWS[j]))
+            start := MORPH_AT + 100.0 * f64(j)
             u := kit.progress(t, start, 500.0, kit.move())
             if t < start:
-                kit.words(BEFORE[j], role, kit.blue(), 736.0, ROWS[j])
+                add(on_baseline(BEFORE[j], role, hex("#5F7FF2"), VALUE_X, ROWS[j]))
             else if t >= start + 500.0:
-                kit.words(AFTER[j], role, kit.ink(), 736.0, ROWS[j])
+                add(on_baseline(AFTER[j], role, kit.ink(), VALUE_X, ROWS[j]))
             else:
-                a.values[j].draw(u, kit.mixed(kit.blue(), kit.ink(), u))
+                a.values[j].draw(u, kit.mixed(hex("#5F7FF2"), kit.ink(), u))
     code.translate(0.0, -16.0 * leaving).opacity(shown)
 
-## Euler's identity at 160 px, centred in its box, scaled down only if
-## it wouldn't fit.
+# ---------------------------------------------------------------- formula
+
+## Euler's identity, as large as the counter allows, centred under the
+## headline.
 fn formula(a: Assets, t: f64) -> Child $ Build:
-    u := kit.progress(t, 4000.0, 400.0, kit.enter())
-    fit := (1056.0 / a.euler.width(160.0)).min(208.0 / a.euler.height(160.0)).min(1.0)
-    size := 160.0 * fit
-    x := 432.0 + (1056.0 - a.euler.width(size)) / 2.0
-    y := 376.0 + (208.0 - a.euler.height(size)) / 2.0
-    a.euler.draw(size=size, color=kit.ink())
+    u := kit.progress(t, FORMULA_IN, 400.0, kit.enter())
+    nominal := 260.0
+    fit := (1584.0 / a.euler.width(nominal)).min(420.0 / a.euler.height(nominal)).min(1.0)
+    size := nominal * fit
+    x := 168.0 + (1584.0 - a.euler.width(size)) / 2.0
+    y := 340.0 + (420.0 - a.euler.height(size)) / 2.0
+    # The math font is a book weight: drawn again around a small circle,
+    # it stands up to the heavy headline.
+    bold := 0.011 * size
+    let mut copies: List[Node] = []
+    for k in 0..8:
+        angle := TAU * f64(k) / 8.0
+        copies.push(
+            node(fn(): a.euler.draw(size=size, color=kit.ink()))
+                .translate(bold * angle.cos(), bold * angle.sin())
+        )
+    add(Node::group(copies))
         .translate(x, y)
-        .scale(0.96 + 0.04 * u, about=.Some(Point { x: 960.0, y: 480.0 }))
+        .scale(0.96 + 0.04 * u, about=.Some(Point { x: 960.0, y: 550.0 }))
         .opacity(u)
+
+pub fn view(a: Assets) -> Child $ Drawing:
+    t := kit.ms_now()
+    group:
+        kit.paper_ground()
+        kit.show(
+            add(on_baseline("Make change visible.", headline_role(), kit.ink(), 104.0, 235.0)),
+            t,
+            0.0,
+            duration=300.0,
+            rise=16.0,
+        )
+        if t < CODE_IN: chart(a, t) else if t < FORMULA_IN: config(a, t) else: formula(a, t)

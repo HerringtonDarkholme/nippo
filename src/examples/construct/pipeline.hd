@@ -1,172 +1,375 @@
-## Scene 02, How it works (design spec §4, "02"). Times are milliseconds
-## from the scene's start.
+## Scene 02, How it works (design spec §4, "02"; art direction
+## docs/design/showcase/scene-02-pipeline.jpg). Times are milliseconds from
+## the scene's start.
 ##
-## The traveler Scene 01 peeled off runs the pipeline rail; then one
-## schematic function is shown with five previews that evaluate it at five
-## times, and nothing else changes between them.
+## On ink: the two-line headline, then the five stages of a frame in a row,
+## joined by short dashes of light. The traveler Scene 01 peeled off at
+## (240, 424) drops onto the row and runs it, leaving each dash behind it;
+## GPU flares lime as it passes. A luminous blue-to-lime ribbon lies across
+## the bottom, dust drifts in two corners.
+##
+## The spec's code block and five sampled previews are left out: the
+## design's held frame is the headline and the row alone, and they would
+## crowd it into a dashboard.
 
-use pkg.prelude.{Child, Color, Drawing, Point, PrepareError}
-use pkg.node.{Build, Node, add, circle, group, path, rect, stroke}
-use pkg.geom.{Outline, ellipse, polyline}
+use pkg.prelude.{Child, Color, Drawing, Point, PrepareError, Rect}
+use pkg.node.{Build, Node, add, group}
 use pkg.prepare.Preparing
-use pkg.style.{Paint, Stop, StrokeStyle}
+use pkg.looks.blur
 use pkg.examples.construct.kit
-
-## What this scene prepares once.
-pub struct Assets:
-    pub ready: bool = true
-
-pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
-    .Ok(Assets {})
+use pkg.examples.construct.light
+use pkg.examples.construct.light.{Ribbon}
+use pkg.examples.construct.glyph_morph.{bounds_of, outlines}
 
 TAU := 6.283185307179586
 
-RAIL_Y := 424.0
-RAIL_FROM := 240.0
-RAIL_TO := 1644.0
+## The headline: two lines, heavy, about 170 px.
+fn headline_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 800.0, size: 164.0, tracking: -1.6, leading: 150.0 }
+
+## The stage labels.
+fn stage_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 700.0, size: 52.0, tracking: -0.4, leading: 60.0 }
+
+HEAD_X := 176.0
+HEAD_BASE_1 := 286.0
+HEAD_BASE_2 := 432.0
 
 STAGES := ["prepare!", "view(t)", "resolve", "GPU", "encode"]
-STAGE_X := [240.0, 564.0, 888.0, 1212.0, 1644.0]
+STAGE_X := [184.0, 586.0, 940.0, 1300.0, 1586.0]
+ROW_BASE := 666.0
+# The connectors' line, through the labels' x-height.
+ROW_Y := 650.0
+GPU := 3
+# Where along the bottom ribbon its bright run starts.
+BRIGHT_FROM := 0.36
 
-PREVIEW_X := [144.0, 480.0, 816.0, 1152.0, 1488.0]
-PREVIEW_Y := 744.0
-PREVIEW_W := 288.0
-PREVIEW_H := 162.0
-TIMES := [0.0, 0.25, 0.5, 0.75, 1.0]
-TIME_LABELS := ["0.00 s", "0.25 s", "0.50 s", "0.75 s", "1.00 s"]
+# The traveler's run: down onto the row, then along it.
+DROP := 900.0
+RUN_END := 3000.0
 
-CODE := ["view(t):", "  x = 48 + 224*t", "  y = 90 - 48*sin(π*t)"]
+## What this scene prepares once: each stage label's ink box, so the
+## connectors sit between them.
+pub struct Assets:
+    pub boxes: List[Rect]
+    ## Dust in the two corners and along the ribbon, as base positions.
+    pub dust: List[Mote]
 
-## The schematic function, in the canonical 320×180 scene: where the
-## circle is at `t` seconds. Every preview calls this, with only `t` changed.
-fn sample(t: f64) -> Point:
-    Point { x: 48.0 + 224.0 * t, y: 90.0 - 48.0 * (TAU / 2.0 * t).sin() }
+## A mote of dust: where it rests, how it drifts, its size and light.
+pub struct Mote:
+    pub at: Point
+    pub drift: f64
+    pub phase: f64
+    pub radius: f64
+    pub hue: f64
+    pub opacity: f64
 
-## The canonical scene at `t`: the whole trajectory, faint, and the circle.
-fn preview(t: f64) -> Node:
-    trail := polyline([for k in 0..65 => sample(f64(k) / 64.0)])
-    Node::group(
+pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    let mut boxes: List[Rect] = []
+    for j in 0..5:
+        shapes := outlines(label_node(STAGES[j], kit.white(), STAGE_X[j]))?
+        boxes.push(bounds_of(&shapes))
+    .Ok(Assets { boxes, dust: dust() })
+
+## A line of `role` text whose baseline is at `baseline`, starting at `x`.
+fn on_baseline(content: string, role: kit.Role, color: Color, x: f64, baseline: f64) -> Node:
+    Node::text(
+        content,
+        size=role.size,
+        weight=role.weight,
+        color=color,
+        font=role.font,
+        tracking=role.tracking,
+    )
+        .translate(x, baseline - 0.95 * role.size)
+
+fn label_node(content: string, color: Color, x: f64) -> Node:
+    on_baseline(content, stage_role(), color, x, ROW_BASE)
+
+# ---------------------------------------------------------------- dust
+
+fn dust() -> List[Mote]:
+    seed := kit.seed(2)
+    let mut motes: List[Mote] = []
+    # Top-left: a blue drift falling off away from the corner.
+    for i in 0..900:
+        n := u64(i)
+        h := fn(c: u64) -> f64: kit.h(seed, n, c)
+        x := 210.0 * h(0) * h(0) + 30.0 * h(1) - 20.0
+        y := 400.0 * h(2) - 20.0
+        far := (x / 200.0).max(0.0)
+        motes.push(
+            Mote {
+                at: Point { x, y },
+                drift: 6.0 + 10.0 * h(3),
+                phase: TAU * h(4),
+                radius: 0.7 + 1.5 * h(5) * h(5) + 2.4 * h(6).powf(18.0),
+                hue: 0.05 + 0.2 * h(7),
+                opacity: (0.5 + 0.5 * h(8)) * (1.0 - 0.7 * far),
+            },
+        )
+    # Top-right: sparse lime motes.
+    for i in 0..260:
+        n := u64(i + 1000)
+        h := fn(c: u64) -> f64: kit.h(seed, n, c)
+        x := 1920.0 - 330.0 * h(0) * h(0) + 10.0
+        y := 360.0 + 320.0 * h(1)
+        motes.push(
+            Mote {
+                at: Point { x, y },
+                drift: 5.0 + 8.0 * h(3),
+                phase: TAU * h(4),
+                radius: 0.5 + 0.9 * h(5) * h(5),
+                hue: 0.8 + 0.2 * h(7),
+                opacity: 0.4 + 0.6 * h(8),
+            },
+        )
+    # Left: a band of blue grains riding above the ribbon's edge.
+    for i in 0..1400:
+        n := u64(i + 2000)
+        h := fn(c: u64) -> f64: kit.h(seed, n, c)
+        u := h(0)
+        p := kit.bezier(
+            Point { x: -40.0, y: 690.0 },
+            Point { x: 260.0, y: 790.0 },
+            Point { x: 520.0, y: 860.0 },
+            Point { x: 840.0, y: 900.0 },
+            u,
+        )
+        spread := 70.0 * (1.0 - u) + 10.0
+        motes.push(
+            Mote {
+                at: Point { x: p.x, y: p.y - spread * h(1) * h(1) + 8.0 * h(2) },
+                drift: 4.0 + 6.0 * h(3),
+                phase: TAU * h(4),
+                radius: 0.5 + 0.9 * h(5) * h(5) + 1.2 * h(6).powf(30.0),
+                hue: 0.05 + 0.25 * u,
+                opacity: (0.4 + 0.6 * h(8)) * (1.0 - 0.5 * u),
+            },
+        )
+    motes
+
+fn dust_data(motes: List[Mote], t: f64, opacity: f64) -> List[f32]:
+    tau := t / 1000.0
+    let mut data: List[f32] = []
+    for m in motes:
+        p := Point {
+            x: m.at.x + m.drift * (0.5 * tau + m.phase).sin(),
+            y: m.at.y + m.drift * 0.6 * (0.37 * tau + 1.7 * m.phase).cos(),
+        }
+        twinkle := 0.75 + 0.25 * (1.3 * tau + 3.0 * m.phase).sin()
+        light.spark(&mut data, p, m.radius, light.ramp(m.hue), opacity * m.opacity * twinkle)
+    data
+
+# ---------------------------------------------------------------- ribbon
+
+fn ribbon(t: f64, shown: f64) -> Child $ Build:
+    drift := 14.0 * (t / 2600.0).sin()
+    a := Point { x: -20.0, y: 680.0 }
+    b := Point { x: 500.0, y: 990.0 + drift }
+    c := Point { x: 980.0, y: 990.0 }
+    d := Point { x: 2020.0, y: 715.0 - drift }
+    # The design's light gathers from the low point rightward: the same
+    # curve from `BRIGHT_FROM` on, drawn again over it.
+    let (pa, pb, pc) = tail(a, b, c, d, BRIGHT_FROM)
+    light.ribbons(
         [
-            Node::stroke(trail, StrokeStyle::new(1.0), .Solid(kit.blue().fade(0.20))),
-            Node::circle(sample(t).x, sample(t).y, 20.0, kit.lime()),
+            # The sheet under the edge: wide, grainy, dim on the left.
+            Ribbon {
+                a,
+                b,
+                c,
+                d,
+                width: -300.0,
+                core: 1.0,
+                halo: 22.0,
+                body: 0.2,
+                grain: 0.7,
+                opacity: shown * 0.75,
+            },
+            # Its fainter sheet above, grain more than light.
+            Ribbon {
+                a,
+                b,
+                c,
+                d,
+                width: 240.0,
+                core: 0.4,
+                halo: 14.0,
+                body: 0.1,
+                grain: 0.85,
+                opacity: shown * 0.7,
+            },
+            # The bright run from the low point to the lime end.
+            Ribbon {
+                a: pa,
+                b: pb,
+                c: pc,
+                d,
+                width: 220.0,
+                core: 1.5,
+                halo: 34.0,
+                body: 0.18,
+                grain: 0.6,
+                hue_from: BRIGHT_FROM,
+                opacity: shown,
+            },
         ],
     )
 
-## Preview `j`: Ink raised, the canonical scene at 0.9, its time below.
-fn viewport(j: usize, t: f64) -> void $ Build:
-    x := PREVIEW_X[j]
-    u := kit.progress(t, 3400.0 + 100.0 * f64(j), 300.0, kit.enter())
-    if u <= 0.0:
-        return
-    lift := 16.0 * (1.0 - u)
-    frame := Node::group(
-        [
-            Node::rect(0.0, 0.0, PREVIEW_W, PREVIEW_H, kit.ink_raised()),
-            preview(TIMES[j]).scale(0.9).clip(PREVIEW_W / 0.9, PREVIEW_H / 0.9),
-        ],
-    )
-    add(frame.translate(x, PREVIEW_Y + lift).opacity(u))
-    mono_centered(TIME_LABELS[j], kit.label(), kit.white(), x, 936.0 + lift, PREVIEW_W).opacity(u)
-    # The underline: 100 ms in, 300 ms out, one preview after another.
-    start := 4500.0 + 400.0 * f64(j)
-    shine := if t < start + 100.0:
-        kit.progress(t, start, 100.0, kit.enter())
-    else:
-        1.0 - kit.progress(t, start + 100.0, 300.0, kit.exit())
-    if shine > 0.0:
-        rect(x, PREVIEW_Y + PREVIEW_H + 8.0, PREVIEW_W, 2.0, kit.lime().fade(shine))
+## The part of the cubic `a b c d` from `u` to its end: its first three
+## control points (de Casteljau); the last is `d`.
+fn tail(a: Point, b: Point, c: Point, d: Point, u: f64) -> (Point, Point, Point):
+    lerp := fn(p: Point, q: Point) -> Point:
+        Point { x: p.x + (q.x - p.x) * u, y: p.y + (q.y - p.y) * u }
+    bc := lerp(b, c)
+    cd := lerp(c, d)
+    bcd := lerp(bc, cd)
+    (lerp(lerp(lerp(a, b), bc), bcd), bcd, cd)
 
-## Monospaced `content` centered in the box from `x`, `width` wide. JetBrains
-## Mono advances 0.6 em, so its width is known without shaping. (The kit's
-## `centered` keeps a single line at the box's left.)
-fn mono_centered(
-    content: string,
-    role: kit.Role,
-    color: Color,
-    x: f64,
-    y: f64,
-    width: f64,
-) -> Child $ Build:
-    wide := f64(content.chars().count()) * role.size * 0.6
-    kit.words(content, role, color, x + (width - wide) / 2.0, y)
+# ---------------------------------------------------------------- the row
 
-## A line of the schematic code: names and operators White, numbers Blue.
-## JetBrains Mono advances 0.6 em, so runs are placed by column.
-fn code_line(line: string, x: f64, y: f64) -> void $ Build:
-    advance := kit.code_role().size * 0.6
-    let chars: List[char] = line.chars().collect()
-    let start = 0
-    while start < chars.len():
-        digit := chars[start].is_ascii_digit()
-        let end = start
-        while end < chars.len() && chars[end].is_ascii_digit() == digit:
-            end += 1
-        let run = ""
-        for c in chars.slice(start, end):
-            run = "$run$c"
-        if run.trim().len() > 0:
-            color := if digit: kit.blue() else: kit.white()
-            kit.words(run, kit.code_role(), color, x + advance * f64(start), y)
-        start = end
+## Where the connector between stage `k` and `k + 1` runs.
+fn span(a: Assets, k: usize) -> (f64, f64):
+    (a.boxes[k].x + a.boxes[k].width + 30.0, a.boxes[k + 1].x - 34.0)
 
-## The traveler: a lime core, radius 5, in a soft 6 px glow.
-fn traveler(x: f64, opacity: f64) -> Child $ Build:
-    lime := kit.lime()
-    halo := Paint.Radial(
-        Point { x, y: RAIL_Y },
-        23.0,
-        [
-            Stop { offset: 0.0, color: lime.fade(0.30 * opacity) },
-            Stop { offset: 0.25, color: lime.fade(0.20 * opacity) },
-            Stop { offset: 0.55, color: lime.fade(0.06 * opacity) },
-            Stop { offset: 1.0, color: lime.fade(0.0) },
-        ],
-    )
+## The connector's hue on the light ramp, blue to lime along the row.
+fn hue(k: usize) -> f64:
+    [0.15, 0.4, 0.7, 1.0][k]
+
+## The traveler's x at `t` once it is on the row.
+fn run_x(a: Assets, t: f64) -> f64:
+    let (from, _) = span(a, 0)
+    let (_, to) = span(a, 3)
+    kit.tween(t, DROP, RUN_END - DROP, from, to, .Linear)
+
+## The traveler's center at `t`.
+fn traveler(a: Assets, t: f64) -> Point:
+    let (from, _) = span(a, 0)
+    if t < DROP:
+        u := kit.progress(t, 0.0, DROP, kit.move())
+        return kit.bezier(
+            Point { x: 240.0, y: 424.0 },
+            Point { x: 300.0, y: 520.0 },
+            Point { x: from - 80.0, y: ROW_Y },
+            Point { x: from, y: ROW_Y },
+            u,
+        )
+    Point { x: run_x(a, t), y: ROW_Y }
+
+## The dashes: grains trailing into a lit stroke that ends in a bright
+## head, each revealed as the traveler passes and gently streaming on.
+fn connectors(a: Assets, t: f64, shown: f64) -> Child $ Build:
+    seed := kit.seed(22)
+    head := if t < DROP: -1.0e9 else: run_x(a, t)
+    tau := t / 1000.0
+    let mut grains: List[f32] = []
+    let mut strokes: List[Ribbon] = []
+    for k in 0..4:
+        let (x0, x1) = span(a, k)
+        reach := (head.min(x1) - x0) / (x1 - x0)
+        if reach <= 0.0:
+            continue
+        color := kit.mixed(light.ramp(hue(k)), kit.white(), 0.35)
+        for i in 0..110:
+            n := u64(k * 1000 + i)
+            h := fn(c: u64) -> f64: kit.h(seed, n, c)
+            # Grains stream right and loop; denser toward the stroke.
+            u := (h(0).powf(0.7) + 0.08 * tau) % 1.0 * 0.62
+            if u > reach:
+                continue
+            ends := (u / 0.08).min(1.0)
+            jitter := 7.0 * (1.0 - u / 0.62) * (2.0 * h(1) - 1.0)
+            light.spark(
+                &mut grains,
+                Point { x: x0 + u * (x1 - x0), y: ROW_Y + jitter },
+                0.6 + 0.8 * h(2),
+                color,
+                shown * ends * (0.3 + 0.7 * u / 0.62) * (0.5 + 0.5 * h(3)),
+            )
+        lit := x0 + 0.42 * (x1 - x0)
+        end := head.min(x1)
+        if end > lit + 4.0:
+            strokes.push(
+                Ribbon {
+                    a: Point { x: lit, y: ROW_Y },
+                    b: Point { x: lit + (end - lit) / 3.0, y: ROW_Y },
+                    c: Point { x: lit + 2.0 * (end - lit) / 3.0, y: ROW_Y },
+                    d: Point { x: end + 6.0, y: ROW_Y },
+                    width: 6.0,
+                    core: 1.1,
+                    halo: 5.0,
+                    body: 0.0,
+                    grain: 0.0,
+                    hue_from: hue(k) - 0.1,
+                    hue_to: hue(k),
+                    opacity: shown * 1.4,
+                },
+            )
+        if head >= x1:
+            light.spark(
+                &mut grains,
+                Point { x: x1, y: ROW_Y },
+                1.8,
+                kit.mixed(color, kit.white(), 0.5),
+                shown,
+            )
     group:
-        path(ellipse(x, RAIL_Y, 23.0, 23.0), halo)
-        circle(x, RAIL_Y, 5.0, lime.fade(opacity))
+        light.ribbons(strokes)
+        light.sparks(grains, glow=3.0, strength=1.0)
+
+## The traveler: a hot point with a short comet tail, from Scene 01's
+## hand-off to the last dash, fading into `encode`.
+fn traveler_light(a: Assets, t: f64) -> Child $ Build:
+    fade := 1.0 - kit.progress(t, RUN_END - 200.0, 400.0, kit.exit())
+    if fade <= 0.0:
+        return add(Node::group([]))
+    let mut data: List[f32] = []
+    for i in 0..14:
+        p := traveler(a, (t - 18.0 * f64(i)).max(0.0))
+        k := 1.0 - f64(i) / 14.0
+        color := kit.mixed(light.ramp(0.85), kit.white(), 0.4)
+        light.spark(&mut data, p, 1.0 + 2.4 * k, color, fade * k * k)
+    light.sparks(data, glow=9.0, strength=1.6)
+
+## Each stage's label rising in; GPU lime in its own bloom, flaring as the
+## traveler passes through it.
+fn labels(a: Assets, t: f64) -> Child $ Build:
+    gpu := a.boxes[GPU]
+    centre := gpu.x + gpu.width / 2.0
+    head := if t < DROP: -1.0e9 else: run_x(a, t)
+    flare := (1.0 - ((head - centre) / 160.0).abs()).max(0.0)
+    group:
+        for j in 0..5:
+            start := 600.0 + 200.0 * f64(j)
+            u := kit.progress(t, start, 300.0, kit.enter())
+            if u <= 0.0:
+                continue
+            lift := 16.0 * (1.0 - u)
+            if j == GPU:
+                bloom := label_node(STAGES[j], light.ramp(1.0), STAGE_X[j])
+                add(
+                    bloom.look(blur(14.0))
+                        .blend(.Add)
+                        .opacity(u * (0.55 + 0.9 * flare))
+                        .translate(0.0, lift),
+                )
+                add(label_node(STAGES[j], kit.lime(), STAGE_X[j]).translate(0.0, lift).opacity(u))
+            else:
+                add(label_node(STAGES[j], kit.white(), STAGE_X[j]).translate(0.0, lift).opacity(u))
 
 pub fn view(a: Assets) -> Child $ Drawing:
     t := kit.ms_now()
     gone := 1.0 - kit.progress(t, 7800.0, 200.0, kit.exit())
-    reach := kit.tween(t, 600.0, 1400.0, 0.0, RAIL_TO - RAIL_FROM, .Linear)
+    shown := kit.progress(t, 0.0, 1200.0, kit.enter())
     group:
         kit.ink_ground()
-        # The rail, revealed left to right, with an arrow between stages.
-        rail := kit.white().fade(0.20 * gone)
-        if reach > 0.0:
-            line := Outline {}.move_to(RAIL_FROM, RAIL_Y).line_to(RAIL_FROM + reach, RAIL_Y)
-            stroke(line, StrokeStyle { width: 1.5, cap: .Butt }, .Solid(rail))
-            for k in 0..4:
-                mid := (STAGE_X[k] + STAGE_X[k + 1]) / 2.0
-                if RAIL_FROM + reach >= mid + 6.0:
-                    chevron := polyline(
-                        [
-                            Point { x: mid - 6.0, y: RAIL_Y - 6.0 },
-                            Point { x: mid + 1.0, y: RAIL_Y },
-                            Point { x: mid - 6.0, y: RAIL_Y + 6.0 },
-                        ],
-                    )
-                    stroke(chevron, StrokeStyle::new(1.5), .Solid(rail))
-        traveler(kit.tween(t, 1000.0, 2000.0, RAIL_FROM, RAIL_TO, .Linear), gone)
-        # One text per line: the kit's `words` doesn't break at `\n`.
+        ribbon(t, shown)
+        light.sparks(dust_data(a.dust, t, shown), glow=3.5, strength=0.9)
         headline := group:
-            kit.words("hd decides.", kit.headline(), kit.white(), 144.0, 96.0)
-            kit.words("native executes.", kit.headline(), kit.white(), 144.0, 96.0 + 104.0)
+            add(on_baseline("hd decides.", headline_role(), kit.white(), HEAD_X, HEAD_BASE_1))
+            add(on_baseline("native executes.", headline_role(), kit.white(), HEAD_X, HEAD_BASE_2))
         kit.show(headline, t, 0.0, duration=500.0)
-        for j in 0..5:
-            color := if STAGES[j] == "GPU": kit.lime() else: kit.white()
-            kit.show(
-                mono_centered(STAGES[j], kit.label(), color, STAGE_X[j] - 96.0, 368.0, 192.0),
-                t,
-                600.0 + 200.0 * f64(j),
-                duration=300.0,
-                rise=16.0,
-            )
-        code := group:
-            for (k, line) in CODE.iter().enumerate():
-                code_line(line, 144.0, 536.0 + 44.0 * f64(k))
-            kit.words("schematic · t in seconds", kit.label(), kit.muted_ink(), 1248.0, 536.0)
-        kit.show(code, t, 2600.0, duration=500.0)
-        for j in 0..5:
-            viewport(j, t)
+        connectors(a, t, gone)
+        traveler_light(a, t)
+        labels(a, t)

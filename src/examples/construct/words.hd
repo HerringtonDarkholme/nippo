@@ -1,80 +1,254 @@
-## Scene 03, Text (design spec §4, "03"). Times are milliseconds
-## from the scene's start.
+## Scene 03, Text (design spec §4, "03"; art direction
+## docs/design/showcase/scene-03-words.jpg). Times are milliseconds from
+## the scene's start.
 ##
 ## "Every frame / is a function of time" becomes "Every pixel / is a
-## shader away". Every word sits at its own fixed box; the unchanged ones
-## never move. The replaced words morph glyph shape to glyph shape by
-## signed distance (`glyph_morph`), "of time" as one outgoing mask. Once
-## settled, `shader` is filled with the moving material field, clipped to
-## its glyphs, and it leaves through a prism split of its own channels.
+## shader away", in heavy type about 200 px tall. Every word sits at its
+## own fixed place; the unchanged ones never move. The replaced words
+## morph glyph shape to glyph shape by signed distance (`glyph_morph`),
+## "of time" as one outgoing mask. Once settled, `shader` is filled with
+## a per-pixel field of grains, blue through teal to lime, a wave of
+## light running through them, and dust drifts off to the right; it
+## leaves through a prism split of its own channels.
+##
+## At this size "is a function of time" is wider than the frame, so the
+## first sentence breaks after "function" and "of time" sits on a third
+## line, from which it contracts into "away". The spec's chapter label and
+## emphasis rule are left out: the design's held frame is the sentence
+## alone.
 
-use pkg.prelude.{Child, Color, Drawing, Outline, Point, PrepareError, Rect}
-use pkg.node.{Build, Node, add, group, rect}
+use pkg.prelude.{Child, Color, Drawing, Outline, Point, PrepareError, Rect, hex}
+use pkg.node.{Build, Node, add, group}
 use pkg.prepare.Preparing
-use pkg.style.{Paint, Stop}
 use pkg.examples.construct.kit
+use pkg.examples.construct.light
 use pkg.examples.construct.glyph_morph.{GlyphMorph, bounds_of, outlines, prepare_glyph_morph}
 
-## What this scene prepares once: the three morphs, and `shader`'s glyphs
-## for the field fill.
-pub struct Assets:
-    pub frame: GlyphMorph
-    pub function: GlyphMorph
-    pub tail: GlyphMorph
-    pub shader: Outline
-    pub shader_box: Rect
+## The sentence's type.
+fn sentence() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 800.0, size: 206.0, tracking: -3.0, leading: 204.0 }
 
-## A word of the sentence at its box's top-left, as a value.
-fn placed(content: string, x: f64, y: f64) -> Node:
-    kit.styled(content, kit.sentence_role(), kit.ink()).translate(x, y)
+LEFT := 149.0
+BASE_1 := 471.0
+BASE_2 := 675.0
+# Between one word's ink and the next.
+GAP := 50.0
+# The right edge the second line may reach.
+RIGHT := 1790.0
+
+TAU := 6.283185307179586
+
+## A word placed: its node, and its ink area.
+pub struct Placed:
+    pub node: Node
+    pub ink: Rect
+
+## What this scene prepares once.
+pub struct Assets:
+    pub every: Placed
+    pub frame: Placed
+    pub pixel: Placed
+    pub word_is: Placed
+    pub a: Placed
+    pub function: Placed
+    pub of: Placed
+    pub time: Placed
+    pub away: Placed
+    pub shader: Placed
+    pub morph_frame: GlyphMorph
+    pub morph_function: GlyphMorph
+    pub morph_tail: GlyphMorph
+    ## `shader`'s glyphs, as one outline.
+    pub shader_glyphs: Outline
+
+## `content` in the sentence's type, its baseline at `baseline` and its ink
+## starting at `x`.
+fn place!(content: string, x: f64, baseline: f64) -> Result[Placed, PrepareError] $ Preparing:
+    role := sentence()
+    raw := Node::text(
+        content,
+        size=role.size,
+        weight=role.weight,
+        color=kit.ink(),
+        font=role.font,
+        tracking=role.tracking,
+    )
+        .translate(0.0, baseline - 0.95 * role.size)
+    ink := bounds_of(&outlines(raw)?)
+    node := raw.translate(x - ink.x, 0.0)
+    .Ok(Placed { node, ink: Rect { x, y: ink.y, width: ink.width, height: ink.height } })
+
+fn after(p: Placed) -> f64:
+    p.ink.x + p.ink.width + GAP
+
+fn shapes!(p: Placed) -> Result[List[Outline], PrepareError] $ Preparing:
+    outlines(p.node)
 
 pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
-    shader := outlines(placed("shader", 356.0, 456.0))?
+    every := place!("Every", LEFT, BASE_1)?
+    frame := place!("frame", after(every), BASE_1)?
+    pixel := place!("pixel", after(every), BASE_1)?
+    word_is := place!("is", LEFT, BASE_2)?
+    a := place!("a", after(word_is), BASE_2)?
+    function := place!("function", after(a), BASE_2)?
+    shader := place!("shader", after(a), BASE_2)?
+    away := place!("away", after(shader), BASE_2)?
+    let mut of = place!("of", after(function), BASE_2)?
+    let mut time = place!("time", after(of), BASE_2)?
+    if time.ink.x + time.ink.width > RIGHT:
+        base := BASE_2 + 204.0
+        of = place!("of", LEFT, base)?
+        time = place!("time", after(of), base)?
+    shader_shapes := shapes!(shader)?
     let mut joined = Outline {}
-    for shape in shader:
-        joined = joined.and(shape)
-    of_time := [
-        outlines(placed("of", 808.0, 456.0))?...,
-        outlines(placed("time", 948.0, 456.0))?...,
-    ]
+    for s in shader_shapes:
+        joined = joined.and(s)
+    reach := 16.0
     .Ok(
         Assets {
-            frame: prepare_glyph_morph(
-                outlines(placed("frame", 464.0, 328.0))?,
-                outlines(placed("pixel", 464.0, 328.0))?,
-                cell=1.5,
+            every,
+            frame,
+            pixel,
+            word_is: word_is,
+            a,
+            function,
+            of,
+            time,
+            away,
+            shader,
+            morph_frame: prepare_glyph_morph(
+                shapes!(frame)?,
+                shapes!(pixel)?,
+                cell=2.0,
+                reach=reach,
             ),
-            function: prepare_glyph_morph(
-                outlines(placed("function", 356.0, 456.0))?,
-                shader,
-                cell=1.5,
+            morph_function: prepare_glyph_morph(
+                shapes!(function)?,
+                shader_shapes,
+                cell=2.0,
+                reach=reach,
             ),
-            tail: prepare_glyph_morph(of_time, outlines(placed("away", 740.0, 456.0))?, cell=1.5),
-            shader: joined,
-            shader_box: bounds_of(&shader),
+            morph_tail: prepare_glyph_morph(
+                [shapes!(of)?..., shapes!(time)?...],
+                shapes!(away)?,
+                cell=2.0,
+                reach=reach,
+            ),
+            shader_glyphs: joined,
         },
     )
 
-## The material field across x at `tau` seconds (spec §4, 03): blue to
-## lime by a moving sine, White only as a narrow band at its midpoint,
-## half strength so the glyph stays whole on Paper.
-## The morph's WGSL computes the same.
-fn field(x: f64, tau: f64) -> Color:
-    s := 0.5 + 0.5 * (0.008 * x - 1.2 * tau).sin()
-    w := (1.0 - (s - 0.5).abs() / 0.04).max(0.0)
-    kit.mixed(kit.mixed(kit.blue(), kit.lime(), s), kit.white(), 0.5 * w * w * (3.0 - 2.0 * w))
+# `shader`'s grain, per pixel, clipped to its glyphs by their coverage: a
+# cellular field of round grains about 3 units apart over a darker bed,
+# colored deep blue, teal, green, lime across the word, a few grains lit
+# bright, and a wave of light running left to right through them.
+# `param(0)`/`param(1)` the word's left and width, `param(2)` the time in
+# seconds, `param(3)` the opacity.
+let GRAIN: string = """
+fn grain_hash(c: vec2<f32>) -> vec2<f32> {
+    let q = vec2<f32>(dot(c, vec2<f32>(127.1, 311.7)), dot(c, vec2<f32>(269.5, 183.3)));
+    return fract(sin(q) * 43758.5453);
+}
 
-## The field as a paint over `area`, sampled every 3 units: it varies
-## along x only, so a many-stop gradient is the field exactly enough.
-fn field_paint(area: Rect, tau: f64) -> Paint:
-    from := area.x - 4.0
-    to := area.x + area.width + 4.0
-    n := usize(((to - from) / 3.0).ceil())
-    stops := [for k in 0..(n + 1) => Stop {
-        offset: f64(k) / f64(n),
-        color: field(from + (to - from) * f64(k) / f64(n), tau),
-    }]
-    .Linear(Point { x: from, y: 0.0 }, Point { x: to, y: 0.0 }, stops)
+fn grain_hue(f: f32) -> vec3<f32> {
+    let k = clamp(f, 0.0, 0.9999) * 5.0;
+    let i = i32(floor(k));
+    var c = array<vec3<f32>, 6>(
+        vec3<f32>(0.160, 0.310, 0.900),
+        vec3<f32>(0.141, 0.439, 0.722),
+        vec3<f32>(0.129, 0.451, 0.478),
+        vec3<f32>(0.227, 0.525, 0.251),
+        vec3<f32>(0.500, 0.760, 0.120),
+        vec3<f32>(0.760, 0.950, 0.150),
+    );
+    return mix(c[i], c[min(i + 1, 5)], fract(k));
+}
+
+fn grain_noise(q: vec2<f32>) -> f32 {
+    let i = floor(q);
+    let f = fract(q);
+    let w = f * f * (3.0 - 2.0 * f);
+    let a = grain_hash(i).x;
+    let b = grain_hash(i + vec2<f32>(1.0, 0.0)).x;
+    let c = grain_hash(i + vec2<f32>(0.0, 1.0)).x;
+    let d = grain_hash(i + vec2<f32>(1.0, 1.0)).x;
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let cover = source(p).a;
+    if cover <= 0.0 { return vec4<f32>(0.0); }
+    let u = unit(p);
+    let tau = param(2);
+    let cell = 3.1;
+    let g = u / cell;
+    let base = floor(g);
+    var best = 9.0;
+    var pick = vec2<f32>(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let c = base + vec2<f32>(f32(i), f32(j));
+            let r = grain_hash(c);
+            let wobble = 0.12 * vec2<f32>(sin(2.0 * tau + 6.28 * r.x), cos(1.7 * tau + 6.28 * r.y));
+            let d = length(g - (c + 0.15 + 0.7 * r + wobble));
+            if d < best { best = d; pick = r; }
+        }
+    }
+    let radius = 0.34 + 0.16 * pick.y;
+    let dot_in = clamp((radius - best) * cell * SCALE + 0.5, 0.0, 1.0);
+    let hue = grain_hue((u.x - param(0)) / param(1));
+    let wave = pow(0.5 + 0.5 * sin(0.008 * u.x - 1.2 * tau + 1.5 * pick.x), 4.0);
+    let blotch = 0.68 + 0.5 * (0.65 * grain_noise(u / 26.0) + 0.35 * grain_noise(u / 9.0));
+    let f = clamp((u.x - param(0)) / param(1), 0.0, 1.0);
+    let bed = hue * (0.4 + 0.35 * f * f) * blotch;
+    var grain = hue * (0.85 + 0.45 * pick.x + 0.25 * f * f) * blotch;
+    let spark = step(0.8, pick.y) * (0.5 + 0.5 * wave);
+    grain = mix(grain, vec3<f32>(0.80, 0.95, 1.0), 0.55 * spark + 0.25 * wave);
+    let rgb = working(mix(bed, grain, dot_in));
+    let a = cover * param(3);
+    return vec4<f32>(rgb * a, a);
+}
+"""
+
+## `shader` in grains at `tau` seconds, at `opacity`.
+fn shader_fill(a: Assets, tau: f64, opacity: f64) -> Node:
+    area := a.shader.ink
+    Node::path(a.shader_glyphs, .Solid(kit.ink()))
+        .shade(GRAIN, params=[area.x, area.width, tau, opacity])
+
+## Fine colored dust streaming off to the right above "away".
+fn dust(a: Assets, t: f64, opacity: f64) -> Child $ Build:
+    seed := kit.seed(33)
+    from := a.shader.ink.x + a.shader.ink.width
+    tau := t / 1000.0
+    let mut data: List[f32] = []
+    for i in 0..320:
+        n := u64(i)
+        h := fn(c: u64) -> f64: kit.h(seed, n, c)
+        period := 3.5 + 2.5 * h(0)
+        u := ((tau + period * h(1)) / period) % 1.0
+        x := from + 140.0 + (1960.0 - from - 140.0) * u
+        y := (
+            600.0
+            - 210.0 * u * h(2)
+            + 70.0 * u * u * h(3)
+            - 30.0 * h(8)
+            + 12.0 * (1.5 * tau + TAU * h(4)).sin()
+        )
+        fade := (u / 0.15).min(1.0) * ((1.0 - u) / 0.2).min(1.0)
+        color := if h(5) < 0.5: hex("#3A52E0") else: hex("#A6DE2E")
+        size := 1.0 + 1.8 * h(6) * h(6)
+        light.spark(&mut data, Point { x, y }, size, color, opacity * fade * (0.4 + 0.6 * h(7)))
+    add(
+        Node::geometry(
+            light.SPARKS,
+            data,
+            7,
+            data.len() / 7,
+            Rect { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 },
+            params=[0.4, 0.0],
+        ),
+    )
 
 # The prism exit: red pulled left, blue right, each smeared along x;
 # `param(0)` the split, `param(1)` the smear, `param(2)` the opacity.
@@ -101,54 +275,59 @@ fn kernel(p: vec2<f32>) -> vec4<f32> {
 
 ## Word `j` in reading order, entering at 200 + 100j: up 32 px as it
 ## fades in.
-fn word(content: string, x: f64, y: f64, j: f64, t: f64, keep: f64) -> Child $ Build:
-    kit.show(
-        kit.words(content, kit.sentence_role(), kit.ink(), x, y),
-        t,
-        200.0 + 100.0 * j,
-        rise=32.0,
-    )
-        .opacity(keep)
+fn word(p: Placed, j: f64, t: f64, keep: f64) -> Child $ Build:
+    kit.show(add(p.node), t, 200.0 + 100.0 * j, rise=32.0).opacity(keep)
 
 pub fn view(a: Assets) -> Child $ Drawing:
     t := kit.ms_now()
+    tau := t / 1000.0
     keep := 1.0 - kit.progress(t, 5800.0, 200.0, kit.exit())
     gone := 1.0 - keep
     u := kit.progress(t, 2800.0, 1100.0, kit.move())
-    let rule = kit.tween(t, 1500.0, 500.0, 0.0, 420.0, kit.enter())
-    if t >= 2800.0:
-        rule = kit.tween(t, 2800.0, 1100.0, 420.0, 353.0, kit.move())
+    grained := kit.progress(t, 3500.0, 500.0, kit.enter())
     group:
         kit.paper_ground()
-        if rule > 0.0:
-            rect(356.0, 592.0, rule, 3.0, kit.blue().fade(0.5)).opacity(keep)
-        kit.words("TEXT", kit.label(), kit.muted_paper(), 144.0, 96.0)
-            .opacity(kit.progress(t, 0.0, 300.0, kit.enter()) * keep)
-        word("Every", 144.0, 328.0, 0.0, t, keep)
-        word("is", 144.0, 456.0, 2.0, t, keep)
-        word("a", 260.0, 456.0, 3.0, t, keep)
+        word(a.every, 0.0, t, keep)
+        word(a.word_is, 2.0, t, keep)
+        word(a.a, 3.0, t, keep)
         if t < 2800.0:
-            word("frame", 464.0, 328.0, 1.0, t, keep)
+            word(a.frame, 1.0, t, keep)
             swell := (
                 1.0
                 + 0.025 * kit.progress(t, 2000.0, 200.0, kit.enter())
                 - 0.025 * kit.progress(t, 2200.0, 200.0, kit.move())
             )
-            word("function", 356.0, 456.0, 4.0, t, keep)
-                .scale(swell, about=.Some(Point { x: 588.0, y: 520.0 }))
-            word("of", 808.0, 456.0, 5.0, t, keep)
-            word("time", 948.0, 456.0, 6.0, t, keep)
+            area := a.function.ink
+            word(a.function, 4.0, t, keep)
+                .scale(
+                    swell,
+                    about=.Some(
+                        Point { x: area.x + area.width / 2.0, y: area.y + area.height / 2.0 },
+                    ),
+                )
+            word(a.of, 5.0, t, keep)
+            word(a.time, 6.0, t, keep)
         else if t < 3900.0:
-            a.frame.draw(u, kit.ink())
-            # `shader` takes on its material as it arrives.
+            a.morph_frame.draw(u, kit.ink())
+            # `shader` takes on its color as it arrives, then its grains.
             v := ((u - 0.45) / 0.55).max(0.0).min(1.0)
-            a.function.draw(u, kit.ink(), field=v * v * (3.0 - 2.0 * v), tau=t / 1000.0)
-            a.tail.draw(u, kit.ink())
+            a.morph_function.draw(
+                u,
+                kit.ink(),
+                field=v * v * (3.0 - 2.0 * v),
+                tau=tau,
+                opacity=1.0 - grained,
+            )
+            a.morph_tail.draw(u, kit.ink())
+            if grained > 0.0:
+                add(shader_fill(a, tau, grained))
         else:
-            kit.words("pixel", kit.sentence_role(), kit.ink(), 464.0, 328.0).opacity(keep)
-            kit.words("away", kit.sentence_role(), kit.ink(), 740.0, 456.0).opacity(keep)
-            filled := Node::path(a.shader, field_paint(a.shader_box, t / 1000.0))
+            add(a.pixel.node).opacity(keep)
+            add(a.away.node).opacity(keep)
+            filled := shader_fill(a, tau, 1.0)
             if t >= 5800.0:
                 add(filled.shade(SPLIT, params=[8.0 * gone, 4.0 * gone, keep], reach=16.0))
             else:
                 add(filled)
+        if t >= 3600.0:
+            dust(a, t - 3600.0, kit.progress(t, 3600.0, 800.0, kit.enter()) * keep)
