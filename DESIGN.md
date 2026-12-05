@@ -1,5 +1,8 @@
 # motion: design
 
+> This describes the current proof of concept. The design being built is
+> [docs/vnext-design.md](docs/vnext-design.md).
+
 Videos written as hd programs: each frame is a pure function of time. The
 tool is meant for AI to write and check videos, and for people to review
 them.
