@@ -1,0 +1,97 @@
+## Footage (design §5 "Preparation, footage and sound"): a video file
+## probed once while preparing, then drawn frame by frame at source times
+## the scene chooses. `Media` decodes; hd decides which frame, where and
+## when. Picture and sound stay separate: `sound()` is an ordinary audio
+## clip, and a visual retime or echo never touches it.
+##
+## Frames are taken at the stream's nominal rate, so variable-frame-rate
+## files are resampled to it.
+
+use std.crypto.sha256.sha256
+use pkg.geom.Size
+use pkg.native.{Media, SHORT, describe}
+use pkg.node.Node
+use pkg.prepare.{
+    AssetRead,
+    AudioAnalysis,
+    AudioClip,
+    PrepareError,
+    Provenance,
+    Reading,
+    analyze_samples,
+}
+use pkg.time.{Frame, Rate, Time, now}
+
+## A prepared video file.
+@derive(Eq, Debug)
+pub struct Footage:
+    ## The decoder's handle.
+    pub handle: i32
+    ## Its frame size in pixels.
+    pub width: f64
+    pub height: f64
+    pub rate: Rate
+    pub duration: Time
+    pub has_sound: bool
+    pub provenance: Provenance
+    bytes: List[u8]
+
+impl Footage:
+    ## The frame showing at source time `at`, drawn `width` by `height`;
+    ## give one of them and the other keeps the aspect, or neither for the
+    ## frame's own size. Times outside the file hold its first or last
+    ## frame.
+    pub fn at(&self, at: Time, width: f64 = 0.0, height: f64 = 0.0) -> Node:
+        held := if at < Time::zero(): Time::zero() else: at
+        .Footage(self.handle, Size { width: self.width, height: self.height }, width, height, held)
+
+    ## The frame at the current local time: the footage plays on the
+    ## clock of the clip or view that shows it, so `Clip` retimes,
+    ## freezes and loops it.
+    pub fn play(&self, width: f64 = 0.0, height: f64 = 0.0) -> Node $ Frame:
+        self.at(now(), width, height)
+
+    ## The file's sound as an audio clip, for `Video.audio`.
+    pub fn sound(&self) -> AudioClip:
+        AudioClip { bytes: self.bytes, provenance: self.provenance }
+
+## Reads the file at `path` under the asset root and probes it.
+pub fn prepare_footage!(path: string) -> Result[Footage, PrepareError] $ Reading + Media:
+    bytes := match $.use(AssetRead).read!(path):
+        .Ok(b) => b
+        .Err(reason) => return .Err(.Asset(path, reason))
+    let mut info: List[f64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    handle := $.use(Media).open(&bytes, &mut info)
+    if handle < 0:
+        return .Err(.Asset(path, "it isn't footage ffprobe can read (${describe(handle)})"))
+    .Ok(
+        Footage {
+            handle,
+            width: info[0],
+            height: info[1],
+            rate: Rate::new(i64(info[2]), i64(info[3])),
+            duration: Time::from_seconds(info[4]),
+            has_sound: info[5] > 0.0,
+            provenance: Provenance { source: path, hash: sha256(bytes).to_hex() },
+            bytes,
+        },
+    )
+
+## The footage's sound, analyzed once: loudness and onsets.
+pub fn analyze_footage!(footage: &Footage) -> Result[AudioAnalysis, PrepareError] $ Media:
+    if !footage.has_sound:
+        return .Err(.Asset(footage.provenance.source, "it has no sound to analyze"))
+    let capacity = usize(footage.duration.seconds() * 48000.0) + 48000
+    while true:
+        let mut samples: List[f32] = [for _ in 0..capacity => 0.0f32]
+        count := $.use(Media).pcm(footage.handle, &mut samples)
+        if count == SHORT:
+            needed := usize(samples[0])
+            capacity = if needed > capacity * 2: needed else: capacity * 2
+            continue
+        if count < 0:
+            return .Err(
+                .Asset(footage.provenance.source, "its sound didn't decode (${describe(count)})"),
+            )
+        samples.truncate(usize(count))
+        return .Ok(analyze_samples(&samples, 48000))

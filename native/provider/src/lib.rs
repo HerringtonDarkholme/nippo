@@ -40,6 +40,9 @@ pub(crate) struct Shared {
     pub fonts: Vec<(FontData, Vec<i16>)>,
     pub sessions: HashMap<i32, Pipe>,
     pub next_session: i32,
+    /// Decoded footage frames, `width, height, RGBA`, by the slot hd named;
+    /// the canvas's upload command copies one into a texture.
+    pub frames: HashMap<i32, (u32, u32, Vec<u8>)>,
 }
 
 /// A running ffmpeg, the thread that feeds it frames, and the file of this
@@ -60,7 +63,7 @@ pub(crate) struct Pipe {
 }
 
 static SHARED: LazyLock<Mutex<Shared>> =
-    LazyLock::new(|| Mutex::new(Shared { font_ids: HashMap::new(), fonts: Vec::new(), sessions: HashMap::new(), next_session: 0 }));
+    LazyLock::new(|| Mutex::new(Shared { font_ids: HashMap::new(), fonts: Vec::new(), sessions: HashMap::new(), next_session: 0, frames: HashMap::new() }));
 
 pub(crate) fn shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())

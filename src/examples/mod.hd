@@ -5,6 +5,7 @@ use pkg.examples.data_story
 use pkg.examples.diagram
 use pkg.examples.effects
 use pkg.examples.first_light
+use pkg.examples.footage
 use pkg.examples.gate
 use pkg.examples.explainer
 use pkg.examples.social
@@ -55,6 +56,11 @@ pub fn projects() -> List[Project]:
             name: "diagram",
             about: "an SVG drawn on, then animated by part",
             build: build_diagram,
+        },
+        Project {
+            name: "footage",
+            about: "a video file on its own clock, with onsets",
+            build: build_footage,
         },
         Project {
             name: "gate",
@@ -115,6 +121,9 @@ fn build_fx_nested!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_diagram!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([diagram.video(diagram.prepare!()?)])
+
+fn build_footage!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([footage.video(footage.prepare!()?)])
 
 fn build_gate!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([gate.video(gate.prepare!()?)])

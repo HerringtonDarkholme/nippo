@@ -128,7 +128,7 @@ impl Resources {
         self.free(renderer, id);
         use wgpu::TextureUsages as U;
         let (wgpu_format, usage) = match format {
-            0 => (wgpu::TextureFormat::Rgba8Unorm, U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC),
+            0 => (wgpu::TextureFormat::Rgba8Unorm, U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC | U::COPY_DST),
             1 => (wgpu::TextureFormat::Rgba16Float, U::STORAGE_BINDING | U::TEXTURE_BINDING | U::RENDER_ATTACHMENT),
             2 => (wgpu::TextureFormat::Rgba8Unorm, U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC | U::RENDER_ATTACHMENT),
             _ => return None,
@@ -148,6 +148,23 @@ impl Resources {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.textures.insert(id, Texture { width, height, format, texture, view, image: None });
+        Some(())
+    }
+
+    /// Writes straight RGBA pixels into 8-bit texture `id`, made to fit.
+    pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut Renderer, id: u32, width: u32, height: u32, rgba: &[u8]) -> Option<()> {
+        if rgba.len() != (width * height * 4) as usize {
+            return None;
+        }
+        self.texture(device, renderer, id, width, height, 0)?;
+        let t = self.textures.get(&id)?;
+        queue.write_texture(
+            t.texture.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        self.touched(renderer, id);
         Some(())
     }
 

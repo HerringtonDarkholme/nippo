@@ -8,7 +8,8 @@
 ## `transform`. So a blur's radius is measured in the scope's units, and
 ## scaling a finished glow scales its halo, as the compositing laws require.
 
-use pkg.geom.{Affine, Outline, Rect}
+use pkg.geom.{Affine, Outline, Rect, Size}
+use pkg.time.Time
 use pkg.style.{Cap, Color, Join, Paint, Stop, StrokeStyle}
 use pkg.node.{Blend, Geometry}
 
@@ -19,6 +20,11 @@ pub enum Op:
     ## `[glyph, x, y]` triples of shaped font `font`.
     Glyphs(font: u32, size: f64, glyphs: List[f32], color: Color, transform: Affine)
     Image(id: u32, width: f64, height: f64, transform: Affine)
+    ## A footage frame: `Media` decodes it into frame slot `slot` before
+    ## the frame draws, and the program copies it into that slot's texture
+    ## and draws it, `size` by its `source` pixels. Each footage draw in a
+    ## frame has its own slot.
+    Footage(handle: i32, slot: i32, at: Time, source: Size, size: Size, transform: Affine)
     PushLayer(opacity: f64)
     PushClip(outline: Outline, transform: Affine)
     PopLayer
@@ -82,6 +88,11 @@ pub let END_RENDER: f32 = 23.0
 pub let DISPATCH: f32 = 24.0
 pub let BUFFER: f32 = 25.0
 pub let DRAW: f32 = 26.0
+## `texture slot time`: copies the frame `Media` left in `slot` into
+## `texture`. The time only tells programs apart.
+pub let UPLOAD: f32 = 27.0
+## Footage in frame slot `n` draws through texture `FOOTAGE + n`.
+pub let FOOTAGE: u32 = 3000000
 
 # Paint kinds.
 SOLID := 0.0f32
@@ -226,6 +237,17 @@ pub fn encode_op(out: &mut List[f32], op: Op) -> void:
             push_transform(out, transform)
             out.extend([rule(&outline), f32(path.len())])
             out.extend(path)
+        .Footage(_, slot, at, source, size, transform) =>
+            texture := f32(FOOTAGE + u32(slot))
+            out.extend([UPLOAD, texture, f32(slot), f32(at.seconds())])
+            out.push(DRAW_TEXTURE)
+            push_transform(
+                out,
+                transform.then(
+                    Affine::scale(size.width / source.width, size.height / source.height),
+                ),
+            )
+            out.push(texture)
         .PopLayer => out.push(POP_LAYER)
         .PushMask(invert) =>
             out.extend([PUSH_MASK, if invert: 1.0 else: 0.0])

@@ -92,6 +92,8 @@ pub struct Resolver:
     effect: usize = 0
     direct: List[string] = []
     effect_texts: List[Shown] = []
+    ## Footage drawn so far this frame: each gets its own frame slot.
+    slots: i32 = 0
 
 impl Resolver:
     pub fn new() -> Resolver:
@@ -106,6 +108,7 @@ impl Resolver:
         background: Color,
     ) -> Result[Program, ResolveError] $ Shaper:
         let mut ops: List[Op] = []
+        self.slots = 0
         self.walk(node, Affine::identity(), Size {}, &mut ops)?
         .Ok(Program { background, ops })
 
@@ -233,6 +236,11 @@ impl Resolver:
             .Image(name, width, height, _) =>
                 size := self.picture(name)?.fit(width, height)
                 ops.push(.Image(self.picture(name)?.id, size.width, size.height, transform))
+            .Footage(handle, source, width, height, at) =>
+                size := Picture { id: 0, size: source }.fit(width, height)
+                if source.width > 0.0 && source.height > 0.0:
+                    ops.push(.Footage(handle, self.slots, at, source, size, transform))
+                    self.slots += 1
             .Group(children, opacity, own, centered) =>
                 if opacity <= 0.0:
                     return .Ok(())
@@ -458,6 +466,9 @@ impl Resolver:
             .Image(name, width, height, _) =>
                 size := self.picture(name)?.fit(width, height)
                 .Ok(Rect { width: size.width, height: size.height })
+            .Footage(_, source, width, height, _) =>
+                size := Picture { id: 0, size: source }.fit(width, height)
+                .Ok(Rect { width: size.width, height: size.height })
             .Group(children, _, _, _) => self.union(&children, given)
             .Flex(flex, children) =>
                 size := self.lay_out(&flex, &children, given)?.arranged.size
@@ -624,6 +635,11 @@ pub fn paint_bounds(ops: &List[Op]) -> Rect?:
                     k += 3
             .Image(_, width, height, transform) =>
                 found = joined(found, transformed(Rect { width, height }, transform))
+            .Footage(_, _, _, _, size, transform) =>
+                found = joined(
+                    found,
+                    transformed(Rect { width: size.width, height: size.height }, transform),
+                )
             _ => pass
     found
 

@@ -30,6 +30,9 @@ pub enum Node:
     Code(code: CodeNode)
     ## An image or a decoded video frame the video prepared, by name.
     Image(name: string, width: f64, height: f64, source_time: Time?)
+    ## The frame of prepared footage `handle` showing at source time `at`,
+    ## drawn `width` by `height` (one of them 0 keeps the aspect).
+    Footage(handle: i32, source: Size, width: f64, height: f64, at: Time)
     ## Children drawn in order. Opacity applies to the group as a whole.
     Group(children: List[Node], opacity: f64, transform: Affine, centered: bool)
     Flex(flex: Flex, children: List[Node])

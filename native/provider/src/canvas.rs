@@ -410,6 +410,14 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
                 let values = r.take(count)?;
                 context.resources.queue(pipeline, draw, groups, resources, values)?;
             }
+            27 => {
+                // upload: `texture slot time`, the footage frame Media left in
+                // `slot`; the time only tells programs apart.
+                let t = r.take(3)?;
+                let (width, height, rgba) = context.shared.frames.get(&(t[1] as i32))?;
+                let gpu = &mut *context.gpu;
+                context.resources.upload(&gpu.device, &gpu.queue, &mut gpu.renderer, t[0] as u32, *width, *height, rgba)?;
+            }
             25 => {
                 let id = r.one()? as u32;
                 let count = r.one()? as usize;

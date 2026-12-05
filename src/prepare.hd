@@ -11,7 +11,7 @@ use std.encoding.json.decode
 use std.fs.{FsRead, read_bytes}
 use std.http.Http
 use std.path.Path
-use pkg.native.Shaper
+use pkg.native.{Media, Shaper}
 use pkg.style.{MONO, SANS}
 use pkg.time.{Span, Time}
 use pkg.wav.{Pcm, decode as decode_wav}
@@ -44,7 +44,7 @@ pub type Reading = $ AssetRead + FsRead
 pub type Speaking = $ Speech + Http + FsRead
 ## Everything a project's preparation may use: speech, assets, and the
 ## shaper, for layouts measured once (particle assemblies).
-pub type Preparing = $ Speech + Http + FsRead + AssetRead + Shaper
+pub type Preparing = $ Speech + Http + FsRead + AssetRead + Shaper + Media
 
 ## Reads assets from the project folder.
 pub struct FsAssets:
@@ -290,6 +290,8 @@ pub struct AudioClip:
     pub bytes: List[u8]
     pub provenance: Provenance
     pub start: Time = Time { flicks: 0 }
+    ## Where in the file the sound starts playing from.
+    pub from: Time = Time { flicks: 0 }
     pub gain_db: f64 = 0.0
     pub fade_out: Time = Time { flicks: 0 }
 
@@ -298,6 +300,9 @@ impl AudioClip:
         AudioClip { ...self, gain_db: db }
     pub fn at(self, start: Time) -> AudioClip:
         AudioClip { ...self, start }
+    ## Plays from `from` into the file instead of its start.
+    pub fn from(self, from: Time) -> AudioClip:
+        AudioClip { ...self, from }
     pub fn fade_out(self, span: Time) -> AudioClip:
         AudioClip { ...self, fade_out: span }
 
@@ -321,30 +326,38 @@ pub fn analyze_audio!(clip: AudioClip) -> Result[AudioAnalysis, PrepareError]:
         .Ok(p) => p
         .Err(reason) =>
             return .Err(.Asset(clip.provenance.source, "analysis reads 16-bit WAV: $reason"))
-    hop := 1024
     step := usize(pcm.channels) * 2
-    count := pcm.data.len() / step
+    samples := [for k in 0..(pcm.data.len() / step) => f32(
+        f64(sample_at(&pcm.data, k * step)) / 32768.0,
+    )]
+    .Ok(analyze_samples(&samples, pcm.rate))
+
+## The same analysis over mono samples at `rate`: an RMS envelope every
+## 1024 samples, and onsets where it jumps well above its recent average.
+pub fn analyze_samples(samples: &List[f32], rate: u32) -> AudioAnalysis:
+    hop := 1024
+    count := samples.len()
     let mut rms: List[f32] = []
     let at = 0
     while at < count:
         end := if at + hop < count: at + hop else: count
         let sum = 0.0
         for k in at..end:
-            v := f64(sample_at(&pcm.data, k * step)) / 32768.0
+            v := f64(samples[k])
             sum += v * v
         rms.push(f32((sum / f64(end - at)).sqrt()))
         at = end
-    hop_time := Time::from_seconds(f64(hop) / f64(pcm.rate))
+    hop_time := Time::from_seconds(f64(hop) / f64(rate))
     let mut onsets: List[Time] = []
     let recent = 0.0
     for (i, value) in rms.iter().enumerate():
         v := f64(value)
         if i > 4 && v > 0.02 && v > recent * 1.8:
-            t := Time::from_seconds(f64(i * hop) / f64(pcm.rate))
+            t := Time::from_seconds(f64(i * hop) / f64(rate))
             if onsets.is_empty() || (t - onsets[onsets.len() - 1]).seconds() > 0.1:
                 onsets.push(t)
         recent = recent * 0.8 + v * 0.2
-    .Ok(AudioAnalysis { rms, hop: hop_time, onsets })
+    AudioAnalysis { rms, hop: hop_time, onsets }
 
 fn sample_at(bytes: &List[u8], at: usize) -> i64:
     v := i64(bytes[at]) | (i64(bytes[at + 1]) << 8)

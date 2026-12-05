@@ -77,7 +77,10 @@ pub fn main!() -> ExitCode $ Args + Console + FsRead + Http + Shaper + Gpu + Med
                 return ExitCode(1)
     run!(options, video)
 
-fn run!(options: Options, video: Video) -> ExitCode $ Console + Shaper + Gpu + Output + Clock:
+fn run!(
+    options: Options,
+    video: Video,
+) -> ExitCode $ Console + Shaper + Gpu + Media + Output + Clock:
     out := if options.out != "": options.out else: "${options.name}.mp4"
     match options.command:
         "check" =>

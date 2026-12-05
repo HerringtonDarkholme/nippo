@@ -6,7 +6,7 @@ use std.time.{Clock, Instant, elapsed, monotonic}
 use pkg.check.Finding
 use pkg.display.Program
 use pkg.geom.Affine
-use pkg.native.{BAD_KERNEL, Gpu, Output, Shaper, describe}
+use pkg.native.{BAD_KERNEL, Gpu, Media, Output, Shaper, describe}
 use pkg.node.{Node, canvas, group, rect, text}
 use pkg.plan.{Pipelines, Planner}
 use pkg.shading.{LOAD, STORE, frame, geometry_frame}
@@ -72,7 +72,11 @@ pub fn audio_graph(video: &Video) -> string:
     total := video.rate.at(video.rate.frames_in(video.duration)).seconds()
     for (i, track) in video.audio.iter().enumerate():
         delay := i64((track.start.seconds() * 1000.0).round())
-        let mut steps: List[string] = ["adelay=$delay:all=1", "volume=${track.gain_db}dB"]
+        let mut steps: List[string] = []
+        if track.from > Time::zero():
+            steps.push("atrim=start=${track.from.seconds().to_fixed(6)}")
+            steps.push("asetpts=PTS-STARTPTS")
+        steps.extend(["adelay=$delay:all=1", "volume=${track.gain_db}dB"])
         if track.fade_out > Time::zero():
             fade := track.fade_out.seconds()
             steps.push("afade=t=out:st=${(total - fade).to_fixed(3)}:d=${fade.to_fixed(3)}")
@@ -247,12 +251,27 @@ impl Painter:
             .Some(pipelines) => self.planner.plan(program, &pipelines)
             .None => self.planner.plan(program, &Pipelines { load: 0, store: 0 })
 
-    fn paint(&mut self, video: &Video, index: i64) -> Result[void, RenderError] $ Gpu + Shaper:
+    fn paint(
+        &mut self,
+        video: &Video,
+        index: i64,
+    ) -> Result[void, RenderError] $ Gpu + Shaper + Media:
         program := self.frame(video, index)?
         self.report.frames += 1
         if self.last == .Some(program):
             self.report.repeated += 1
             return check($.use(Gpu).repeat(), "repeat a frame")
+        # Footage frames are decoded before the program that draws them.
+        for op in program.ops:
+            match op:
+                .Footage(handle, slot, at, _, _, _) =>
+                    # 705.6 flicks to a microsecond.
+                    micros := at.flicks * 10 / 7056
+                    check(
+                        $.use(Media).frame(handle, micros, slot),
+                        "decode footage at ${at.seconds()} s",
+                    )?
+                _ => pass
         self.compile(&program)?
         check($.use(Gpu).draw(&self.commands(&program)), "draw a frame")?
         self.last = .Some(program)
@@ -300,7 +319,7 @@ pub fn render!(
     video: Video,
     path: string,
     profile: ExportProfile,
-) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Clock:
+) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
     let mut painter = start(&video, profile, path)?
     for index in 0..video.rate.frames_in(video.duration):
@@ -313,7 +332,7 @@ pub fn interval!(
     span: Span,
     path: string,
     profile: ExportProfile,
-) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Clock:
+) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
     let mut painter = start(&video, profile, path)?
     first := span.start.frame_index(video.rate)
@@ -329,7 +348,7 @@ pub fn still!(
     video: Video,
     time: Time,
     path: string,
-) -> Result[void, RenderError] $ Gpu + Output + Shaper + Clock:
+) -> Result[void, RenderError] $ Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
     let mut painter = start(&video, .Png, path)?
     painter.paint(&video, time.frame_index(video.rate))?
@@ -343,7 +362,7 @@ pub fn sheet!(
     every: Time,
     columns: usize,
     path: string,
-) -> Result[void, RenderError] $ Gpu + Output + Shaper + Clock:
+) -> Result[void, RenderError] $ Gpu + Output + Shaper + Media + Clock:
     across := if columns < 1: 1 else: columns
     let mut times: List[Time] = []
     let t = Time::zero()
