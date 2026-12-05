@@ -6,6 +6,9 @@
 //! Frames come out at the stream's nominal rate (constant frame rate), so
 //! frame `n` shows from `n / rate`. Decoding runs forward; a request behind
 //! the decoder, or more than two seconds ahead, restarts it at a seek.
+//! Played backwards, a decoder decodes the run of frames ending at the
+//! one asked for and keeps them, so reversing costs one seek per run
+//! rather than one per frame.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -55,7 +58,16 @@ struct Decoder {
     last: Arc<Vec<u8>>,
     /// When it was last asked for a frame, in `Media::tick`s.
     used: u64,
+    /// The frame asked for last, to tell playing backwards from a jump.
+    asked: i64,
+    /// Frames kept for playing backwards, by index.
+    back: HashMap<i64, Arc<Vec<u8>>>,
+    /// Set while the decoder reads a backward run into `back`.
+    filling: bool,
 }
+
+/// Bytes of frames a decoder keeps for playing backwards.
+const BACK_BYTES: usize = 128 << 20;
 
 impl Drop for Decoder {
     fn drop(&mut self) {
@@ -260,13 +272,23 @@ fn begin(clip: &mut Clip, micros: i64, slot: i32, tick: u64) -> Result<i64, i32>
     let matrix = if clip.untagged_hd { "scale=in_color_matrix=bt709:in_range=tv" } else { "scale" };
     let decoder = clip.decoders.entry(slot).or_default();
     decoder.used = tick;
+    let backwards = wanted < decoder.asked && decoder.asked - wanted <= 4;
+    decoder.asked = wanted;
+    if decoder.back.contains_key(&wanted) {
+        return Ok(wanted);
+    }
     // The frame read last (`next - 1`) is held, so asking for it again,
     // as slow motion does, reads nothing.
     let held = wanted == decoder.next - 1 && !decoder.last.is_empty();
     let behind = wanted < decoder.next && !held;
     if !held && (decoder.process.is_none() || behind || wanted > decoder.next + ahead) {
         stop(&mut decoder.process);
-        let seek = wanted as f64 * den as f64 / num as f64;
+        // Backwards: start a run's length earlier and keep the whole run.
+        let run = (BACK_BYTES / size.max(1)).clamp(1, 30) as i64;
+        let first = if backwards && behind { (wanted - run + 1).max(0) } else { wanted };
+        decoder.back.clear();
+        decoder.filling = first < wanted;
+        let seek = first as f64 * den as f64 / num as f64;
         let mut command = Command::new("ffmpeg");
         command.args(["-v", "error", "-noautorotate", "-ss", &format!("{seek:.6}")]);
         if let Some(name) = codec {
@@ -289,7 +311,7 @@ fn begin(clip: &mut Clip, micros: i64, slot: i32, tick: u64) -> Result<i64, i32>
             }
         });
         decoder.process = Some((child, ahead));
-        decoder.next = wanted;
+        decoder.next = first;
     }
     Ok(wanted)
 }
@@ -299,6 +321,11 @@ fn begin(clip: &mut Clip, micros: i64, slot: i32, tick: u64) -> Result<i64, i32>
 fn collect(clip: &mut Clip, slot: i32, wanted: i64) -> i32 {
     let (width, height) = (clip.width, clip.height);
     let Some(decoder) = clip.decoders.get_mut(&slot) else { return BAD_INPUT };
+    if let Some(kept) = decoder.back.get(&wanted) {
+        decoder.last = Arc::clone(kept);
+        shared().frames.insert(slot, (width, height, Arc::clone(&decoder.last)));
+        return OK;
+    }
     while decoder.next <= wanted {
         let Some((_, ahead)) = decoder.process.as_mut() else { break };
         match ahead.recv() {
@@ -308,7 +335,15 @@ fn collect(clip: &mut Clip, slot: i32, wanted: i64) -> i32 {
                 break;
             }
         }
+        if decoder.filling {
+            decoder.back.insert(decoder.next, Arc::clone(&decoder.last));
+        }
         decoder.next += 1;
+    }
+    if decoder.filling {
+        // The run is read; going on forward would decode frames no one asks for.
+        decoder.filling = false;
+        stop(&mut decoder.process);
     }
     if decoder.last.is_empty() {
         return BAD_INPUT;
@@ -398,9 +433,25 @@ mod tests {
                 wrong.push((k, found));
             }
         }
+        // Played backwards from the end, every frame matches, and the
+        // decoder restarts once a run, not once a frame.
+        let mut starts = 0;
+        let mut backwards = Vec::new();
+        for k in (0..80i64).rev() {
+            let before = media.clips[0].decoders.get(&7).map(|d| d.back.len());
+            if frame_at(7, k) != forward[k as usize] {
+                backwards.push(k);
+            }
+            let after = media.clips[0].decoders.get(&7).map(|d| d.back.len());
+            if before != after {
+                starts += 1;
+            }
+        }
         drop(media);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(wrong.is_empty(), "seeking gave other frames (asked, got): {wrong:?}");
+        assert!(backwards.is_empty(), "playing backwards gave other frames at {backwards:?}");
+        assert!(starts <= 5, "{starts} restarts for 80 frames backwards");
     }
 
     #[test]

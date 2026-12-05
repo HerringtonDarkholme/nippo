@@ -17,7 +17,8 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 - SVG import in hd: shapes, paths, transforms, `use`, gradients and ids; draw-on by path length; per-part edits by id (`diagram`).
 - Pinned fonts: Inter and JetBrains Mono in `fonts/`, checked by hash and registered with the shaper; renders no longer depend on the machine's fonts.
 - Clips, local time as a `$ Frame` requirement, word reveals and styles, echo, speed, fades, series and parallel placement. `first-light` renders end to end.
-- Vello rendering with double-buffered readback and a bounded x264 writer.
+- Vello rendering with one GPU submission a frame, a readback ring and a bounded x264 writer.
+- `nippo profile NAME --at MS --until MS --every MS`: a render split into stretches, each with its time a frame in hd, native CPU, GPU wait and encoder wait.
 - GPU shaders with user WGSL, blend modes, alpha masks and the looks library (glow, shadow, sweep, card flip, ink and liquid reveals, luma mask, film finish). The `effects` project is the lab.
 - Geometry nodes, and particles as library code over them: dots, sparks, confetti, dust, and particle assembly from any fill, text included (`assembly`).
 - Bar charts with keyed marks (`data-story`, in three aspect ratios).

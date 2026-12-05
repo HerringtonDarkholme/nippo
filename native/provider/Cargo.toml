@@ -18,3 +18,8 @@ cc = "1"
 
 [profile.release]
 debug = false
+
+# Vello with one change: renders can be batched into one submission
+# (vendor/vello, marked "nippo:").
+[patch.crates-io]
+vello = { path = "../vendor/vello" }

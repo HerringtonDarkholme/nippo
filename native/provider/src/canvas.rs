@@ -3,9 +3,10 @@
 //! work is hd's plan (`pkg.plan`); this file only executes it, through
 //! `resources`: textures, Vello renders into them, and compute dispatches.
 //!
-//! Drawing is pipelined: `draw` submits its frame and then reads back the
-//! frame before it, so the GPU draws one frame while hd builds the next.
-//! Two readback buffers take turns; `flush` reads back the last one.
+//! Drawing is pipelined: `draw` submits its frame, offscreen work and all,
+//! as one submission, then reads back the frames older than `IN_FLIGHT`,
+//! so the GPU draws while hd builds the next frame. A ring of readback
+//! buffers takes turns; `flush` reads back the rest.
 //!
 //! The encoding is `pkg.display`'s and `pkg.plan`'s: a background `r g b a`,
 //! then commands, each an opcode and its numbers.
@@ -33,12 +34,12 @@ struct Target {
     height: u32,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    /// Two buffers, so one frame can be read while the next is copied.
-    readback: [wgpu::Buffer; 2],
+    /// One buffer for each frame in flight.
+    readback: Vec<wgpu::Buffer>,
     /// The buffer the next frame is copied into.
     next: usize,
     /// A frame submitted but not yet read back: its buffer and submission.
-    pending: Option<(usize, wgpu::SubmissionIndex)>,
+    pending: std::collections::VecDeque<(usize, wgpu::SubmissionIndex)>,
     padded_row: u32,
     /// The last frame's pixels, kept for `repeat`; the writer shares them.
     pixels: Arc<Vec<u8>>,
@@ -116,7 +117,7 @@ pub unsafe extern "C" fn canvas_open(this: *mut c_void, width: u32, height: u32,
             mapped_at_creation: false,
         })
     };
-    let readback = [buffer(), buffer()];
+    let readback = (0..in_flight()).map(|_| buffer()).collect();
     let pixels = Arc::new(Vec::new());
     canvas.target = Some(Target {
         width,
@@ -125,7 +126,7 @@ pub unsafe extern "C" fn canvas_open(this: *mut c_void, width: u32, height: u32,
         view,
         readback,
         next: 0,
-        pending: None,
+        pending: std::collections::VecDeque::new(),
         padded_row,
         pixels,
         session,
@@ -460,11 +461,31 @@ fn send(session: i32, pixels: Arc<Vec<u8>>, waited: &mut f64) -> i32 {
     if sent.is_err() { ENCODER_FAILED } else { OK }
 }
 
-/// Waits for the pending frame, if any, copies its pixels out of the
+/// Frames submitted but not yet read back, at most: 1 reads each frame
+/// back while the next is drawn. More measured no faster on a shared GPU;
+/// NIPPO_IN_FLIGHT overrides it.
+const IN_FLIGHT: usize = 1;
+
+fn in_flight() -> usize {
+    std::env::var("NIPPO_IN_FLIGHT").ok().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).unwrap_or(IN_FLIGHT) + 1
+}
+
+/// Reads back every pending frame, oldest first.
+fn drain(gpu: &Gpu, target: &mut Target) -> i32 {
+    while !target.pending.is_empty() {
+        let code = read_back(gpu, target);
+        if code != OK {
+            return code;
+        }
+    }
+    OK
+}
+
+/// Waits for the oldest pending frame, if any, copies its pixels out of the
 /// padded rows into a spare buffer (the frame's only copy), and hands
 /// them to the encoder.
 fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
-    let Some((slot, submission)) = target.pending.take() else { return OK };
+    let Some((slot, submission)) = target.pending.pop_front() else { return OK };
     let wait = wgpu::PollType::Wait { submission_index: Some(submission), timeout: None };
     let started = Instant::now();
     let polled = gpu.device.poll(wait);
@@ -503,6 +524,9 @@ pub unsafe extern "C" fn canvas_draw(this: *mut c_void, list: *const f32, list_l
 unsafe fn draw(canvas: &mut Canvas, list: *const f32, list_len: usize) -> i32 {
     let (Some(gpu), Some(target)) = (canvas.gpu.as_mut(), canvas.target.as_mut()) else { return NOT_OPEN };
     let full = Rect::new(0.0, 0.0, target.width as f64, target.height as f64);
+    // The whole frame, offscreen work included, goes to the GPU as one
+    // submission.
+    gpu.renderer.begin_batch();
     let background = {
         let shared = shared();
         let mut context = Context { gpu, resources: &mut canvas.resources, shared: &shared, images: &canvas.images };
@@ -526,12 +550,19 @@ unsafe fn draw(canvas: &mut Canvas, list: *const f32, list_len: usize) -> i32 {
         },
         wgpu::Extent3d { width: target.width, height: target.height, depth_or_array_layers: 1 },
     );
-    let submission = gpu.queue.submit([commands.finish()]);
+    gpu.renderer.record(&gpu.queue, commands.finish());
+    let Some(submission) = gpu.renderer.submit_batch(&gpu.queue) else { return GPU_FAILED };
     target.readback[slot].slice(..).map_async(wgpu::MapMode::Read, |_| {});
-    target.next = 1 - slot;
-    let previous = read_back(gpu, target);
-    target.pending = Some((slot, submission));
-    previous
+    target.next = (slot + 1) % target.readback.len();
+    target.pending.push_back((slot, submission));
+    // The oldest frames go to the encoder once the ring is full.
+    while target.pending.len() >= target.readback.len() {
+        let code = read_back(gpu, target);
+        if code != OK {
+            return code;
+        }
+    }
+    OK
 }
 
 #[no_mangle]
@@ -545,8 +576,8 @@ pub unsafe extern "C" fn canvas_repeat(this: *mut c_void) -> i32 {
 
 fn repeat(canvas: &mut Canvas) -> i32 {
     let (Some(gpu), Some(target)) = (canvas.gpu.as_ref(), canvas.target.as_mut()) else { return NOT_OPEN };
-    // The frame to repeat may still be on the GPU: read it back first.
-    let code = read_back(gpu, target);
+    // The frame to repeat may still be on the GPU: read back everything.
+    let code = drain(gpu, target);
     if code != OK {
         return code;
     }
@@ -564,7 +595,7 @@ pub unsafe extern "C" fn canvas_flush(this: *mut c_void) -> i32 {
     let started = Instant::now();
     let canvas = &mut *(this as *mut Canvas);
     let code = match (canvas.gpu.as_ref(), canvas.target.as_mut()) {
-        (Some(gpu), Some(target)) => read_back(gpu, target),
+        (Some(gpu), Some(target)) => drain(gpu, target),
         _ => NOT_OPEN,
     };
     canvas.in_calls += started.elapsed().as_nanos() as f64;

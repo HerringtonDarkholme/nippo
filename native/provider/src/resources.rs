@@ -71,8 +71,6 @@ pub struct Resources {
     buffers: HashMap<u32, wgpu::Buffer>,
     by_source: HashMap<String, usize>,
     pending: Vec<Dispatch>,
-    uniforms: Option<wgpu::Buffer>,
-    uniform_records: usize,
     /// Pipelines and texture formats whose bindings validated once; after
     /// that, bind groups for them skip the (blocking) validation scope.
     validated: HashSet<(usize, Vec<i64>)>,
@@ -103,7 +101,7 @@ fn checked<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T, Str
 
 impl Resources {
     pub fn new() -> Resources {
-        Resources { textures: HashMap::new(), pipelines: Vec::new(), buffers: HashMap::new(), by_source: HashMap::new(), depths: HashMap::new(), samples: HashMap::new(), pending: Vec::new(), uniforms: None, uniform_records: 0, validated: HashSet::new() }
+        Resources { textures: HashMap::new(), pipelines: Vec::new(), buffers: HashMap::new(), by_source: HashMap::new(), depths: HashMap::new(), samples: HashMap::new(), pending: Vec::new(), validated: HashSet::new() }
     }
 
     /// Builds a compute pipeline from complete WGSL with one entry point,
@@ -316,19 +314,13 @@ impl Resources {
                 }
             }
         }
-        if self.uniform_records < pending.len() || self.uniforms.is_none() {
-            self.uniform_records = pending.len().next_power_of_two().max(16);
-            self.uniforms = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("hd uniforms"),
-                size: (self.uniform_records * RECORD) as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-        }
-        let uniforms = self.uniforms.clone()?;
-        for (i, d) in pending.iter().enumerate() {
-            queue.write_buffer(&uniforms, (i * RECORD) as u64, &d.uniforms);
-        }
+        // Filled at creation, not by a queued write: a frame's work is
+        // submitted at once, and queued writes would all land before it.
+        let records: Vec<u8> = pending.iter().flat_map(|d| d.uniforms).collect();
+        let uniforms = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor { label: Some("hd uniforms"), contents: &records, usage: wgpu::BufferUsages::UNIFORM },
+        );
         let bind = |i: usize, d: &Dispatch| {
             let mut entries = vec![wgpu::BindGroupEntry {
                 binding: 0,
@@ -416,7 +408,7 @@ impl Resources {
                 at += 1;
             }
         }
-        queue.submit([commands.finish()]);
+        renderer.record(queue, commands.finish());
         // Vello draws textures as images and keeps its own copy until told
         // they changed: a draw's target changed, as did any bound texture.
         for d in &pending {

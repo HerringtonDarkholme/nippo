@@ -476,6 +476,57 @@ pub fn render!(
         painter.paint(&video, index)?
     finish!(painter, started)
 
+## Where one stretch of a render went: frames `first` up to `last`, the
+## wall time, and of it the native calls, the GPU wait inside them and
+## the encoder wait; the rest is hd building frames.
+pub struct Slice:
+    pub first: i64
+    pub last: i64
+    pub seconds: f64
+    pub native: f64
+    pub gpu: f64
+    pub encode: f64
+
+## Renders `from` up to `until` (the end if zero) like `render!`,
+## measuring every `every`.
+pub fn profile_render!(
+    video: Video,
+    path: string,
+    export: ExportProfile,
+    from: Time,
+    until: Time,
+    every: Time,
+) -> Result[List[Slice], RenderError] $ Gpu + Output + Shaper + Media + Clock:
+    let mut painter = start!(&video, export, path)?
+    let mut slices: List[Slice] = []
+    let mut timings: List[f64] = [0.0, 0.0, 0.0]
+    _ := $.use(Gpu).timings(&mut timings)
+    whole := video.rate.frames_in(video.duration)
+    stop := video.rate.frames_in(until)
+    frames := if until == Time::zero() || stop > whole: whole else: stop
+    counted := video.rate.frames_in(every)
+    step := if counted < 1: 1 else: counted
+    let first = video.rate.frames_in(from)
+    while first < frames:
+        last := if first + step < frames: first + step else: frames
+        started := monotonic()
+        for index in first..last:
+            painter.paint(&video, index)?
+        _ := $.use(Gpu).timings(&mut timings)
+        slices.push(
+            Slice {
+                first,
+                last,
+                seconds: f64(elapsed(started).as_milliseconds()) / 1000.0,
+                native: timings[0] / 1.0e9,
+                gpu: timings[1] / 1.0e9,
+                encode: timings[2] / 1.0e9,
+            },
+        )
+        first = last
+    _ := finish!(painter, monotonic())?
+    .Ok(slices)
+
 ## The gain a loudness target asks for, if the video has one and sound.
 fn level_for!(video: &Video, profile: ExportProfile) -> Result[Leveling?, RenderError] $ Media:
     match video.loudness:
