@@ -61,6 +61,8 @@ Scenes without effects stay within 5% of the vector-only path. Measure preparati
 
 ## Milestones
 
+Milestones 1 and 2 have met their exit conditions. Milestone 2's showcases are `kinetic`, `surfaces`, `gate`, `social`, `assembly`, `sentence`, `footage` and `diagram`. Its recipes are in `pkg.looks`, `pkg.transitions`, `pkg.surface`, `pkg.patterns`, `pkg.particles`, `pkg.reactive` and the clip operations (echo, trail, motion blur, speed). Quality and cost are the `effect_scale` knob and chapter 4's cost table. Milestone 3 is next.
+
 | Milestone | Exit condition |
 |---|---|
 | **1. Most explainer videos need nothing else** | Prepared fonts and assets; local time and cues; narration and word captions; code and text morphs; basic charts, diagrams, math and SVG; footage and audio analysis; aspect variants; checks, stills, sheets and inspection. The library has masks, glow and sweep, organic reveals, titles and lower thirds, backgrounds, sparks, a card flip and a film finish. All four example projects render. |
