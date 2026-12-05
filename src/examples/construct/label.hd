@@ -1,0 +1,39 @@
+## The film's corner label: the call that draws what's on screen, as
+## written in the scene, in small mono at the bottom right. Nothing else:
+## no title, no caps, no prose. Scenes say what they show with
+## `features(a)` (`kit.Feature`); the label is drawn over the whole film,
+## outside the scenes, so transitions don't bend it.
+
+use pkg.prelude.{Child, Color}
+use pkg.node.{Build, Node, add, group}
+use pkg.style.MONO
+use pkg.examples.construct.kit
+
+SIZE := 24.0
+# JetBrains Mono's advance, in em.
+ADVANCE := 0.6
+RIGHT := 1824.0
+BASELINE := 1000.0
+FADE := 220.0
+
+## The label at film time `t` (ms): the feature showing in the scene
+## that holds `t`, given each scene's start (ms), its features and
+## whether it is on paper.
+pub fn corner(starts: List[f64], scenes: List[List[kit.Feature]], paper: List[bool], t: f64) -> Child $ Build:
+    let k = 0
+    for i in 0..starts.len():
+        if t >= starts[i]:
+            k = i
+    local := t - starts[k]
+    group:
+        for f in scenes[k]:
+            if local < f.from || local >= f.to:
+                continue
+            shown := ((local - f.from) / FADE).min(1.0) * ((f.to - local) / FADE).min(1.0)
+            color := if paper[k]: kit.ink().fade(0.5) else: Color { r: 0.59, g: 0.63, b: 0.70, a: 1.0 }
+            width := ADVANCE * SIZE * f64(f.call.chars().count())
+            add(
+                Node::text(f.call, size=SIZE, font=MONO, color=color)
+                    .translate(RIGHT - width, BASELINE - SIZE + 6.0 * (1.0 - shown))
+                    .opacity(shown),
+            )
