@@ -1,0 +1,224 @@
+## Transitions and the operations behind them (design §4 "A coherent
+## effect library", reveals and transitions): whip pans, film burns, a
+## prism split and a page curl. Each is ordinary hd and WGSL over the
+## shader primitive, exact at its ends: the outgoing sample at 0, the
+## incoming one at 1. `smear` and `prism` are looks of their own, so a
+## project reuses them outside a transition.
+
+use pkg.clip.Transition
+use pkg.geom.Point
+use pkg.looks.NOISE
+use pkg.node.{Edge, Look, Node, group, shader}
+
+# ---------------------------------------------------------------- smear
+
+## A directional blur: every pixel averages the source along a segment
+## `param(0), param(1)` units long, centered on it.
+pub let SMEAR: string = """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let d = vec2<f32>(param(0), param(1)) * SCALE;
+    let taps = min(i32(ceil(length(d))), 96);
+    if taps <= 1 { return source(p); }
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k <= taps; k++) {
+        sum += source(p + d * (f32(k) / f32(taps) - 0.5));
+    }
+    return sum / f32(taps + 1);
+}
+"""
+
+## Motion blur along `(dx, dy)` units: the streak a fast move leaves.
+## Identity for a zero vector; grows the paint by half the streak.
+pub fn smear(dx: f64, dy: f64) -> Look:
+    fn(node: Node) -> Node:
+        length := (dx * dx + dy * dy).sqrt()
+        if length < 0.5: node else: node.shade(SMEAR, params=[dx, dy], reach=length / 2.0)
+
+fn direction(toward: Edge) -> Point:
+    match toward:
+        .Left => Point { x: -1.0, y: 0.0 }
+        .Right => Point { x: 1.0, y: 0.0 }
+        .Top => Point { x: 0.0, y: -1.0 }
+        .Bottom => Point { x: 0.0, y: 1.0 }
+
+fn ease(t: f64) -> f64:
+    t * t * (3.0 - 2.0 * t)
+
+## A whip pan: both samples rush `toward` an edge, `distance` units (the
+## frame's width or height), streaked by up to `streak` units of motion
+## blur at the middle.
+pub fn whip_pan(toward: Edge = .Left, distance: f64 = 1920.0, streak: f64 = 260.0) -> Transition:
+    d := direction(toward)
+    combine := fn(outgoing: Node, incoming: Node, progress: f64) -> Node:
+        if progress <= 0.0:
+            return outgoing
+        if progress >= 1.0:
+            return incoming
+        s := ease(progress)
+        blur := streak * (progress * 3.141592653589793).sin()
+        group(
+            [
+                outgoing.translate(d.x * distance * s, d.y * distance * s),
+                incoming.translate(d.x * distance * (s - 1.0), d.y * distance * (s - 1.0)),
+            ],
+        )
+            .look(smear(d.x * blur, d.y * blur))
+    .With(combine)
+
+# ---------------------------------------------------------------- film burn
+
+## Input 0 burns away into input 1 along a seeded front: a hot rim, warm
+## overexposure ahead of it. `param(0)` progress, `param(1)` seed,
+## `param(2..3)` where it starts, as fractions of the region.
+pub let FILM_BURN: string = """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let a = source(p);
+    let b = input(1, p);
+    let t = param(0);
+    let u = (unit(p) - REGION.xy) / REGION.w;
+    let origin = vec2<f32>(param(2) * REGION.z / REGION.w, param(3));
+    let h = length(u - origin) * 0.8 + 0.5 * fbm(u * 3.0 + vec2<f32>(param(1), param(1) * 0.37));
+    let front = mix(-0.1, 2.3, t);
+    let ahead = h - front;
+    let burnt = 1.0 - smoothstep(-0.04, 0.0, ahead);
+    let heat = exp(-max(ahead, 0.0) * 5.0) * (1.0 - burnt);
+    var warm = a;
+    warm = vec4<f32>(a.rgb + working(vec3<f32>(1.0, 0.55, 0.2)) * heat * 0.9 * a.a, a.a);
+    let rim = exp(-abs(ahead) * 40.0);
+    let hot = working(mix(vec3<f32>(1.0, 0.45, 0.1), vec3<f32>(1.0, 0.95, 0.7), rim));
+    var c = mix(warm, b, burnt);
+    let cover = max(a.a, b.a);
+    c = vec4<f32>(c.rgb + hot * rim * 1.4 * cover, c.a);
+    return clamp(c, vec4<f32>(0.0), vec4<f32>(max(c.a, 0.0)));
+}
+"""
+
+## The outgoing picture burns away into the incoming one, starting at
+## `(x, y)` (fractions of the frame) with a seeded ragged front.
+pub fn film_burn(seed: f64 = 7.0, x: f64 = 0.2, y: f64 = 0.8) -> Transition:
+    combine := fn(outgoing: Node, incoming: Node, progress: f64) -> Node:
+        if progress <= 0.0:
+            return outgoing
+        if progress >= 1.0:
+            return incoming
+        shader(NOISE + FILM_BURN, [outgoing, incoming], params=[progress, seed, x, y])
+    .With(combine)
+
+# ---------------------------------------------------------------- prism
+
+## The source split into a spectrum along `param(0), param(1)` units:
+## eight taps from one end of the segment to the other, each weighted by a
+## hue, normalized per channel.
+pub let PRISM: string = """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let d = vec2<f32>(param(0), param(1)) * SCALE;
+    if length(d) < 0.25 { return source(p); }
+    var sum = vec3<f32>(0.0);
+    var weights = vec3<f32>(0.0);
+    var alpha = 0.0;
+    for (var k = 0; k < 8; k++) {
+        let t = f32(k) / 7.0;
+        let w = 0.5 + 0.5 * cos(6.2831853 * (t * 0.75 + vec3<f32>(0.0, 0.33, 0.67)));
+        let s = source(p + d * (t - 0.5));
+        sum += s.rgb * w;
+        weights += w;
+        alpha = max(alpha, s.a);
+    }
+    let rgb = min(sum / weights, vec3<f32>(alpha));
+    return vec4<f32>(rgb, alpha);
+}
+"""
+
+## A chromatic split: the source's colors fanned `amount` units apart
+## along `angle` degrees. Identity at 0.
+pub fn prism(amount: f64, angle: f64 = 0.0) -> Look:
+    fn(node: Node) -> Node:
+        if amount.abs() < 0.25:
+            node
+        else:
+            radians := angle * 3.141592653589793 / 180.0
+            dx := amount * radians.cos()
+            dy := amount * radians.sin()
+            node.shade(PRISM, params=[dx, dy], reach=amount.abs() / 2.0)
+
+## A crossfade through a prism: both samples split apart toward the
+## middle, up to `amount` units, then settle.
+pub fn prism_transition(amount: f64 = 90.0, angle: f64 = 0.0) -> Transition:
+    combine := fn(outgoing: Node, incoming: Node, progress: f64) -> Node:
+        if progress <= 0.0:
+            return outgoing
+        if progress >= 1.0:
+            return incoming
+        split := amount * (progress * 3.141592653589793).sin()
+        mix := ease(progress)
+        group([outgoing.opacity(1.0 - mix), incoming.opacity(mix)]).look(prism(split, angle))
+    .With(combine)
+
+# ---------------------------------------------------------------- page curl
+
+## Input 0 is a page curling away over input 1. The page rolls on a
+## cylinder of `param(3)` units whose axis sweeps along the direction
+## `param(1), param(2)` from the region's far corner to its near one as
+## `param(0)` goes 0 to 1. The page's back shows as paper; the curl casts
+## a soft shadow on what is under it.
+pub let PAGE_CURL: string = """
+fn nippo_page(p: vec2<f32>, along: vec2<f32>, by: f32) -> vec4<f32> {
+    return source(p + along * by * SCALE);
+}
+
+fn nippo_back(c: vec4<f32>, light: f32) -> vec4<f32> {
+    let paper = working(vec3<f32>(0.93, 0.92, 0.89)) * light;
+    return vec4<f32>(mix(c.rgb, paper * c.a, 0.82), c.a);
+}
+
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let pi = 3.14159265;
+    let d = normalize(vec2<f32>(param(1), param(2)));
+    let r = max(param(3), 1.0);
+    let c0 = dot(REGION.xy, d);
+    let c1 = dot(REGION.xy + vec2<f32>(REGION.z, 0.0), d);
+    let c2 = dot(REGION.xy + vec2<f32>(0.0, REGION.w), d);
+    let c3 = dot(REGION.xy + REGION.zw, d);
+    let far = max(max(c0, c1), max(c2, c3));
+    let near = min(min(c0, c1), min(c2, c3));
+    let f = mix(far, near - r, param(0));
+    let s = dot(unit(p), d) - f;
+    var page = vec4<f32>(0.0);
+    if s <= r {
+        var front = vec4<f32>(0.0);
+        var back = vec4<f32>(0.0);
+        if s > 0.0 {
+            let angle = asin(clamp(s / r, -1.0, 1.0));
+            back = nippo_back(nippo_page(p, d, r * (pi - angle) - s), 0.8 + 0.2 * sin(angle));
+            front = nippo_page(p, d, r * angle - s) * (0.55 + 0.45 * cos(angle));
+        } else {
+            back = nippo_back(nippo_page(p, d, pi * r - 2.0 * s), 0.97);
+            front = source(p);
+        }
+        page = back + front * (1.0 - back.a);
+    }
+    var under = input(1, p);
+    let gap = s - r;
+    if gap > 0.0 {
+        under = under * (1.0 - 0.45 * exp(-gap / (r * 0.7)));
+    }
+    return page + under * (1.0 - page.a);
+}
+"""
+
+## The outgoing picture curls away like a page from its corner toward
+## `angle` degrees (0 points right, 90 down: the default lifts the
+## bottom-right corner), rolled on a cylinder of `radius` units.
+pub fn page_curl(radius: f64 = 90.0, angle: f64 = 35.0) -> Transition:
+    radians := angle * 3.141592653589793 / 180.0
+    combine := fn(outgoing: Node, incoming: Node, progress: f64) -> Node:
+        if progress <= 0.0:
+            return outgoing
+        if progress >= 1.0:
+            return incoming
+        shader(
+            PAGE_CURL,
+            [outgoing, incoming],
+            params=[ease(progress), radians.cos(), radians.sin(), radius],
+        )
+    .With(combine)

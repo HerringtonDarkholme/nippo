@@ -4,6 +4,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 ## Built
 
+- Transitions (`transitions`): whip pan over a directional `smear`, film burn, prism split and page curl, each a `Transition.With` in `pkg.transitions` (202 fps over the lab).
 - Linear light for effects: with `ColorPipeline::LinearToSdr`, load decodes sRGB, effects (blur, glow, masks, shaders) work in linear light, and store encodes it again; `working(c)` converts color parameters and `display(c)` grades as displayed (the film finish). Vello's own vector blending stays sRGB. fx-1 309–321 fps.
 - Text morphs: matched words glide, the rest fade, exact ends (`sentence`); `shift_words` moves words after layout.
 - Math: Typst formulas typeset by a dev task into retained SVGs, imported as outlines (`formula`).
@@ -23,7 +24,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 - The integration gate (`gate`): chapter 1's `headline` and chapter 3's `emphasized_headline`, reused with other props and clocks, retimed by a speed ramp and echoed, glow and mask in both orders, a particle assembly from the title's fill, a film finish under captions that stay sharp. Shuffled-order sampling gives identical programs.
 
-All twelve projects render and pass their checks.
+All thirteen projects render and pass their checks.
 
 ## In progress
 

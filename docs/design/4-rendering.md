@@ -79,6 +79,16 @@ A `Look` is `fn(Node) -> Node`, applied with `node.look(look)` or `clip.look(loo
 | `Background::aurora(size, palette, seed)` | Opaque coverage of `size`, a direct seeded function of time |
 | `Title::neon(text, size, max_width, max_lines, color)` | Pinned bold face, stable wrapping, bounded glow; too many lines is a preflight error |
 
+`pkg.transitions` holds the transitions, each a `Transition.With` exact at 0 and 1:
+
+| Recipe | Contract |
+|---|---|
+| `smear(dx, dy)` | Directional blur along a vector in units, up to 96 taps; identity at zero; grows paint by half the vector |
+| `whip_pan(toward, distance, streak)` | Both samples translate together, eased; `smear` peaks at the middle |
+| `film_burn(seed, x, y)` | One two-input shader: a seeded fbm front from `(x, y)`, warm overexposure ahead, a hot rim |
+| `prism(amount, angle)`, `prism_transition(amount, angle)` | Eight hue-weighted taps along a segment, normalized per channel; alpha is the taps' maximum |
+| `page_curl(radius, angle)` | The outgoing sample rolled on a cylinder sweeping corner to corner; the back shows as paper; a soft shadow on the incoming sample |
+
 Looks that need two copies of their source (glow, shadow) draw it twice; identical scopes in a frame share one result, so the copy costs only vector drawing. Library versions, defaults and seeds are part of render identity.
 
 ## A coherent effect library

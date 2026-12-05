@@ -10,6 +10,7 @@ use pkg.examples.formula
 use pkg.examples.gate
 use pkg.examples.explainer
 use pkg.examples.sentence
+use pkg.examples.transitions
 use pkg.examples.social
 use pkg.examples.walkthrough
 use pkg.examples.data_story.{Props as DataStoryProps}
@@ -65,6 +66,11 @@ pub fn projects() -> List[Project]:
             build: build_footage,
         },
         Project { name: "formula", about: "Typst math as outlines", build: build_formula },
+        Project {
+            name: "transitions",
+            about: "whip pan, film burn, prism and page curl",
+            build: build_transitions,
+        },
         Project {
             name: "sentence",
             about: "one sentence morphing into another",
@@ -135,6 +141,9 @@ fn build_footage!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_formula!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([formula.video(formula.prepare!()?)])
+
+fn build_transitions!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([transitions.video()])
 
 fn build_sentence!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([sentence.video(sentence.prepare!()?)])
