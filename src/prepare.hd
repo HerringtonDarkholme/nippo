@@ -12,6 +12,7 @@ use std.fs.{FsRead, read_bytes}
 use std.http.Http
 use std.path.Path
 use pkg.native.Shaper
+use pkg.style.{MONO, SANS}
 use pkg.time.{Span, Time}
 use pkg.wav.{Pcm, decode as decode_wav}
 
@@ -130,17 +131,49 @@ pub struct Provenance:
 pub struct FontSet:
     pub faces: List[FontFace]
 
+## One font file: its family name, the file under the asset root, and
+## its SHA-256. A variable font covers every weight with one face.
 @derive(Eq, Debug)
 pub struct FontFace:
     pub family: string
-    pub weight: f64
     pub path: string
     pub hash: string
 
 impl FontSet:
+    ## Inter and JetBrains Mono, from `fonts/`, pinned by hash, so a render
+    ## looks the same on every machine. Both are under the SIL Open Font
+    ## License; the licenses sit beside them.
     pub fn bundled() -> FontSet:
-        # Until the pinned manifest exists, text uses the system's fonts.
-        FontSet { faces: [] }
+        FontSet {
+            faces: [
+                FontFace {
+                    family: SANS,
+                    path: "fonts/InterVariable.ttf",
+                    hash: "4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf",
+                },
+                FontFace {
+                    family: MONO,
+                    path: "fonts/JetBrainsMono.ttf",
+                    hash: "662a196d58f1183bf2d77428b6d5283fe3f45161ab021bea4036bc98e5cac016",
+                },
+            ],
+        }
+
+    ## Another font file after these.
+    pub fn with(self, face: FontFace) -> FontSet:
+        FontSet { faces: [self.faces..., face] }
+
+## Loads every face, checks its hash, and hands it to the shaper, so text
+## naming its family uses it ahead of a system font of that name.
+pub fn register_fonts!(fonts: &FontSet) -> Result[usize, PrepareError] $ Reading + Shaper:
+    loaded := load_fonts!(*fonts)?
+    let added = 0
+    for (k, bytes) in loaded.iter().enumerate():
+        count := $.use(Shaper).register(&bytes)
+        if count <= 0:
+            return .Err(.Asset(fonts.faces[k].path, "the shaper found no font in it"))
+        added += usize(count)
+    .Ok(added)
 
 ## The bytes of every face, checked against their hashes.
 pub fn load_fonts!(fonts: FontSet) -> Result[List[List[u8]], PrepareError] $ Reading:

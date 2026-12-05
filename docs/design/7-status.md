@@ -4,6 +4,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 ## Built
 
+- Pinned fonts: Inter and JetBrains Mono in `fonts/`, checked by hash and registered with the shaper; renders no longer depend on the machine's fonts.
 - Clips, local time as a `$ Frame` requirement, word reveals and styles, echo, speed, fades, series and parallel placement. `first-light` renders end to end.
 - Vello rendering with double-buffered readback and a bounded x264 writer.
 - GPU shaders with user WGSL, blend modes, alpha masks and the looks library (glow, shadow, sweep, card flip, ink and liquid reveals, luma mask, film finish). The `effects` project is the lab.
@@ -46,7 +47,6 @@ Scenes without effects stay within 5% of the vector-only path. Measure preparati
 
 - A speech provider with real word alignment (an HTTP TTS adapter writing the same recordings with confidence 1).
 - The linear color pipeline: `ColorPipeline::LinearToSdr` is accepted, and preflight warns that frames render in sRGB.
-- Pinned bundled fonts: `FontSet::bundled()` still uses the system's fonts.
 - `style_words(scale=...)` scales a word about its center without reflow, so a long emphasized word can close the space before it. A spacing-aware emphasis is a recipe to add, not a change to the primitive.
 - `social` is GPU-bound at about 150 fps: its film finish takes the whole portrait frame, aurora included.
 - Depth for geometry, then meshes and product shots.

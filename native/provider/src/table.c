@@ -6,6 +6,7 @@
 
 void *shaper_create(void);
 void shaper_destroy(void *self);
+int32_t shaper_register(void *self, const uint8_t *bytes, size_t bytes_len);
 int32_t shaper_outline(void *self, uint32_t font, uint32_t glyph, float size, float *out, size_t out_len);
 int32_t shaper_shape(void *self, const uint8_t *family, size_t family_len, float size, float weight,
                      const uint8_t *text, size_t text_len, float *out, size_t out_len);
@@ -40,6 +41,7 @@ static const hd_Shaper SHAPER = {
     .destroy = shaper_destroy,
     .shape = shaper_shape,
     .outline = shaper_outline,
+    .register_ = shaper_register,
 };
 
 static const hd_Gpu GPU = {

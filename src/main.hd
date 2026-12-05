@@ -10,7 +10,7 @@ use std.time.Clock
 use pkg.check.verify
 use pkg.examples.{find, projects}
 use pkg.native.{Gpu, Media, Output, Shaper}
-use pkg.prepare.{AssetRead, FsAssets, RecordedSpeech, Speech}
+use pkg.prepare.{AssetRead, FontSet, FsAssets, RecordedSpeech, Speech, register_fonts}
 use pkg.render.{ExportProfile, build_only, render, sheet, still}
 use pkg.time.ms
 use pkg.video.Video
@@ -50,11 +50,15 @@ pub fn main!() -> ExitCode $ Args + Console + FsRead + Http + Shaper + Gpu + Med
     let .Some(project) = find(options.name) else:
         eprintln("nippo: no project called \"${options.name}\"; `nippo list` names them")
         return ExitCode(2)
+    # The bundled fonts go to the shaper first, so text measured while
+    # preparing (particle assemblies) matches the render.
     built := $.with(
         AssetRead=box(FsAssets { root: "." }),
         Speech=box(RecordedSpeech { root: options.speech }),
     ):
-        (project.build)!()
+        match register_fonts!(&FontSet::bundled()):
+            .Ok(_) => (project.build)!()
+            .Err(error) => .Err(error)
     videos := match built:
         .Ok(videos) => videos
         .Err(error) =>
@@ -63,6 +67,14 @@ pub fn main!() -> ExitCode $ Args + Console + FsRead + Http + Shaper + Gpu + Med
     let .Some(video) = videos.get(options.variant) else:
         eprintln("nippo: ${project.name} has ${videos.len()} videos")
         return ExitCode(2)
+    if video.fonts != FontSet::bundled():
+        registered := $.with(AssetRead=box(FsAssets { root: "." })):
+            register_fonts!(&video.fonts)
+        match registered:
+            .Ok(_) => pass
+            .Err(error) =>
+                eprintln("nippo: the fonts of ${project.name}: $error")
+                return ExitCode(1)
     run!(options, video)
 
 fn run!(options: Options, video: Video) -> ExitCode $ Console + Shaper + Gpu + Output + Clock:

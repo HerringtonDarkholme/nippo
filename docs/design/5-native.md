@@ -6,7 +6,7 @@ The boundary is four `@host` traits in `src/native/mod.hd`: `Shaper`, `Gpu`, `Me
 
 | Capability | Native does | hd does |
 |---|---|---|
-| `Shaper` | Font parsing, shaping, glyph and source-cluster data, glyph outlines as path commands | Font selection, fallback, line breaking, layout, text selection, morph correspondence, sampling shapes |
+| `Shaper` | Font parsing and registration of font files hd loaded, shaping, glyph and source-cluster data, glyph outlines as path commands | Font selection, fallback, line breaking, layout, text selection, morph correspondence, sampling shapes |
 | `Gpu` / `Canvas` | Device and queue, textures, storage buffers, Vello drawing, compiling supplied WGSL into compute or render pipelines, dispatches and draws, readback | Shaders, geometry and their WGSL frames, pass planning and ordering, atlas packing, scope reuse, texture pooling, color policy, caching |
 | `Media` | Probe, demux, seek, decode, PCM extraction, surface import or transfer, codec state | Clip time maps, requested timestamps, frame selection, look-ahead, proxies, audio analysis |
 | `Output` / `Encoder` | Encode and mux, bounded submissions, draining, granted file or stream sinks | Export profiles, audio mix and filter plans, timestamps, delivery policy, reporting |

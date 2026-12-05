@@ -4,7 +4,7 @@ use std::ffi::c_void;
 
 use parley::{FontContext, LayoutContext, PositionedLayoutItem, StyleProperty};
 
-use crate::{instance, release, shared, text, SHORT};
+use crate::{bytes, instance, release, shared, text, BAD_INPUT, SHORT};
 
 struct Shaper {
     fonts: FontContext,
@@ -119,4 +119,14 @@ pub unsafe extern "C" fn shaper_outline(_this: *mut c_void, font: u32, glyph: u3
     }
     std::slice::from_raw_parts_mut(out, out_len)[..pen.0.len()].copy_from_slice(&pen.0);
     pen.0.len() as i32
+}
+
+/// Adds the faces of a font file to the shaper's collection, so `shape`
+/// finds them by family name ahead of system fonts of the same name.
+#[no_mangle]
+pub unsafe extern "C" fn shaper_register(this: *mut c_void, data: *const u8, data_len: usize) -> i32 {
+    let shaper = &mut *(this as *mut Shaper);
+    let blob = parley::fontique::Blob::new(std::sync::Arc::new(bytes(data, data_len).to_vec()));
+    let added: usize = shaper.fonts.collection.register_fonts(blob, None).iter().map(|(_, faces)| faces.len()).sum();
+    if added == 0 { BAD_INPUT } else { added as i32 }
 }

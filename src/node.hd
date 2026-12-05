@@ -11,7 +11,7 @@
 
 use pkg.geom.{Affine, Outline, Point, Rect, Size, ellipse, rounded_rect}
 use pkg.layout.{Align, Flex, Insets, Justify}
-use pkg.style.{Color, Paint, StrokeStyle}
+use pkg.style.{Color, MONO, Paint, SANS, StrokeStyle}
 use pkg.time.{Frame, Time, now}
 
 ## A name for matching and diagnostics, scoped by the component instance.
@@ -79,7 +79,7 @@ pub struct TextNode:
     pub size: f64 = 32.0
     pub weight: f64 = 400.0
     pub color: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
-    pub font: string = "system-ui"
+    pub font: string = SANS
     pub max_width: f64 = 0.0
     ## More lines than this is a preflight error, not a silent shrink.
     pub max_lines: usize = 0
@@ -120,7 +120,7 @@ pub struct CodeNode:
     pub columns: f64
     pub lines: f64
     pub size: f64
-    pub font: string = "monospace"
+    pub font: string = MONO
     ## The layout box is at least this wide, in units.
     pub min_width: f64 = 0.0
     ## The sources the tokens' spans index into.
@@ -311,7 +311,7 @@ pub fn text(
     color: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
     max_width: f64 = 0.0,
     max_lines: usize = 0,
-    font: string = "system-ui",
+    font: string = SANS,
     align: Align = .Start,
 ) -> Node:
     .Text(TextNode { content, size, weight, color, font, max_width, max_lines, align })

@@ -121,3 +121,8 @@ pub struct StrokeStyle:
 impl StrokeStyle:
     pub fn new(width: f64) -> StrokeStyle:
         StrokeStyle { width }
+
+## The family text uses unless it names another: Inter, bundled.
+pub let SANS: string = "Inter Variable"
+## The family code uses: JetBrains Mono, bundled.
+pub let MONO: string = "JetBrains Mono"

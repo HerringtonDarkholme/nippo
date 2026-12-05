@@ -669,6 +669,9 @@ tests:
                 out[at + 5] = f32(i)
             i32(bytes.len())
 
+        fn register(&mut self, bytes: &List[u8]) -> i32:
+            0
+
         ## Every glyph is a square of `size`, sitting on the baseline.
         fn outline(&mut self, font: u32, glyph: u32, size: f32, out: &mut List[f32]) -> i32:
             path := [0.0f32, 0.0, 0.0, 1.0, size, 0.0, 1.0, size, -size, 1.0, 0.0, -size, 4.0]

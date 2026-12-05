@@ -24,6 +24,9 @@ pub trait Shaper:
     ## line, `2 x1 y1 x y` quadratic, `3 x1 y1 x2 y2 x y` cubic, `4` close.
     ## Returns how many floats it wrote; `SHORT` when `out` has too little room.
     fn outline(&mut self, font: u32, glyph: u32, size: f32, out: &mut List[f32]) -> i32
+    ## Adds the faces in a font file to the families `shape` can name.
+    ## Returns how many faces it added; `BAD_INPUT` when it isn't a font.
+    fn register(&mut self, bytes: &List[u8]) -> i32
 
 ## Draws display programs and runs the effect passes they name.
 @host
