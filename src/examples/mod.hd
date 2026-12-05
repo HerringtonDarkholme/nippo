@@ -2,6 +2,7 @@
 
 use pkg.examples.assembly
 use pkg.examples.data_story
+use pkg.examples.diagram
 use pkg.examples.effects
 use pkg.examples.first_light
 use pkg.examples.gate
@@ -49,6 +50,11 @@ pub fn projects() -> List[Project]:
             name: "fx-particles",
             about: "the busy frame with about 960 particles",
             build: build_fx_particles,
+        },
+        Project {
+            name: "diagram",
+            about: "an SVG drawn on, then animated by part",
+            build: build_diagram,
         },
         Project {
             name: "gate",
@@ -106,6 +112,9 @@ fn build_fx_3!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_fx_nested!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([effects.bench(4)])
+
+fn build_diagram!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([diagram.video(diagram.prepare!()?)])
 
 fn build_gate!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([gate.video(gate.prepare!()?)])

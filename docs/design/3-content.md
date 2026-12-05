@@ -45,6 +45,16 @@ Use Typst as a preparation adapter for math and document fragments: source plus 
 
 Captions consume prepared word timing, display text and optional confidence. Separate spoken/normalized text from presentation. Group by punctuation and dwell time, enforce configurable safe areas and line limits, and support both burned-in output and SRT/VTT export.
 
+## SVG
+
+`prepare_svg!(path)` reads an SVG file once, in preparation, into ordinary nodes (`pkg.svg`, all hd). It imports paths (every command, arcs as cubics), rectangles, circles, ellipses, lines, polylines, polygons, groups, `use`, transforms, inherited presentation attributes and inline `style`, and linear and radial gradients. Elements keep their `id` as node names. Text, images, filters, masks, clip paths, patterns and style sheets are skipped and listed in `Svg.skipped`.
+
+```hd
+art := if drawn < 1.0: trace(a.drawing.node, drawn) else: a.drawing.draw(edit)
+```
+
+`trace(node, fraction)` draws strokes on by length (`Outline.trimmed`) and fades fills in over the last third. `Svg.draw(edit)` hands each named part, in its parent's units, to `edit(id, part)` every frame. Labels stay nippo text, so they are shaped, checked and inspected like any other text. The `diagram` project shows both.
+
 ## Data and diagrams
 
 Provide typed tables/series, scales, axes, ticks, charts, counters and annotations. Keep values distinct from animated coordinates. Bar charts normally start at zero; logarithmic scales reject invalid values. Stable domains and labels are essential to honest comparisons. Store source-value metadata for checks without OCR.

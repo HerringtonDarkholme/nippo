@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A request through a cache: shapes only; nippo draws the labels. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1600" height="700" viewBox="0 0 800 350">
+  <defs>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1e293b"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#67e8f9" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#67e8f9" stop-opacity="0"/>
+    </radialGradient>
+    <path id="arrowhead" d="M0 -6 L10 0 L0 6 Z"/>
+  </defs>
+  <g id="client" transform="translate(40 135)">
+    <rect width="150" height="80" rx="14" fill="url(#panel)" stroke="#94a3b8" stroke-width="2"/>
+    <circle cx="28" cy="40" r="9" fill="none" stroke="#94a3b8" stroke-width="2"/>
+  </g>
+  <g id="cache" transform="translate(325 120)">
+    <circle cx="75" cy="55" r="70" fill="url(#glow)"/>
+    <rect width="150" height="110" rx="18" style="fill: url(#panel); stroke: #67e8f9; stroke-width: 3"/>
+    <path d="M30 40 h90 M30 55 h90 M30 70 h60" stroke="#67e8f9" stroke-width="4" stroke-linecap="round" fill="none"/>
+  </g>
+  <g id="database" transform="translate(610 120)">
+    <path d="M0 20 A75 18 0 0 1 150 20 V90 A75 18 0 0 1 0 90 Z" fill="url(#panel)" stroke="#a78bfa" stroke-width="2"/>
+    <path d="M0 20 a75 18 0 0 0 150 0" fill="none" stroke="#a78bfa" stroke-width="2"/>
+  </g>
+  <g id="hit" stroke="#fbbf24" stroke-width="3" fill="none">
+    <path d="M195 160 C250 120 280 120 315 160"/>
+    <use xlink:href="#arrowhead" x="315" y="160" fill="#fbbf24" stroke="none" transform="rotate(48 315 160)"/>
+  </g>
+  <g id="miss" stroke="#a78bfa" stroke-width="3" fill="none" stroke-dasharray="8 6">
+    <path d="M480 210 Q540 260 600 210"/>
+    <use xlink:href="#arrowhead" x="600" y="210" fill="#a78bfa" stroke="none" stroke-dasharray="none"/>
+  </g>
+</svg>

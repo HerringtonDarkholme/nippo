@@ -1,0 +1,1048 @@
+## SVG import (design §3): an SVG file read once, during preparation, into
+## ordinary nodes. Paths, rectangles, circles, ellipses, lines, polylines
+## and polygons become fills and strokes; groups keep their transforms and
+## opacity; `use` draws what it names; linear and radial gradients become
+## gradient paints. Elements keep their `id` as node names, so a scene can
+## select, inspect and animate parts of the drawing.
+##
+## Text, images, filters, masks, clip paths, patterns and CSS style sheets
+## are skipped, and `Svg.skipped` lists what was, so nothing disappears
+## silently.
+
+use pkg.geom.{Affine, Outline, Point, Rect, ellipse, polyline}
+use pkg.node.{Node, canvas, group, path, stroke}
+use pkg.time.Frame
+use pkg.prepare.{AssetRead, PrepareError, Reading}
+use pkg.style.{Cap, Color, Join, Paint, Stop, StrokeStyle, hex}
+
+## An imported drawing: its size in output units, the nodes, the ids it
+## kept, and what it skipped.
+@derive(Debug)
+pub struct Svg:
+    pub width: f64
+    pub height: f64
+    pub node: Node
+    pub ids: List[string]
+    pub skipped: List[string]
+
+impl Svg:
+    ## The drawing with `edit` applied to each part that has an id, inner
+    ## parts first. A part arrives in its parent's units, transforms
+    ## included, so `edit` can move, fade, recolor or replace it.
+    pub fn draw(&self, edit: fn(string, Node) -> Node $ Frame) -> Node $ Frame:
+        rewrite(self.node, edit)
+
+fn rewrite(node: Node, edit: fn(string, Node) -> Node $ Frame) -> Node $ Frame:
+    match node:
+        .Canvas(size, children) => .Canvas(size, [for c in children => rewrite(c, edit)])
+        .Group(children, opacity, transform, centered) =>
+            .Group([for c in children => rewrite(c, edit)], opacity, transform, centered)
+        .Named(child, id) => edit(id.name, rewrite(*child, edit)).id(id.name)
+        other => other
+
+## `node` drawn on: the first `fraction` of every stroke by length, and
+## fills fading in over the last third.
+pub fn trace(node: Node, fraction: f64) -> Node:
+    fill := ((fraction - 0.67) / 0.33).max(0.0).min(1.0)
+    match node:
+        .Canvas(size, children) => .Canvas(size, [for c in children => trace(c, fraction)])
+        .Group(children, opacity, transform, centered) =>
+            .Group([for c in children => trace(c, fraction)], opacity, transform, centered)
+        .Named(child, id) => trace(*child, fraction).id(id.name)
+        .Stroke(outline, style, paint) => .Stroke(outline.trimmed(fraction), style, paint)
+        .Fill(outline, paint) =>
+            if fill >= 1.0:
+                .Fill(outline, paint)
+            else:
+                .Group([.Fill(outline, paint)], fill, Affine::identity(), false)
+        other => other
+
+## Reads and imports the SVG file at `path` under the asset root.
+pub fn prepare_svg!(file: string) -> Result[Svg, PrepareError] $ Reading:
+    bytes := match $.use(AssetRead).read!(file):
+        .Ok(b) => b
+        .Err(reason) => return .Err(.Asset(file, reason))
+    let .Ok(text) = string::from_utf8(bytes) else:
+        return .Err(.Asset(file, "it isn't UTF-8 text"))
+    match svg(text):
+        .Ok(drawing) => .Ok(drawing)
+        .Err(reason) => .Err(.Asset(file, reason))
+
+## Imports SVG source text.
+pub fn svg(source: string) -> Result[Svg, string]:
+    root := parse_xml(source)?
+    if root.name != "svg":
+        return .Err("the root element is <${root.name}>, not <svg>")
+    let mut importer = Importer { defs: [], ids: [], skipped: [] }
+    importer.index(&root)
+    let box_ = view_box(&root)
+    width := length(attr(&root, "width"), box_.map(fn(b: Rect) -> f64: b.width).unwrap_or(300.0))
+    height := length(attr(&root, "height"), box_.map(fn(b: Rect) -> f64: b.height).unwrap_or(150.0))
+    # The view box fills the size, centered, keeping its aspect.
+    let fit = Affine::identity()
+    match box_:
+        .Some(b) =>
+            if b.width > 0.0 && b.height > 0.0:
+                s := (width / b.width).min(height / b.height)
+                fit = Affine::translate((width - b.width * s) / 2.0, (height - b.height * s) / 2.0)
+                    .then(Affine::scale(s, s))
+                    .then(Affine::translate(-b.x, -b.y))
+        .None => pass
+    children := importer.children(&root, Style::initial())
+    node := canvas(width, height, [group(children).transform(fit)])
+    .Ok(Svg { width, height, node, ids: importer.ids, skipped: importer.skipped })
+
+DEGREE := 0.017453292519943295
+
+# ---------------------------------------------------------------- XML
+
+## One element: its name, attributes in order, and child elements. Text
+## content is dropped.
+@derive(Eq, Debug)
+struct Element:
+    name: string
+    attrs: List[(string, string)]
+    children: List[Element]
+
+fn attr(e: &Element, name: string) -> string?:
+    for (key, value) in e.attrs:
+        if key == name:
+            return .Some(value)
+    .None
+
+## Reads characters of `text` by index; `slice` turns index ranges back
+## into text.
+struct Reader:
+    text: string
+    chars: List[(usize, char)]
+    at: usize
+
+impl Reader:
+    fn new(text: string) -> Reader:
+        Reader { text, chars: text.char_indices().collect(), at: 0 }
+
+    fn done(&self) -> bool:
+        self.at >= self.chars.len()
+
+    fn peek(&self) -> char:
+        if self.done(): '\u{0}' else: self.chars[self.at]._1
+
+    fn byte(&self, index: usize) -> usize:
+        if index < self.chars.len(): self.chars[index]._0 else: self.text.len()
+
+    fn slice(&self, from: usize, to: usize) -> string:
+        self.text.slice(self.byte(from), self.byte(to))
+
+    fn rest_starts(&self, prefix: string) -> bool:
+        self.text.slice(self.byte(self.at), self.text.len()).starts_with(prefix)
+
+    fn skip_space(&mut self):
+        while !self.done() && self.peek().is_whitespace():
+            self.at += 1
+
+    ## Moves past the next `end`; false when there is none.
+    fn skip_past(&mut self, end: string) -> bool:
+        rest := self.text.slice(self.byte(self.at), self.text.len())
+        match rest.find(end):
+            .Some(offset) =>
+                target := self.byte(self.at) + offset + end.len()
+                while !self.done() && self.byte(self.at) < target:
+                    self.at += 1
+                true
+            .None => false
+
+    fn name(&mut self) -> string:
+        start := self.at
+        while !self.done():
+            c := self.peek()
+            if c.is_whitespace() || c == '/' || c == '>' || c == '=':
+                break
+            self.at += 1
+        self.slice(start, self.at)
+
+fn parse_xml(text: string) -> Result[Element, string]:
+    let mut r = Reader::new(text)
+    while true:
+        r.skip_space()
+        if r.rest_starts("<?"):
+            if !r.skip_past("?>"):
+                return .Err("an unclosed <? ?> declaration")
+        else if r.rest_starts("<!--"):
+            if !r.skip_past("-->"):
+                return .Err("an unclosed comment")
+        else if r.rest_starts("<!"):
+            if !r.skip_past(">"):
+                return .Err("an unclosed <! declaration")
+        else:
+            break
+    element(&mut r)
+
+fn element(r: &mut Reader) -> Result[Element, string]:
+    if r.peek() != '<':
+        return .Err("expected an element at character ${r.at}")
+    r.at += 1
+    name := r.name()
+    let mut attrs: List[(string, string)] = []
+    while true:
+        r.skip_space()
+        if r.done():
+            return .Err("<$name> never closes")
+        if r.peek() == '/':
+            r.at += 1
+            if r.peek() != '>':
+                return .Err("expected > after / in <$name>")
+            r.at += 1
+            return .Ok(Element { name, attrs, children: [] })
+        if r.peek() == '>':
+            r.at += 1
+            break
+        key := r.name()
+        if key.is_empty():
+            return .Err("a malformed attribute in <$name>")
+        r.skip_space()
+        if r.peek() != '=':
+            attrs.push((key, ""))
+            continue
+        r.at += 1
+        r.skip_space()
+        quote := r.peek()
+        if quote != '"' && quote != '\'':
+            return .Err("attribute $key of <$name> isn't quoted")
+        r.at += 1
+        start := r.at
+        while !r.done() && r.peek() != quote:
+            r.at += 1
+        value := r.slice(start, r.at)
+        r.at += 1
+        attrs.push((key, entities(value)))
+    let mut children: List[Element] = []
+    while true:
+        if r.done():
+            return .Err("<$name> never closes")
+        if r.rest_starts("</"):
+            if !r.skip_past(">"):
+                return .Err("</$name> never closes")
+            return .Ok(Element { name, attrs, children })
+        if r.rest_starts("<!--"):
+            if !r.skip_past("-->"):
+                return .Err("an unclosed comment")
+        else if r.rest_starts("<![CDATA["):
+            if !r.skip_past("]]>"):
+                return .Err("an unclosed CDATA section")
+        else if r.peek() == '<':
+            children.push(element(r)?)
+        else:
+            r.at += 1
+    .Err("unreachable")
+
+fn entities(value: string) -> string:
+    value.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+
+# ---------------------------------------------------------------- style
+
+## What a paint attribute says.
+@derive(Eq, Debug)
+enum Fill:
+    Nothing
+    Plain(color: Color)
+    Current
+    Url(id: string)
+
+## The inherited presentation attributes.
+@derive(Eq, Debug)
+struct Style:
+    fill: Fill
+    stroke: Fill
+    width: f64
+    fill_opacity: f64
+    stroke_opacity: f64
+    even_odd: bool
+    cap: Cap
+    join: Join
+    miter: f64
+    dashes: List[f64]
+    color: Color
+
+impl Style:
+    fn initial() -> Style:
+        Style {
+            fill: .Plain(Color::black()),
+            stroke: .Nothing,
+            width: 1.0,
+            fill_opacity: 1.0,
+            stroke_opacity: 1.0,
+            even_odd: false,
+            cap: .Butt,
+            join: .Miter,
+            miter: 4.0,
+            dashes: [],
+            color: Color::black(),
+        }
+
+## The element's attributes and its `style="..."` declarations, in that
+## order, so the style attribute wins.
+fn properties(e: &Element) -> List[(string, string)]:
+    let mut out: List[(string, string)] = e.attrs
+    match attr(e, "style"):
+        .Some(css) =>
+            for declaration in css.split(";"):
+                match declaration.split_once(":"):
+                    .Some((key, value)) => out.push((key.trim(), value.trim()))
+                    .None => pass
+        .None => pass
+    out
+
+fn cascade(e: &Element, parent: &Style) -> Style:
+    let mut s = *parent
+    for (key, value) in properties(e):
+        v := value.trim()
+        if v == "inherit":
+            continue
+        match key:
+            "fill" => s.fill = fill_of(v)
+            "stroke" => s.stroke = fill_of(v)
+            "stroke-width" => s.width = length(.Some(v), s.width)
+            "fill-opacity" => s.fill_opacity = number(v).unwrap_or(1.0)
+            "stroke-opacity" => s.stroke_opacity = number(v).unwrap_or(1.0)
+            "fill-rule" => s.even_odd = v == "evenodd"
+            "stroke-linecap" =>
+                s.cap = match v:
+                    "round" => Cap.Round
+                    "square" => Cap.Square
+                    _ => Cap.Butt
+            "stroke-linejoin" =>
+                s.join = match v:
+                    "round" => Join.Round
+                    "bevel" => Join.Bevel
+                    _ => Join.Miter
+            "stroke-miterlimit" => s.miter = number(v).unwrap_or(4.0)
+            "stroke-dasharray" =>
+                s.dashes = if v == "none": [] else: numbers(v)
+            "color" =>
+                match color(v):
+                    .Some(c) => s.color = c
+                    .None => pass
+            _ => pass
+    s
+
+fn fill_of(v: string) -> Fill:
+    if v == "none":
+        return .Nothing
+    if v == "currentColor":
+        return .Current
+    if v.starts_with("url("):
+        inner := v.slice(4, v.len()).trim_end_matches(")").trim()
+        return .Url(inner.trim_start_matches("#"))
+    match color(v):
+        .Some(c) => .Plain(c)
+        .None => .Plain(Color::black())
+
+## A CSS color: `#rgb`, `#rrggbb`, `rgb(...)`, or a common name.
+fn color(v: string) -> Color?:
+    text := v.trim().lower()
+    if text.starts_with("#"):
+        digits := text.slice(1, text.len())
+        if digits.len() == 3:
+            let mut long = "#"
+            for c in digits.chars():
+                long = "$long$c$c"
+            return .Some(hex(long))
+        return .Some(hex(text))
+    if text.starts_with("rgb"):
+        inner := text.trim_start_matches("rgba")
+            .trim_start_matches("rgb")
+            .trim_start_matches("(")
+            .trim_end_matches(")")
+        parts := [for p in inner.replace("/", ",").split(",") => p.trim()]
+        channel := fn(p: string) -> f64:
+            if p.ends_with("%"):
+                number(p.trim_end_matches("%")).unwrap_or(0.0) / 100.0
+            else:
+                number(p).unwrap_or(0.0) / 255.0
+        if parts.len() < 3:
+            return .None
+        alpha := if parts.len() > 3: number(parts[3]).unwrap_or(1.0) else: 1.0
+        return .Some(
+            Color { r: channel(parts[0]), g: channel(parts[1]), b: channel(parts[2]), a: alpha },
+        )
+    named := match text:
+        "black" => "#000000"
+        "white" => "#ffffff"
+        "red" => "#ff0000"
+        "green" => "#008000"
+        "lime" => "#00ff00"
+        "blue" => "#0000ff"
+        "yellow" => "#ffff00"
+        "cyan" => "#00ffff"
+        "aqua" => "#00ffff"
+        "magenta" => "#ff00ff"
+        "fuchsia" => "#ff00ff"
+        "gray" => "#808080"
+        "grey" => "#808080"
+        "silver" => "#c0c0c0"
+        "orange" => "#ffa500"
+        "purple" => "#800080"
+        "navy" => "#000080"
+        "teal" => "#008080"
+        "maroon" => "#800000"
+        "olive" => "#808000"
+        "transparent" => "#00000000"
+        _ => ""
+    if named == "": .None else: .Some(hex(named))
+
+fn with_alpha(c: Color, alpha: f64) -> Color:
+    Color { ...c, a: c.a * alpha }
+
+# ---------------------------------------------------------------- numbers
+
+fn number(text: string) -> f64?:
+    let mut r = Reader::new(text)
+    r.skip_space()
+    scan_number(&mut r)
+
+## Every number in `text`, separated by spaces or commas.
+fn numbers(text: string) -> List[f64]:
+    let mut r = Reader::new(text)
+    let mut out: List[f64] = []
+    while true:
+        separators(&mut r)
+        match scan_number(&mut r):
+            .Some(n) => out.push(n)
+            .None => break
+    out
+
+## A length in user units: plain numbers and `px`; `pt`, `mm`, `cm` and
+## `in` converted at 96 per inch. Percentages and anything else give
+## `fallback`.
+fn length(text: string?, fallback: f64) -> f64:
+    let .Some(t) = text else:
+        return fallback
+    v := t.trim()
+    let unit = 1.0
+    if v.ends_with("pt"):
+        unit = 96.0 / 72.0
+    else if v.ends_with("mm"):
+        unit = 96.0 / 25.4
+    else if v.ends_with("cm"):
+        unit = 96.0 / 2.54
+    else if v.ends_with("in"):
+        unit = 96.0
+    else if v.ends_with("%"):
+        unit = 0.0
+    if unit == 0.0:
+        return fallback
+    match number(v):
+        .Some(n) => n * unit
+        .None => fallback
+
+fn separators(r: &mut Reader):
+    while !r.done() && (r.peek().is_whitespace() || r.peek() == ','):
+        r.at += 1
+
+fn scan_number(r: &mut Reader) -> f64?:
+    start := r.at
+    if r.peek() == '+' || r.peek() == '-':
+        r.at += 1
+    let digits = false
+    while r.peek().is_ascii_digit():
+        r.at += 1
+        digits = true
+    if r.peek() == '.':
+        r.at += 1
+        while r.peek().is_ascii_digit():
+            r.at += 1
+            digits = true
+    if !digits:
+        r.at = start
+        return .None
+    if r.peek() == 'e' || r.peek() == 'E':
+        mark := r.at
+        r.at += 1
+        if r.peek() == '+' || r.peek() == '-':
+            r.at += 1
+        if r.peek().is_ascii_digit():
+            while r.peek().is_ascii_digit():
+                r.at += 1
+        else:
+            r.at = mark
+    match r.slice(start, r.at).parse::[f64]():
+        .Ok(n) => .Some(n)
+        .Err(_) => .None
+
+fn view_box(e: &Element) -> Rect?:
+    let .Some(text) = attr(e, "viewBox") else:
+        return .None
+    v := numbers(text)
+    if v.len() < 4:
+        return .None
+    .Some(Rect { x: v[0], y: v[1], width: v[2], height: v[3] })
+
+## The `transform` attribute: matrix, translate, scale, rotate and skews,
+## applied left to right as SVG composes them.
+fn transform_of(e: &Element) -> Affine:
+    let .Some(text) = attr(e, "transform") else:
+        return Affine::identity()
+    let result = Affine::identity()
+    let rest = text
+    while true:
+        let .Some((head, tail)) = rest.split_once("(") else:
+            break
+        let .Some((inside, after)) = tail.split_once(")") else:
+            break
+        name := head.replace(",", " ").trim()
+        v := numbers(inside)
+        at := fn(i: usize, otherwise: f64) -> f64:
+            if i < v.len(): v[i] else: otherwise
+        step := match name:
+            "matrix" =>
+                Affine {
+                    a: at(0, 1.0),
+                    b: at(1, 0.0),
+                    c: at(2, 0.0),
+                    d: at(3, 1.0),
+                    e: at(4, 0.0),
+                    f: at(5, 0.0),
+                }
+            "translate" => Affine::translate(at(0, 0.0), at(1, 0.0))
+            "scale" => Affine::scale(at(0, 1.0), at(1, at(0, 1.0)))
+            "rotate" =>
+                turn := Affine::rotate(at(0, 0.0) * DEGREE)
+                if v.len() >= 3: Affine::about(turn, Point { x: v[1], y: v[2] }) else: turn
+            "skewX" => Affine { c: at(0, 0.0) * DEGREE.tan() }
+            "skewY" => Affine { b: at(0, 0.0) * DEGREE.tan() }
+            _ => Affine::identity()
+        result = result.then(step)
+        rest = after
+    result
+
+# ---------------------------------------------------------------- paths
+
+## Path data to an outline: every command, arcs as cubics.
+fn path_data(d: string) -> Outline:
+    let mut r = Reader::new(d)
+    let segments = Outline {}
+    let current = Point { x: 0.0, y: 0.0 }
+    let start = Point { x: 0.0, y: 0.0 }
+    # The last control point, for the smooth commands.
+    let control = Point { x: 0.0, y: 0.0 }
+    let previous = ' '
+    let command = ' '
+    while true:
+        separators(&mut r)
+        if r.done():
+            break
+        c := r.peek()
+        if c.is_alphabetic():
+            command = c
+            r.at += 1
+            if c == 'Z' || c == 'z':
+                segments = segments.close()
+                current = start
+                previous = c
+                continue
+        else if command == ' ':
+            break
+        relative := !command.is_uppercase()
+        base := if relative: current else: Point { x: 0.0, y: 0.0 }
+        upper := "$command".upper().chars().next().unwrap_or(' ')
+        let mut read: List[f64] = []
+        wanted := match upper:
+            'M' => 2
+            'L' => 2
+            'T' => 2
+            'H' => 1
+            'V' => 1
+            'S' => 4
+            'Q' => 4
+            'C' => 6
+            'A' => 7
+            _ => 0
+        if wanted == 0:
+            break
+        for k in 0..wanted:
+            separators(&mut r)
+            # Arc flags are single digits that may run together.
+            if upper == 'A' && (k == 3 || k == 4):
+                f := r.peek()
+                if f == '0' || f == '1':
+                    read.push(if f == '1': 1.0 else: 0.0)
+                    r.at += 1
+                    continue
+            match scan_number(&mut r):
+                .Some(n) => read.push(n)
+                .None => break
+        if read.len() < wanted:
+            break
+        p := fn(i: usize) -> Point: Point { x: base.x + read[i], y: base.y + read[i + 1] }
+        match upper:
+            'M' =>
+                current = p(0)
+                start = current
+                segments = segments.move_to(current.x, current.y)
+                # Pairs after a move are lines.
+                command = if relative: 'l' else: 'L'
+            'L' =>
+                current = p(0)
+                segments = segments.line_to(current.x, current.y)
+            'H' =>
+                current = Point { x: base.x + read[0], y: current.y }
+                segments = segments.line_to(current.x, current.y)
+            'V' =>
+                current = Point { x: current.x, y: (if relative: current.y else: 0.0) + read[0] }
+                segments = segments.line_to(current.x, current.y)
+            'C' =>
+                c1 := p(0)
+                c2 := p(2)
+                end := p(4)
+                segments = segments.cubic_to(c1.x, c1.y, c2.x, c2.y, end.x, end.y)
+                control = c2
+                current = end
+            'S' =>
+                c1 := if "CcSs".contains("$previous"): reflect(control, current) else: current
+                c2 := p(0)
+                end := p(2)
+                segments = segments.cubic_to(c1.x, c1.y, c2.x, c2.y, end.x, end.y)
+                control = c2
+                current = end
+            'Q' =>
+                q := p(0)
+                end := p(2)
+                segments = quad(segments, current, q, end)
+                control = q
+                current = end
+            'T' =>
+                q := if "QqTt".contains("$previous"): reflect(control, current) else: current
+                end := p(0)
+                segments = quad(segments, current, q, end)
+                control = q
+                current = end
+            'A' =>
+                end := Point { x: base.x + read[5], y: base.y + read[6] }
+                segments = arc(
+                    segments,
+                    current,
+                    read[0],
+                    read[1],
+                    read[2],
+                    read[3] != 0.0,
+                    read[4] != 0.0,
+                    end,
+                )
+                current = end
+            _ => pass
+        previous = command
+    segments
+
+fn reflect(control: Point, about: Point) -> Point:
+    Point { x: 2.0 * about.x - control.x, y: 2.0 * about.y - control.y }
+
+fn quad(o: Outline, from: Point, q: Point, to: Point) -> Outline:
+    o.cubic_to(
+        from.x + 2.0 / 3.0 * (q.x - from.x),
+        from.y + 2.0 / 3.0 * (q.y - from.y),
+        to.x + 2.0 / 3.0 * (q.x - to.x),
+        to.y + 2.0 / 3.0 * (q.y - to.y),
+        to.x,
+        to.y,
+    )
+
+## An elliptical arc as cubics of at most a quarter turn each (SVG 1.1
+## appendix F.6.5, endpoint to center).
+fn arc(
+    o: Outline,
+    from: Point,
+    rx0: f64,
+    ry0: f64,
+    degrees: f64,
+    large: bool,
+    sweep: bool,
+    to: Point,
+) -> Outline:
+    if from.x == to.x && from.y == to.y:
+        return o
+    let rx = rx0.abs()
+    let ry = ry0.abs()
+    if rx == 0.0 || ry == 0.0:
+        return o.line_to(to.x, to.y)
+    phi := degrees * DEGREE
+    cs := phi.cos()
+    sn := phi.sin()
+    dx := (from.x - to.x) / 2.0
+    dy := (from.y - to.y) / 2.0
+    x1 := cs * dx + sn * dy
+    y1 := -sn * dx + cs * dy
+    lambda := x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry)
+    if lambda > 1.0:
+        rx *= lambda.sqrt()
+        ry *= lambda.sqrt()
+    num := rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1
+    den := rx * rx * y1 * y1 + ry * ry * x1 * x1
+    let k = if den == 0.0: 0.0 else: (num / den).max(0.0).sqrt()
+    if large == sweep:
+        k = -k
+    cx1 := k * rx * y1 / ry
+    cy1 := -k * ry * x1 / rx
+    cx := cs * cx1 - sn * cy1 + (from.x + to.x) / 2.0
+    cy := sn * cx1 + cs * cy1 + (from.y + to.y) / 2.0
+    angle := fn(ux: f64, uy: f64, vx: f64, vy: f64) -> f64:
+        a := (ux * vy - uy * vx).atan2(ux * vx + uy * vy)
+        a
+    theta := angle(1.0, 0.0, (x1 - cx1) / rx, (y1 - cy1) / ry)
+    let delta = angle((x1 - cx1) / rx, (y1 - cy1) / ry, (-x1 - cx1) / rx, (-y1 - cy1) / ry)
+    tau := 2.0 * f64::pi()
+    if !sweep && delta > 0.0:
+        delta -= tau
+    if sweep && delta < 0.0:
+        delta += tau
+    pieces := (delta.abs() / (tau / 4.0)).ceil().max(1.0)
+    step := delta / pieces
+    t := 4.0 / 3.0 * (step / 4.0).tan()
+    point := fn(a: f64) -> Point:
+        ex := rx * a.cos()
+        ey := ry * a.sin()
+        Point { x: cx + cs * ex - sn * ey, y: cy + sn * ex + cs * ey }
+    derivative := fn(a: f64) -> Point:
+        ex := -rx * a.sin()
+        ey := ry * a.cos()
+        Point { x: cs * ex - sn * ey, y: sn * ex + cs * ey }
+    let out = o
+    for i in 0..i64(pieces):
+        a0 := theta + step * f64(i)
+        a1 := a0 + step
+        p0 := point(a0)
+        p1 := point(a1)
+        d0 := derivative(a0)
+        d1 := derivative(a1)
+        end := if i + 1 == i64(pieces): to else: p1
+        out = out.cubic_to(
+            p0.x + t * d0.x,
+            p0.y + t * d0.y,
+            p1.x - t * d1.x,
+            p1.y - t * d1.y,
+            end.x,
+            end.y,
+        )
+    out
+
+fn points(text: string?) -> List[Point]:
+    v := numbers(text.unwrap_or(""))
+    [for i in 0..(v.len() / 2) => Point { x: v[2 * i], y: v[2 * i + 1] }]
+
+fn ellipse_outline(cx: f64, cy: f64, rx: f64, ry: f64) -> Outline:
+    ellipse(cx, cy, rx, ry)
+
+# ---------------------------------------------------------------- drawing
+
+struct Importer:
+    defs: List[(string, Element)]
+    ids: List[string]
+    skipped: List[string]
+
+impl Importer:
+    ## Every element with an id, for `use` and gradients.
+    fn index(&mut self, e: &Element) -> void:
+        match attr(e, "id"):
+            .Some(id) => self.defs.push((id, *e))
+            .None => pass
+        for child in e.children:
+            self.index(&child)
+
+    fn find(&self, id: string) -> Element?:
+        for (key, e) in self.defs:
+            if key == id:
+                return .Some(e)
+        .None
+
+    fn skip(&mut self, what: string):
+        if !self.skipped.contains(&what):
+            self.skipped.push(what)
+
+    fn children(&mut self, e: &Element, style: Style) -> List[Node]:
+        let mut out: List[Node] = []
+        for child in e.children:
+            match self.draw(&child, &style, 0):
+                .Some(node) => out.push(node)
+                .None => pass
+        out
+
+    fn draw(&mut self, e: &Element, parent: &Style, depth: usize) -> Node?:
+        if depth > 32:
+            self.skip("deeply nested <use>")
+            return .None
+        props := properties(e)
+        for (key, value) in props:
+            if (
+                (key == "display" && value.trim() == "none")
+                || (key == "visibility" && value.trim() == "hidden")
+            ):
+                return .None
+        style := cascade(e, parent)
+        let node: Node? = match e.name:
+            "g" => .Some(group(self.children(e, style)))
+            "a" => .Some(group(self.children(e, style)))
+            "svg" => .Some(group(self.children(e, style)))
+            "switch" => .Some(group(self.children(e, style)))
+            "path" => self.shape(e, path_data(attr(e, "d").unwrap_or("")), &style)
+            "rect" =>
+                x := length(attr(e, "x"), 0.0)
+                y := length(attr(e, "y"), 0.0)
+                w := length(attr(e, "width"), 0.0)
+                h := length(attr(e, "height"), 0.0)
+                let rx = length(attr(e, "rx"), -1.0)
+                let ry = length(attr(e, "ry"), -1.0)
+                if rx < 0.0:
+                    rx = ry.max(0.0)
+                if ry < 0.0:
+                    ry = rx
+                if w <= 0.0 || h <= 0.0:
+                    .None
+                else:
+                    self.shape(e, rounded(x, y, w, h, rx.min(w / 2.0), ry.min(h / 2.0)), &style)
+            "circle" =>
+                r := length(attr(e, "r"), 0.0)
+                if r <= 0.0:
+                    .None
+                else:
+                    self.shape(
+                        e,
+                        ellipse_outline(
+                            length(attr(e, "cx"), 0.0),
+                            length(attr(e, "cy"), 0.0),
+                            r,
+                            r,
+                        ),
+                        &style,
+                    )
+            "ellipse" =>
+                rx := length(attr(e, "rx"), 0.0)
+                ry := length(attr(e, "ry"), 0.0)
+                if rx <= 0.0 || ry <= 0.0:
+                    .None
+                else:
+                    self.shape(
+                        e,
+                        ellipse_outline(
+                            length(attr(e, "cx"), 0.0),
+                            length(attr(e, "cy"), 0.0),
+                            rx,
+                            ry,
+                        ),
+                        &style,
+                    )
+            "line" =>
+                line := Outline {}.move_to(length(attr(e, "x1"), 0.0), length(attr(e, "y1"), 0.0))
+                    .line_to(length(attr(e, "x2"), 0.0), length(attr(e, "y2"), 0.0))
+                self.shape(e, line, &Style { ...style, fill: .Nothing })
+            "polyline" => self.shape(e, polyline(points(attr(e, "points"))), &style)
+            "polygon" => self.shape(e, polyline(points(attr(e, "points")), closed=true), &style)
+            "use" =>
+                href := attr(e, "href")
+                    .or(attr(e, "xlink:href"))
+                    .unwrap_or("")
+                    .trim_start_matches("#")
+                match self.find(href):
+                    .Some(target) =>
+                        moved := Affine::translate(
+                            length(attr(e, "x"), 0.0),
+                            length(attr(e, "y"), 0.0),
+                        )
+                        self.draw(&target, &style, depth + 1)
+                            .map(fn(n: Node) -> Node: n.transform(moved))
+                    .None =>
+                        self.skip("<use> of a missing #$href")
+                        .None
+            "defs" => .None
+            "title" => .None
+            "desc" => .None
+            "metadata" => .None
+            "linearGradient" => .None
+            "radialGradient" => .None
+            "stop" => .None
+            other =>
+                self.skip("<$other>")
+                .None
+        let .Some(drawn) = node else:
+            return .None
+        let shown = drawn.transform(transform_of(e))
+        opacity := number(lookup(&props, "opacity").unwrap_or("1")).unwrap_or(1.0)
+        if opacity < 1.0:
+            shown = shown.opacity(opacity.max(0.0))
+        for (key, _) in props:
+            if key == "filter" || key == "mask" || key == "clip-path":
+                self.skip("the $key attribute")
+        match attr(e, "id"):
+            .Some(id) =>
+                self.ids.push(id)
+                .Some(shown.id(id))
+            .None => .Some(shown)
+
+    ## A fill and then a stroke of `outline`, by `style`.
+    fn shape(&mut self, e: &Element, outline: Outline, style: &Style) -> Node?:
+        let mut parts: List[Node] = []
+        shaped := if style.even_odd: outline.with_even_odd() else: outline
+        match self.paint(&style.fill, style, style.fill_opacity, &shaped):
+            .Some(p) => parts.push(path(shaped, p))
+            .None => pass
+        if style.width > 0.0:
+            match self.paint(&style.stroke, style, style.stroke_opacity, &shaped):
+                .Some(p) =>
+                    look := StrokeStyle {
+                        width: style.width,
+                        cap: style.cap,
+                        join: style.join,
+                        miter: style.miter,
+                        dashes: style.dashes,
+                    }
+                    parts.push(stroke(shaped, look, p))
+                .None => pass
+        if parts.is_empty():
+            return .None
+        if parts.len() == 1: .Some(parts[0]) else: .Some(group(parts))
+
+    fn paint(&mut self, fill: &Fill, style: &Style, opacity: f64, outline: &Outline) -> Paint?:
+        match *fill:
+            .Nothing => .None
+            .Plain(c) => .Some(.Solid(with_alpha(c, opacity)))
+            .Current => .Some(.Solid(with_alpha(style.color, opacity)))
+            .Url(id) =>
+                match self.gradient(id, opacity, outline):
+                    .Some(p) => .Some(p)
+                    .None =>
+                        self.skip("paint url(#$id)")
+                        .None
+
+    ## A linear or radial gradient by id, its stops followed through
+    ## `href`, placed on the outline's box unless in user space.
+    fn gradient(&mut self, id: string, opacity: f64, outline: &Outline) -> Paint?:
+        let .Some(g) = self.find(id) else:
+            return .None
+        if g.name != "linearGradient" && g.name != "radialGradient":
+            return .None
+        let source = g
+        let hops = 0
+        while source.children.is_empty() && hops < 8:
+            href := attr(&source, "href")
+                .or(attr(&source, "xlink:href"))
+                .unwrap_or("")
+                .trim_start_matches("#")
+            match self.find(href):
+                .Some(next) => source = next
+                .None => break
+            hops += 1
+        let mut stops: List[Stop] = []
+        for s in source.children:
+            if s.name != "stop":
+                continue
+            props := properties(&s)
+            raw := lookup(&props, "offset").unwrap_or("0")
+            offset := if raw.ends_with("%"):
+                number(raw.trim_end_matches("%")).unwrap_or(0.0) / 100.0
+            else:
+                number(raw).unwrap_or(0.0)
+            base := color(lookup(&props, "stop-color").unwrap_or("black")).unwrap_or(Color::black())
+            alpha := number(lookup(&props, "stop-opacity").unwrap_or("1")).unwrap_or(1.0)
+            stops.push(
+                Stop { offset: offset.max(0.0).min(1.0), color: with_alpha(base, alpha * opacity) },
+            )
+        if stops.is_empty():
+            return .None
+        user := attr(&g, "gradientUnits").unwrap_or("") == "userSpaceOnUse"
+        b := outline.bounds()
+        place := fn(x: f64, y: f64) -> Point:
+            if user: Point { x, y } else: Point { x: b.x + x * b.width, y: b.y + y * b.height }
+        fraction := fn(name: string, otherwise: f64) -> f64:
+            match attr(&g, name):
+                .Some(v) =>
+                    if v.ends_with("%"):
+                        number(v.trim_end_matches("%")).unwrap_or(0.0) / 100.0
+                    else:
+                        number(v).unwrap_or(otherwise)
+                .None => otherwise
+        if g.name == "linearGradient":
+            return .Some(
+                .Linear(
+                    place(fraction("x1", 0.0), fraction("y1", 0.0)),
+                    place(fraction("x2", 1.0), fraction("y2", 0.0)),
+                    stops,
+                ),
+            )
+        center := place(fraction("cx", 0.5), fraction("cy", 0.5))
+        r := fraction("r", 0.5)
+        radius := if user: r else: r * b.width.max(b.height)
+        .Some(.Radial(center, radius, stops))
+
+fn lookup(props: &List[(string, string)], name: string) -> string?:
+    let found: string? = .None
+    for (key, value) in props:
+        if key == name:
+            found = .Some(value)
+    found
+
+## A rectangle with elliptical corners.
+fn rounded(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> Outline:
+    if rx <= 0.0 || ry <= 0.0:
+        return Outline {}.move_to(x, y)
+            .line_to(x + w, y)
+            .line_to(x + w, y + h)
+            .line_to(x, y + h)
+            .close()
+    k := 0.5522847498307936
+    Outline {}.move_to(x + rx, y)
+        .line_to(x + w - rx, y)
+        .cubic_to(x + w - rx + k * rx, y, x + w, y + ry - k * ry, x + w, y + ry)
+        .line_to(x + w, y + h - ry)
+        .cubic_to(x + w, y + h - ry + k * ry, x + w - rx + k * rx, y + h, x + w - rx, y + h)
+        .line_to(x + rx, y + h)
+        .cubic_to(x + rx - k * rx, y + h, x, y + h - ry + k * ry, x, y + h - ry)
+        .line_to(x, y + ry)
+        .cubic_to(x, y + ry - k * ry, x + rx - k * rx, y, x + rx, y)
+        .close()
+
+tests:
+    use pkg.geom.Segment
+
+    it("reads every path command, with flags run together"):
+        o := path_data("M10 10h20v20H10zm5 5l5 0 0 5c1 1 2 2 3 3s4 4 5 5q1 1 2 2t3 3a5 5 0 015 5")
+        assert(o.segments.len() > 10)
+        assert_equal(o.segments[0], Segment.Move(Point { x: 10.0, y: 10.0 }))
+        assert_equal(o.segments[1], Segment.Line(Point { x: 30.0, y: 10.0 }))
+
+    it("ends an arc exactly at its endpoint"):
+        o := arc(
+            Outline {}.move_to(0.0, 0.0),
+            Point { x: 0.0, y: 0.0 },
+            10.0,
+            10.0,
+            0.0,
+            false,
+            true,
+            Point { x: 20.0, y: 0.0 },
+        )
+        match o.segments[o.segments.len() - 1]:
+            .Cubic(_, _, end) => assert_equal(end, Point { x: 20.0, y: 0.0 })
+            _ => assert(false)
+
+    it("imports shapes with ids, styles, transforms and a view box"):
+        source := """<?xml version="1.0"?>
+<!-- a comment -->
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 50">
+  <defs><linearGradient id="g"><stop offset="0" stop-color="#fff"/><stop offset="100%" stop-color="red"/></linearGradient></defs>
+  <g id="body" transform="translate(10, 5) rotate(45)" style="fill: #0f0; stroke-width: 2">
+    <rect id="box" width="10" height="10" rx="2"/>
+    <circle cx="5" cy="5" r="3" fill="url(#g)" stroke="currentColor"/>
+  </g>
+  <text>skipped</text>
+</svg>"""
+        drawing := svg(source).unwrap()
+        assert_equal(drawing.width, 200.0)
+        assert_equal(drawing.ids, ["box", "body"])
+        assert_equal(drawing.skipped, ["<text>"])
+
+    it("reads colors three ways"):
+        assert_equal(color("#f00"), .Some(Color { r: 1.0, g: 0.0, b: 0.0 }))
+        assert_equal(color("rgb(255, 0, 0)"), .Some(Color { r: 1.0, g: 0.0, b: 0.0 }))
+        assert_equal(color("red"), .Some(Color { r: 1.0, g: 0.0, b: 0.0 }))
