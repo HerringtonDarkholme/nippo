@@ -10,7 +10,7 @@
 ## silently.
 
 use pkg.geom.{Affine, Outline, Point, Rect, ellipse, polyline}
-use pkg.node.{Node, canvas, group, path, stroke}
+use pkg.node.{Build, Child, Node, add}
 use pkg.time.Frame
 use pkg.prepare.{AssetRead, PrepareError, Reading}
 use pkg.style.{Cap, Color, Join, Paint, Stop, StrokeStyle, hex}
@@ -29,8 +29,8 @@ impl Svg:
     ## The drawing with `edit` applied to each part that has an id, inner
     ## parts first. A part arrives in its parent's units, transforms
     ## included, so `edit` can move, fade, recolor or replace it.
-    pub fn draw(&self, edit: fn(string, Node) -> Node $ Frame) -> Node $ Frame:
-        rewrite(self.node, edit)
+    pub fn draw(&self, edit: fn(string, Node) -> Node $ Frame) -> Child $ Build + Frame:
+        add(rewrite(self.node, edit))
 
 fn rewrite(node: Node, edit: fn(string, Node) -> Node $ Frame) -> Node $ Frame:
     match node:
@@ -42,13 +42,16 @@ fn rewrite(node: Node, edit: fn(string, Node) -> Node $ Frame) -> Node $ Frame:
 
 ## `node` drawn on: the first `fraction` of every stroke by length, and
 ## fills fading in over the last third.
-pub fn trace(node: Node, fraction: f64) -> Node:
+pub fn trace(node: Node, fraction: f64) -> Child $ Build:
+    add(traced(node, fraction))
+
+fn traced(node: Node, fraction: f64) -> Node:
     fill := ((fraction - 0.67) / 0.33).max(0.0).min(1.0)
     match node:
-        .Canvas(size, children) => .Canvas(size, [for c in children => trace(c, fraction)])
+        .Canvas(size, children) => .Canvas(size, [for c in children => traced(c, fraction)])
         .Group(children, opacity, transform, centered) =>
-            .Group([for c in children => trace(c, fraction)], opacity, transform, centered)
-        .Named(child, id) => trace(*child, fraction).id(id.name)
+            .Group([for c in children => traced(c, fraction)], opacity, transform, centered)
+        .Named(child, id) => traced(*child, fraction).id(id.name)
         .Stroke(outline, style, paint) => .Stroke(outline.trimmed(fraction), style, paint)
         .Fill(outline, paint) =>
             if fill >= 1.0:
@@ -89,7 +92,7 @@ pub fn svg(source: string) -> Result[Svg, string]:
                     .then(Affine::translate(-b.x, -b.y))
         .None => pass
     children := importer.children(&root, Style::initial())
-    node := canvas(width, height, [group(children).transform(fit)])
+    node := Node::canvas(width, height, [Node::group(children).transform(fit)])
     .Ok(Svg { width, height, node, ids: importer.ids, skipped: importer.skipped })
 
 DEGREE := 0.017453292519943295
@@ -781,12 +784,12 @@ impl Importer:
                 return .None
         style := cascade(e, parent)
         let node: Node? = match e.name:
-            "g" => .Some(group(self.children(e, style, depth=depth)))
-            "a" => .Some(group(self.children(e, style, depth=depth)))
-            "svg" => .Some(group(self.children(e, style, depth=depth)))
-            "switch" => .Some(group(self.children(e, style, depth=depth)))
+            "g" => .Some(Node::group(self.children(e, style, depth=depth)))
+            "a" => .Some(Node::group(self.children(e, style, depth=depth)))
+            "svg" => .Some(Node::group(self.children(e, style, depth=depth)))
+            "switch" => .Some(Node::group(self.children(e, style, depth=depth)))
             # Only reached through `use`: `defs` draws nothing.
-            "symbol" => .Some(group(self.children(e, style, depth=depth)))
+            "symbol" => .Some(Node::group(self.children(e, style, depth=depth)))
             "path" => self.shape(e, path_data(attr(e, "d").unwrap_or("")), &style)
             "rect" =>
                 x := length(attr(e, "x"), 0.0)
@@ -888,7 +891,7 @@ impl Importer:
         let mut parts: List[Node] = []
         shaped := if style.even_odd: outline.with_even_odd() else: outline
         match self.paint(&style.fill, style, style.fill_opacity, &shaped):
-            .Some(p) => parts.push(path(shaped, p))
+            .Some(p) => parts.push(Node::path(shaped, p))
             .None => pass
         if style.width > 0.0:
             match self.paint(&style.stroke, style, style.stroke_opacity, &shaped):
@@ -900,11 +903,11 @@ impl Importer:
                         miter: style.miter,
                         dashes: style.dashes,
                     }
-                    parts.push(stroke(shaped, look, p))
+                    parts.push(Node::stroke(shaped, look, p))
                 .None => pass
         if parts.is_empty():
             return .None
-        if parts.len() == 1: .Some(parts[0]) else: .Some(group(parts))
+        if parts.len() == 1: .Some(parts[0]) else: .Some(Node::group(parts))
 
     fn paint(&mut self, fill: &Fill, style: &Style, opacity: f64, outline: &Outline) -> Paint?:
         match *fill:

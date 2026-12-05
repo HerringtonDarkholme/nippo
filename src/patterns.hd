@@ -6,26 +6,25 @@
 ## so an item can read the frame's time and animate itself.
 
 use pkg.geom.{Affine, Outline, Point}
-use pkg.node.{Node, group}
+use pkg.node.{Build, Child, group}
 
 let DEGREE: f64 = 0.017453292519943295
 
 ## `count` items in rows of `columns`, `step_x` and `step_y` units apart,
-## the first at the origin.
+## the first at the origin. `item` draws item `i`.
 pub fn grid[$ R](
     count: usize,
     columns: usize,
     step_x: f64,
     step_y: f64,
-    item: fn(usize) -> Node $ R,
-) -> Node $ R:
+    item: fn(usize) -> void $ Build + R,
+) -> Child $ Build + R:
     across := if columns == 0: 1 else: columns
-    let mut out: List[Node] = []
-    for i in 0..count:
-        x := f64(i % across) * step_x
-        y := f64(i / across) * step_y
-        out.push(item(i).translate(x, y))
-    group(out)
+    group:
+        for i in 0..count:
+            cell := group:
+                item(i)
+            cell.translate(f64(i % across) * step_x, f64(i / across) * step_y)
 
 ## `count` items evenly around a circle of `radius` about the origin,
 ## starting at `start` degrees (-90 is the top). With `orient`, each turns
@@ -33,40 +32,45 @@ pub fn grid[$ R](
 pub fn ring[$ R](
     count: usize,
     radius: f64,
-    item: fn(usize) -> Node $ R,
+    item: fn(usize) -> void $ Build + R,
     start: f64 = -90.0,
     orient: bool = true,
-) -> Node $ R:
-    let mut out: List[Node] = []
-    for i in 0..count:
-        angle := (start + 360.0 * f64(i) / f64(if count == 0: 1 else: count)) * DEGREE
-        at := Point { x: radius * angle.cos(), y: radius * angle.sin() }
-        turn := if orient: angle + 90.0 * DEGREE else: 0.0
-        out.push(item(i).transform(Affine::translate(at.x, at.y).then(Affine::rotate(turn))))
-    group(out)
+) -> Child $ Build + R:
+    group:
+        for i in 0..count:
+            angle := (start + 360.0 * f64(i) / f64(if count == 0: 1 else: count)) * DEGREE
+            turn := if orient: angle + 90.0 * DEGREE else: 0.0
+            cell := group:
+                item(i)
+            cell.transform(
+                Affine::translate(radius * angle.cos(), radius * angle.sin())
+                    .then(Affine::rotate(turn)),
+            )
 
 ## `count` items along `outline` by length: on an open path from its start
 ## to its end, on a closed one evenly around. With `orient`, each turns to
 ## the path's heading.
 pub fn along[$ R](
-    outline: &Outline,
+    outline: Outline,
     count: usize,
-    item: fn(usize) -> Node $ R,
+    item: fn(usize) -> void $ Build + R,
     closed: bool = false,
     orient: bool = true,
-) -> Node $ R:
-    let mut out: List[Node] = []
-    for i in 0..count:
-        fraction := if closed:
-            f64(i) / f64(if count == 0: 1 else: count)
-        else if count > 1:
-            f64(i) / f64(count - 1)
-        else:
-            0.0
-        let (at, heading) = outline.point_at(fraction)
-        turn := if orient: heading else: 0.0
-        out.push(item(i).transform(Affine::translate(at.x, at.y).then(Affine::rotate(turn))))
-    group(out)
+) -> Child $ Build + R:
+    group:
+        for i in 0..count:
+            fraction := if closed:
+                f64(i) / f64(if count == 0: 1 else: count)
+            else if count > 1:
+                f64(i) / f64(count - 1)
+            else:
+                0.0
+            let (at, heading) = outline.point_at(fraction)
+            cell := group:
+                item(i)
+            cell.transform(
+                Affine::translate(at.x, at.y).then(Affine::rotate(if orient: heading else: 0.0))
+            )
 
 ## Up to `count` seeded points inside `width` by `height`, none closer than
 ## `gap`: the same seed gives the same points. Fewer come back when the
@@ -102,6 +106,7 @@ pub fn spread(points: &List[Point], origin: Point) -> List[f64]:
 
 tests:
     use pkg.geom.polyline
+    use pkg.node.{Node, add, node}
 
     it("scatters the same points for the same seed, apart by the gap"):
         a := scatter(40, 800.0, 400.0, 30.0, seed=9)
@@ -117,7 +122,9 @@ tests:
 
     it("places items along a path's ends"):
         line := polyline([Point { x: 0.0, y: 0.0 }, Point { x: 100.0, y: 0.0 }])
-        placed := along(&line, 3, fn(i): Node.Empty, orient=false)
+        placed := node(fn() -> void $ Build:
+            along(line, 3, fn(i: usize) -> void $ Build: add(Node.Empty), orient=false)
+        )
         let .Group(children, _, _, _) = placed else:
             panic("a group")
         assert_equal(children.len(), 3)

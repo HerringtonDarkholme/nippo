@@ -3,7 +3,7 @@
 
 use pkg.geom.Point
 use pkg.style.Color
-use pkg.node.{Node, NumberFormat, canvas, number, rect, text}
+use pkg.node.{Build, Child, add, Node, NumberFormat}
 
 @derive(Eq, Debug)
 pub enum Column:
@@ -84,7 +84,7 @@ impl BarChart:
     ## The chart as content: keyed marks, axes and labels.
     ## The plot area is named `plot`, each bar `bar:KEY`, its value label `value:KEY` and its
     ## category label `label:KEY`, so checks can find them.
-    pub fn node(&self) -> Node:
+    pub fn draw(&self) -> Child $ Build:
         categories := self.table.texts(self.category).unwrap_or([])
         values := self.table.numbers(self.value).unwrap_or([])
         keys := match self.table.texts(self.key):
@@ -108,23 +108,26 @@ impl BarChart:
         faint := Color { r: 1.0, g: 1.0, b: 1.0, a: 0.1 }
         # The plot area, named so checks can hold the bars to it.
         let mut marks: List[Node] = [
-            rect(left, top, plot_w, plot_h, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }).id("plot"),
+            Node::rect(left, top, plot_w, plot_h, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+                .id("plot"),
         ]
         # Gridlines and tick labels at round steps.
         step := nice_step((high - self.low) / 5.0)
         let tick = (self.low / step).ceil() * step
         while tick <= high + step * 0.001:
             y := scale.y(tick)
-            marks.push(rect(left, y - 1.0, plot_w, 2.0, faint))
+            marks.push(Node::rect(left, y - 1.0, plot_w, 2.0, faint))
             marks.push(
-                number(tick, format=NumberFormat::integer(), size=24.0, color=muted)
+                Node::number(tick, format=NumberFormat::integer(), size=24.0, color=muted)
                     .center_in(70.0, 30.0)
                     .translate(left - 84.0, y - 15.0),
             )
             tick += step
         # The baseline.
         base := scale.y(self.low.max(0.0).min(high))
-        marks.push(rect(left, base - 1.5, plot_w, 3.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.35 }))
+        marks.push(
+            Node::rect(left, base - 1.5, plot_w, 3.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.35 }),
+        )
         slot := plot_w / f64(if n > 1: n else: 1)
         bar_w := slot * 0.62
         grown := clamp(self.reveal, 0.0, 1.0)
@@ -137,13 +140,20 @@ impl BarChart:
             h := full * grown
             if h > 0.5:
                 marks.push(
-                    rect(x, base - h, bar_w, h, self.color, radius=(bar_w * 0.12).min(h / 2.0))
+                    Node::rect(
+                        x,
+                        base - h,
+                        bar_w,
+                        h,
+                        self.color,
+                        radius=(bar_w * 0.12).min(h / 2.0),
+                    )
                         .id("bar:${keys[i]}"),
                 )
             match self.labels:
                 .Some(format) =>
                     marks.push(
-                        number(
+                        Node::number(
                             values[i],
                             format=format,
                             size=28.0,
@@ -157,25 +167,25 @@ impl BarChart:
                     )
                 .None => pass
             marks.push(
-                text(categories[i], size=26.0, color=muted)
+                Node::text(categories[i], size=26.0, color=muted)
                     .center_in(slot, 36.0)
                     .translate(left + slot * f64(i), base + 10.0)
                     .id("label:${keys[i]}"),
             )
         if !self.x_title.is_empty():
             marks.push(
-                text(self.x_title, size=26.0, weight=600.0, color=muted)
+                Node::text(self.x_title, size=26.0, weight=600.0, color=muted)
                     .center_in(plot_w, 36.0)
                     .translate(left, self.height - 44.0),
             )
         if !self.y_title.is_empty():
             marks.push(
-                text(self.y_title, size=26.0, weight=600.0, color=muted)
+                Node::text(self.y_title, size=26.0, weight=600.0, color=muted)
                     .center_in(plot_h, 36.0)
                     .rotate(-1.5707963267948966, about=.Some(Point { x: plot_h / 2.0, y: 18.0 }))
                     .translate(-plot_h / 2.0 + 18.0, top + plot_h / 2.0 - 18.0),
             )
-        canvas(self.width, self.height, marks)
+        add(Node::canvas(self.width, self.height, marks))
 
 ## Values to heights in the plot area.
 struct Scale:

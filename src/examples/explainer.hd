@@ -6,11 +6,13 @@ use pkg.loudness.Loudness
 use pkg.prelude.{
     glow,
     CaptionStyle,
+    Build,
     Check,
+    Child,
     Clip,
     Color,
+    Drawing,
     FontSet,
-    Frame,
     Node,
     PrepareError,
     Rate,
@@ -22,6 +24,7 @@ use pkg.prelude.{
     Video,
     Voice,
     VoiceTrack,
+    add,
     at,
     canvas,
     captions,
@@ -29,6 +32,7 @@ use pkg.prelude.{
     column,
     hex,
     ms,
+    node,
     now,
     parallel,
     progress,
@@ -64,84 +68,59 @@ pub fn prepare!(p: Props) -> Result[Prepared, PrepareError] $ Speaking:
 
 CYAN := "#67e8f9"
 
-fn card(label: string, tint: Color) -> Node:
-    canvas(
-        280.0,
-        120.0,
-        [
-            rect(0.0, 0.0, 280.0, 120.0, tint, radius=24.0),
-            text(label, size=44.0, weight=700.0, color=Color::white()).center_in(280.0, 120.0),
-        ],
-    )
+fn card(label: string, tint: Color) -> Child $ Build:
+    canvas(280.0, 120.0):
+        rect(0.0, 0.0, 280.0, 120.0, tint, radius=24.0)
+        text(label, size=44.0, weight=700.0, color=Color::white()).center_in(280.0, 120.0)
 
 ## The diagram in one state: how much the cache shows, how dim compute is,
 ## and the moving parts of the current beat on top.
-fn diagram(cache: f64, compute_dim: f64, moving: List[Node]) -> Node:
-    canvas(
-        1320.0,
-        320.0,
-        [
-            card("Request", hex("#334155")).id("request"),
-            card("Cache", hex("#0e7490")).id("cache").opacity(cache).translate(520.0, 0.0),
-            card("Compute", hex("#4338ca"))
-                .id("compute")
-                .opacity(1.0 - 0.65 * compute_dim)
-                .translate(1040.0, 0.0),
-            text("→", size=64.0, color=hex(CYAN)).translate(370.0, 25.0),
-            text("→", size=64.0, color=hex(CYAN)).translate(890.0, 25.0).opacity(1.0 - compute_dim),
-            canvas(1320.0, 320.0, moving),
-        ],
-    )
+fn diagram(cache: f64, compute_dim: f64, moving: fn() -> void $ Drawing) -> Child $ Drawing:
+    canvas(1320.0, 320.0):
+        card("Request", hex("#334155")).id("request")
+        card("Cache", hex("#0e7490")).id("cache").opacity(cache).translate(520.0, 0.0)
+        card("Compute", hex("#4338ca"))
+            .id("compute")
+            .opacity(1.0 - 0.65 * compute_dim)
+            .translate(1040.0, 0.0)
+        text("→", size=64.0, color=hex(CYAN)).translate(370.0, 25.0)
+        text("→", size=64.0, color=hex(CYAN)).translate(890.0, 25.0).opacity(1.0 - compute_dim)
+        canvas(1320.0, 320.0, moving)
 
 ## "ask": a request travels all the way to compute.
-fn ask() -> Node $ Frame:
+fn ask() -> Child $ Drawing:
     travel := progress(ms(200), ms(1400), ease=.EaseInOut)
-    diagram(
-        0.0,
-        0.0,
-        [circle(140.0 + 1040.0 * travel, 160.0, 12.0, hex("#fbbf24")).id("miss-packet")],
-    )
+    diagram(0.0, 0.0):
+        circle(140.0 + 1040.0 * travel, 160.0, 12.0, hex("#fbbf24")).id("miss-packet")
 
 ## "store": the cache appears between them.
-fn store() -> Node $ Frame:
-    diagram(progress(ms(0), ms(500), ease=.EaseOut), 0.0, [])
+fn store() -> Child $ Drawing:
+    diagram(progress(ms(0), ms(500), ease=.EaseOut), 0.0, fn() -> void: pass)
 
 ## "reuse": a request stops at the cache and the answer comes straight back.
-fn reuse() -> Node $ Frame:
+fn reuse() -> Child $ Drawing:
     hit_in := progress(ms(0), ms(600), ease=.EaseInOut)
     hit_out := progress(ms(700), ms(1300), ease=.EaseInOut)
     dim := progress(ms(0), ms(800), ease=.EaseInOut)
-    packet := if now() < ms(650):
-        circle(140.0 + 520.0 * hit_in, 190.0, 12.0, hex("#a5f3fc")).id("hit-packet")
-    else if now() < ms(1450):
-        circle(660.0 - 520.0 * hit_out, 240.0, 12.0, hex("#86efac")).id("cached-answer")
-    else:
-        Node.Empty
-    note := text("Cache hit → same answer", size=32.0, color=hex("#86efac"))
-        .translate(440.0, 270.0)
-        .opacity(hit_out)
-    diagram(1.0, dim, [packet, note])
+    diagram(1.0, dim):
+        if now() < ms(650):
+            circle(140.0 + 520.0 * hit_in, 190.0, 12.0, hex("#a5f3fc")).id("hit-packet")
+        else if now() < ms(1450):
+            circle(660.0 - 520.0 * hit_out, 240.0, 12.0, hex("#86efac")).id("cached-answer")
+        text("Cache hit → same answer", size=32.0, color=hex("#86efac"))
+            .translate(440.0, 270.0)
+            .opacity(hit_out)
 
 ## The title, diagram slot and caption band around whatever beat is showing.
-fn frame_around(title: string, beat: Node, summary: f64) -> Node:
-    canvas(
-        1920.0,
-        1080.0,
-        [
-            column(
-                [
-                    text(title, size=76.0, weight=700.0, color=Color::white(), max_width=1720.0),
-                    beat,
-                    text("Stable key → reusable result", size=38.0, color=hex("#a5f3fc"))
-                        .opacity(summary)
-                        .look(glow(10.0, 0.3)),
-                ],
-                gap=72.0,
-                align=.Center,
-            )
-                .center_in(1920.0, 900.0),
-        ],
-    )
+fn frame_around(title: string, beat: Node, summary: f64) -> Child $ Build:
+    canvas(1920.0, 1080.0):
+        stacked := column(gap=72.0, align=.Center):
+            text(title, size=76.0, weight=700.0, color=Color::white(), max_width=1720.0)
+            add(beat)
+            text("Stable key → reusable result", size=38.0, color=hex("#a5f3fc"))
+                .opacity(summary)
+                .look(glow(10.0, 0.3))
+        stacked.center_in(1920.0, 900.0)
 
 pub fn video(p: Props, a: Prepared) -> Video:
     target := Target::landscape_1080p()
@@ -152,18 +131,19 @@ pub fn video(p: Props, a: Prepared) -> Video:
     duration := (a.voice.duration + ms(700)).max(final_motion + ms(700)).ceil_to_frame(rate)
     beats := series(
         [
-            Clip::from_view(store_at, ask),
-            Clip::from_view(reuse_at - store_at, store),
-            Clip::from_view(duration - reuse_at, reuse),
-        ],
+            Clip::from_view(store_at, fn(): ask()),
+            Clip::from_view(reuse_at - store_at, fn(): store()),
+            Clip::from_view(duration - reuse_at, fn(): reuse())
+        ]
     )
     title := p.title
     # The beats play inside the layout; the summary line follows the reuse cue.
-    show := fn() -> Node $ Frame:
-        beat := beats.show()
+    show := fn() -> void $ Drawing:
+        beat := node:
+            beats.show()
         frame_around(title, beat, progress(reuse_at, reuse_at + ms(800)))
     words := a.voice.words
-    band := fn() -> Node $ Frame:
+    band := fn() -> void $ Drawing:
         area := Rect { x: 160.0, y: 875.0, width: 1600.0, height: 150.0 }
         captions(words, CaptionStyle::explainer(), area).id("captions")
     picture := parallel(

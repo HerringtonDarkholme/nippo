@@ -738,7 +738,7 @@ fn pixel_scale(t: Affine, region: Rect) -> f64:
 
 tests:
     use pkg.geom.ellipse
-    use pkg.node.{Extent, column, group, rect, row, shader, text}
+    use pkg.node.{Extent, Node}
 
     ## A shaper for tests: every byte is its own glyph, 10 wide, in font 0.
     struct MonoShaper:
@@ -781,7 +781,7 @@ tests:
             i32(path.len())
 
     fn square(side: f64) -> Node:
-        rect(0.0, 0.0, side, side, Color::white())
+        Node::rect(0.0, 0.0, side, side, Color::white())
 
     fn fills(program: Program) -> List[Affine]:
         let mut out: List[Affine] = []
@@ -793,7 +793,7 @@ tests:
         out
 
     it("flattens groups into layers and transforms"):
-        scene := group([square(10.0)]).opacity(0.5).translate(5.0, 0.0)
+        scene := Node::group([square(10.0)]).opacity(0.5).translate(5.0, 0.0)
         $.with(Shaper=box(MonoShaper {})):
             program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
             assert_equal(program.ops.len(), 3)
@@ -801,7 +801,7 @@ tests:
             assert_equal(fills(program), [Affine::translate(5.0, 0.0)])
 
     it("lays a row out by its children's measured sizes"):
-        scene := row([text("ab"), text("c"), square(10.0)], gap=5.0, align=.End)
+        scene := Node::row([Node::text("ab"), Node::text("c"), square(10.0)], gap=5.0, align=.End)
         $.with(Shaper=box(MonoShaper {})):
             program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
             # "ab" is 20 wide and 10 tall, "c" 10, the square 10: each 5 apart.
@@ -837,7 +837,7 @@ tests:
 
     it("draws every input of a shader, over the union of where they paint"):
         $.with(Shaper=box(MonoShaper {})):
-            scene := shader(other(), [square(10.0), square(4.0).translate(20.0, 0.0)])
+            scene := Node::shader(other(), [square(10.0), square(4.0).translate(20.0, 0.0)])
             program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
             match program.ops[0]:
                 .Isolate(region, _, _, inputs, _) =>
@@ -848,14 +848,14 @@ tests:
 
     it("sizes a shader with no inputs by its fixed extent"):
         $.with(Shaper=box(MonoShaper {})):
-            noise := shader(keep(), [], extent=.Fixed(30.0, 20.0))
+            noise := Node::shader(keep(), [], extent=.Fixed(30.0, 20.0))
             program := Resolver::new().resolve(&noise, Color::black()).expect("resolves")
             match program.ops[0]:
                 .Isolate(region, _, _, inputs, _) =>
                     assert_equal(inputs, 0)
                     assert_equal(region, Rect { width: 30.0, height: 20.0 })
                 _ => panic("expected one isolated scope")
-            match Resolver::new().resolve(&shader(keep(), []), Color::black()):
+            match Resolver::new().resolve(&Node::shader(keep(), []), Color::black()):
                 .Err(.Invalid(_, _)) => pass
                 _ => panic("a shader with nothing to size it by is Invalid")
 
@@ -909,7 +909,7 @@ tests:
 
     it("rejects text over its line limit"):
         $.with(Shaper=box(MonoShaper {})):
-            scene := text("ab cd ef", max_width=25.0, max_lines=2)
+            scene := Node::text("ab cd ef", max_width=25.0, max_lines=2)
             match Resolver::new().resolve(&scene, Color::black()):
                 .Err(.Invalid(_, _)) => pass
                 _ => panic("expected Invalid")
@@ -918,7 +918,7 @@ tests:
         let mut resolver = Resolver::new()
         _ := $.with(Shaper=box(MonoShaper {})):
             for i in 0..(SHAPED_LIMIT * 3):
-                _ := resolver.resolve(&text("line $i"), Color::black())
+                _ := resolver.resolve(&Node::text("line $i"), Color::black())
         assert(resolver.shaped_count() <= SHAPED_LIMIT * 2)
         assert(resolver.shaped_count() >= SHAPED_LIMIT)
 

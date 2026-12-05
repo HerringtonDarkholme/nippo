@@ -10,7 +10,7 @@
 
 use pkg.geom.{Affine, Outline, Point, Rect, ellipse}
 use pkg.native.Shaper
-use pkg.node.{Node, geometry, group, path}
+use pkg.node.{Build, Child, Node, add, group, path}
 use pkg.prepare.PrepareError
 use pkg.resolve.Resolver
 use pkg.style.{Color, radial}
@@ -183,7 +183,16 @@ fn fragment(c: Corner) -> vec4<f32> {
 
 ## A fitted `mesh` drawn as seen from `pose`, inside the circle of
 ## `radius` around `center`.
-pub fn solid(mesh: &Mesh, pose: Pose, material: Material, center: Point, radius: f64) -> Node:
+pub fn solid(
+    mesh: &Mesh,
+    pose: Pose,
+    material: Material,
+    center: Point,
+    radius: f64,
+) -> Child $ Build:
+    add(solid_node(mesh, pose, material, center, radius))
+
+fn solid_node(mesh: &Mesh, pose: Pose, material: Material, center: Point, radius: f64) -> Node:
     distance := if pose.distance > 1.05: pose.distance else: 1.05
     params := [
         pose.yaw,
@@ -209,7 +218,7 @@ pub fn solid(mesh: &Mesh, pose: Pose, material: Material, center: Point, radius:
         width: 2.0 * radius,
         height: 2.0 * radius,
     }
-    geometry(
+    Node::geometry(
         SOLID,
         mesh.corners,
         STRIDE,
@@ -226,12 +235,12 @@ fn linear(c: f64) -> f64:
 
 ## A soft contact shadow: a flattened dark ellipse `width` wide, centered
 ## at `at`.
-pub fn shadow(at: Point, width: f64, strength: f64 = 0.45) -> Node:
+pub fn shadow(at: Point, width: f64, strength: f64 = 0.45) -> Child $ Build:
     r := width / 2.0
     dark := Color { r: 0.0, g: 0.0, b: 0.0, a: strength }
     clear := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
-    disc := path(ellipse(at.x, at.y, r, r), radial(at.x, at.y, r, [dark, clear]))
-    disc.transform(Affine::about(Affine::scale(1.0, 0.16), at))
+    path(ellipse(at.x, at.y, r, r), radial(at.x, at.y, r, [dark, clear]))
+        .transform(Affine::about(Affine::scale(1.0, 0.16), at))
 
 # ---------------------------------------------------------------- shot packs
 
@@ -246,7 +255,7 @@ pub fn turntable(
     period: Time = sec(8),
     tilt: f64 = 0.3,
     start: f64 = 0.0,
-) -> Node $ Frame:
+) -> Child $ Build + Frame:
     seconds := if period.seconds() > 0.0: period.seconds() else: 1.0
     yaw := start + 6.283185307179586 * now().seconds() / seconds
     pose := Pose { yaw, pitch: tilt, distance: 5.0 }
@@ -256,7 +265,10 @@ pub fn turntable(
         x: center.x,
         y: center.y + radius * lift * (pose.distance ** 2.0 - 1.0).sqrt() / pose.distance,
     }
-    group([shadow(floor, radius * 1.1, strength=0.75), solid(mesh, pose, material, center, radius)])
+    body := solid_node(mesh, pose, material, center, radius)
+    group:
+        shadow(floor, radius * 1.1, strength=0.75)
+        add(body)
 
 ## An extruded title swinging into place: it turns in from `swing` radians
 ## and settles over `duration` from `start`, then holds a slight angle.
@@ -268,7 +280,7 @@ pub fn swing_in(
     start: Time,
     duration: Time = ms(1200),
     swing: f64 = -1.3,
-) -> Node $ Frame:
+) -> Child $ Build + Frame:
     span := if duration.seconds() > 0.0: duration.seconds() else: 0.001
     u := ((now() - start).seconds() / span).max(0.0).min(1.0)
     # Ease out with a little overshoot, settling to a held angle.

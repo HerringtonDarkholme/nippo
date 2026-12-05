@@ -3,19 +3,14 @@
 ## VP9 with alpha and lay over other footage. `nippo deliver overlay
 ## --codec prores` checks the alpha survives encoding.
 
-use pkg.prelude.{Check, Color, FontSet, Frame, Node, Rate, Target, Video, canvas, hex, ms, sec}
+use pkg.prelude.{Check, Child, Color, Drawing, FontSet, Rate, Target, Video, canvas, hex, ms, sec}
 use pkg.looks.{Title, glow}
 
-fn scene() -> Node $ Frame:
-    canvas(
-        1920.0,
-        1080.0,
-        [
-            Title::lower_third("Ada Lovelace", "first programmer", ms(300), hex("#38bdf8"))
-                .translate(140.0, 820.0)
-                .look(glow(12.0, 0.6)),
-        ],
-    )
+fn scene() -> Child $ Drawing:
+    canvas(1920.0, 1080.0):
+        Title::lower_third("Ada Lovelace", "first programmer", ms(300), hex("#38bdf8"))
+            .translate(140.0, 820.0)
+            .look(glow(12.0, 0.6))
 
 pub fn video() -> Video:
     Video::new(
@@ -25,5 +20,5 @@ pub fn video() -> Video:
         Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
         FontSet::bundled(),
     )
-        .scene(scene)
+        .scene(fn(): scene())
         .verify([Check::no_missing_glyphs(), Check::text_inside_safe_area()])

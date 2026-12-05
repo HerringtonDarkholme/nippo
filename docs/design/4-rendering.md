@@ -30,7 +30,7 @@ All but `shader` and `geometry` are vector operations that Vello draws within th
 
 ```hd
 shader(wgsl, inputs=[a, b], params=[...], extent=.FromInputs(reach))
-node.shade(wgsl, params, reach)        # shader(wgsl, [node], ...)
+node.shade(wgsl, params, reach)        # Node::shader(wgsl, [node], ...)
 ```
 
 A shader runs `wgsl` once for every pixel of its region, reading the pixels of its `inputs`. Each input is drawn offscreen, aligned to the region. The WGSL defines `fn kernel(p: vec2<f32>) -> vec4<f32>`, returning the premultiplied color at pixel center `p` (from the region's top left). It may call:
@@ -72,6 +72,8 @@ A `Look` is `fn(Node) -> Node`, applied with `node.look(look)` or `clip.look(loo
 | `shadow(offset, radius, color)` | A soft shadow behind the source |
 | `light_sweep(progress, strength, width=0.16)` | One alpha-respecting band; identity at 0 and 1; width is a fraction of the source's width |
 | `card_flip(progress, from)` | Invisible at 0, the exact source at 1; the layout box doesn't change |
+| `light_rays(center, strength, length=0.45, threshold=0, spread=420)` | The source's own light streaming away from `center` (40 taps toward it, fading); identity at 0 |
+| `chromatic(amount)` | Red and blue pulled apart from the middle, `amount` units at the corners; identity at 0 |
 | `ink_reveal(progress, seed)`, `liquid_reveal(progress, seed)` | Hidden at 0, exact at 1; a stable seeded edge |
 | `wipe(progress, from, feather)` | A feathered straight-edge reveal; hidden at 0, exact at 1 |
 | `luma_mask(shape, invert)` | The source kept where `shape` is bright |

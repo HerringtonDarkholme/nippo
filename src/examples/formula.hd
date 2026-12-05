@@ -3,11 +3,12 @@
 ## animated like any drawing: wiped on, recolored, glowing.
 
 use pkg.prelude.{
+    Build,
     Check,
+    Child,
     Color,
+    Drawing,
     FontSet,
-    Frame,
-    Node,
     PrepareError,
     Rate,
     Target,
@@ -37,26 +38,19 @@ pub fn prepare!() -> Result[Prepared, PrepareError] $ Typesetter + FsRead:
     )
 
 ## A formula centered on `y`, at text `size`.
-fn centered(m: &Math, size: f64, color: Color, y: f64) -> Node:
-    m.node(size=size, color=color).translate((1920.0 - m.width(size)) / 2.0, y)
+fn centered(m: &Math, size: f64, color: Color, y: f64) -> Child $ Build:
+    m.draw(size=size, color=color).translate((1920.0 - m.width(size)) / 2.0, y)
 
-fn scene(a: Prepared) -> Node $ Frame:
-    quadratic := centered(&a.quadratic, 96.0, Color::white(), 300.0)
-        .look(wipe(progress(ms(300), ms(1800), ease=.EaseInOut)))
-    euler := centered(&a.euler, 112.0, hex("#67e8f9"), 680.0)
-        .look(glow(18.0, 0.5, .Some(hex("#67e8f9"))))
-        .opacity(progress(ms(2200), ms(2900)))
-    canvas(
-        1920.0,
-        1080.0,
-        [
-            text("Typeset once, drawn as outlines", size=48.0, weight=700.0, color=hex("#94a3b8"))
-                .center_in(1920.0, 120.0)
-                .translate(0.0, 90.0),
-            quadratic,
-            euler,
-        ],
-    )
+fn scene(a: Prepared) -> Child $ Drawing:
+    canvas(1920.0, 1080.0):
+        text("Typeset once, drawn as outlines", size=48.0, weight=700.0, color=hex("#94a3b8"))
+            .center_in(1920.0, 120.0)
+            .translate(0.0, 90.0)
+        centered(&a.quadratic, 96.0, Color::white(), 300.0)
+            .look(wipe(progress(ms(300), ms(1800), ease=.EaseInOut)))
+        centered(&a.euler, 112.0, hex("#67e8f9"), 680.0)
+            .look(glow(18.0, 0.5, .Some(hex("#67e8f9"))))
+            .opacity(progress(ms(2200), ms(2900)))
 
 pub fn video(a: Prepared) -> Video:
     Video::new(

@@ -5,11 +5,11 @@
 use pkg.prelude.{
     BarChart,
     Check,
+    Child,
     Color,
     Column,
+    Drawing,
     FontSet,
-    Frame,
-    Node,
     NumberFormat,
     PrepareError,
     Rate,
@@ -52,7 +52,7 @@ pub fn prepare(p: Props) -> Result[Prepared, PrepareError]:
     )
     .Ok(Prepared { table, fonts: FontSet::bundled() })
 
-fn scene(p: Props, a: Prepared, target: Target) -> Node $ Frame:
+fn scene(p: Props, a: Prepared, target: Target) -> Child $ Drawing:
     portrait := target.portrait()
     safe := target.safe()
     chart_height := if portrait: 760.0 else: 480.0
@@ -68,38 +68,30 @@ fn scene(p: Props, a: Prepared, target: Target) -> Node $ Frame:
         .value_labels(NumberFormat::integer())
         .color(hex("#22d3ee"))
         .reveal(reveal)
-        .node()
-        .id("chart")
-    column(
-        [
-            text(
-                p.title,
-                size=if portrait: 62.0 else: 70.0,
-                weight=700.0,
-                color=Color::white(),
-                max_width=safe.width,
-                align=.Center,
-            ),
-            plot,
-            number(
-                metric,
-                format=NumberFormat::fixed(1, suffix="% fewer"),
-                size=72.0,
-                color=hex("#86efac"),
-            )
-                .id("metric"),
-            text(
-                "Synthetic example data • identical task definition each day",
-                size=28.0,
-                max_width=safe.width,
-                color=hex("#94a3b8"),
-            ),
-        ],
-        gap=36.0,
-        align=.Center,
-    )
-        .center_in(safe.width, safe.height)
-        .translate(safe.x, safe.y)
+    story := column(gap=36.0, align=.Center):
+        text(
+            p.title,
+            size=if portrait: 62.0 else: 70.0,
+            weight=700.0,
+            color=Color::white(),
+            max_width=safe.width,
+            align=.Center,
+        )
+        plot.draw().id("chart")
+        number(
+            metric,
+            format=NumberFormat::fixed(1, suffix="% fewer"),
+            size=72.0,
+            color=hex("#86efac"),
+        )
+            .id("metric")
+        text(
+            "Synthetic example data • identical task definition each day",
+            size=28.0,
+            max_width=safe.width,
+            color=hex("#94a3b8"),
+        )
+    story.center_in(safe.width, safe.height).translate(safe.x, safe.y)
 
 pub fn video(p: Props, a: Prepared, target: Target) -> Video:
     Video::new(target, Rate::new(30, 1), sec(9), hex("#07151c"), a.fonts)

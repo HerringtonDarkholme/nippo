@@ -10,7 +10,7 @@
 use std.crypto.sha256.sha256
 use pkg.geom.Size
 use pkg.native.{Media, SHORT, describe}
-use pkg.node.Node
+use pkg.node.{Build, Child, Node, add}
 use pkg.prepare.{
     AssetRead,
     AudioAnalysis,
@@ -41,14 +41,22 @@ impl Footage:
     ## give one of them and the other keeps the aspect, or neither for the
     ## frame's own size. Times outside the file hold its first or last
     ## frame.
-    pub fn at(&self, at: Time, width: f64 = 0.0, height: f64 = 0.0) -> Node:
+    pub fn at(&self, at: Time, width: f64 = 0.0, height: f64 = 0.0) -> Child $ Build:
         held := if at < Time::zero(): Time::zero() else: at
-        .Footage(self.handle, Size { width: self.width, height: self.height }, width, height, held)
+        add(
+            .Footage(
+                self.handle,
+                Size { width: self.width, height: self.height },
+                width,
+                height,
+                held,
+            ),
+        )
 
     ## The frame at the current local time: the footage plays on the
     ## clock of the clip or view that shows it, so `Clip` retimes,
     ## freezes and loops it.
-    pub fn play(&self, width: f64 = 0.0, height: f64 = 0.0) -> Node $ Frame:
+    pub fn play(&self, width: f64 = 0.0, height: f64 = 0.0) -> Child $ Build + Frame:
         self.at(now(), width, height)
 
     ## The file's sound as an audio clip, for `Video.audio`.

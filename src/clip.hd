@@ -4,7 +4,7 @@
 ## effect requests) and cached by structure. Build clips once, when
 ## assembling a video, never inside a view.
 
-use pkg.node.{Look, Node, Weighted, group}
+use pkg.node.{Child, Drawing, Look, Node, Weighted, add, node}
 use pkg.time.{Frame, Rate, Sample, Span, Time, TimeMap}
 
 # A map that shifts or wraps time by whole frames keeps samples on the grid.
@@ -31,11 +31,13 @@ pub struct Clip:
 
 ## How a clip is made.
 enum ClipTree:
-    View(view: fn() -> Node $ Frame, outside: Outside)
+    View(view: fn() -> void $ Drawing, outside: Outside)
     ## `clip`'s source time through `map`.
     Retimed(clip: *Clip, map: TimeMap)
     ## An image operation on each sample.
     Lifted(clip: *Clip, look: Look)
+    ## An image operation that reads the clip's clock.
+    Timed(clip: *Clip, look: fn(Node) -> Node $ Frame)
     ## `count` delayed copies under the current sample, copy k at `t - k*spacing`
     ## with weight `decay^k`, composited oldest first.
     Echo(clip: *Clip, count: usize, spacing: Time, decay: f64)
@@ -83,14 +85,14 @@ pub enum Transition:
 ## Combines the outgoing sample `a` and incoming `b` at `progress`, 0 to 1.
 pub fn transition(a: Node, b: Node, effect: Transition, progress: f64) -> Node:
     match effect:
-        .Cut => group([a, b])
-        .Fade => group([a, b.opacity(progress)])
+        .Cut => Node::group([a, b])
+        .Fade => Node::group([a, b.opacity(progress)])
         .With(combine) => combine(a, b, progress)
 
 impl Clip:
     pub fn from_view(
         duration: Time,
-        view: fn() -> Node $ Frame,
+        view: fn() -> void $ Drawing,
         outside: Outside = .Transparent,
     ) -> Clip:
         Clip { duration, tree: .View(view, outside) }
@@ -101,9 +103,9 @@ impl Clip:
 
     ## This clip inside a view, at the current local time: the view's own
     ## clock is the clip's clock.
-    pub fn show(&self) -> Node $ Frame:
+    pub fn show(&self) -> Child $ Drawing:
         current := $.use(Frame).sample()
-        self.draw(current.local, current)
+        add(self.draw(current.local, current))
 
     ## Draws the clip at local time `t`; `base` carries the delivery facts.
     fn draw(&self, t: Time, base: Sample) -> Node:
@@ -122,13 +124,18 @@ impl Clip:
                             )
                 sample := Sample { ...base, local, length: .Some(self.duration) }
                 $.with(Frame=box(sample)):
-                    view()
+                    node(view)
             .Retimed(clip, map) =>
                 # A retimed clip's samples are no longer on the caller's grid,
                 # except when it is only shifted.
                 grid := if on_grid(&map, base.grid): base.grid else: .None
                 clip.draw(map.source(t), Sample { ...base, grid })
             .Lifted(clip, look) => look(clip.draw(t, base))
+            .Timed(clip, look) =>
+                node := clip.draw(t, base)
+                sample := Sample { ...base, local: t, length: .Some(self.duration) }
+                $.with(Frame=box(sample)):
+                    look(node)
             .Echo(clip, count, spacing, decay) =>
                 let mut layers: List[Weighted] = []
                 for back in 0..count:
@@ -171,10 +178,10 @@ impl Clip:
                     if entering:
                         u := Span { start: Time::zero(), end: child.overlap }.progress(local)
                         # What's showing so far is the outgoing side.
-                        shown = [transition(group(shown), node, child.enter, u)]
+                        shown = [transition(Node::group(shown), node, child.enter, u)]
                     else:
                         shown.push(node)
-                group(shown)
+                Node::group(shown)
 
     # Time: each of these maps destination time to source time.
     pub fn retime(self, map: TimeMap, duration: Time) -> Clip:
@@ -203,6 +210,11 @@ impl Clip:
     ## Every sample through `look`: an effect from `pkg.looks`, or your own.
     pub fn look(self, look: Look) -> Clip:
         Clip { duration: self.duration, tree: .Lifted(box(self), look) }
+    ## Every sample through `look`, which reads this clip's clock with
+    ## `now()`: a grade, a camera move or a hit on the beat over a whole
+    ## sequence, keeping its transitions visible to checks.
+    pub fn look_over_time(self, look: fn(Node) -> Node $ Frame) -> Clip:
+        Clip { duration: self.duration, tree: .Timed(box(self), look) }
     ## Echo needs other times, so it takes a clip, never a sampled node.
     pub fn echo(self, count: usize, spacing: Time, decay: f64, tail: Tail = .Preserve) -> Clip:
         extra := match tail:
@@ -251,6 +263,7 @@ impl Clip:
                         out.push(Span { start, end: start + child.overlap })
                     child.clip.collect_spans(start, out)
             .Lifted(clip, _) => clip.collect_spans(offset, out)
+            .Timed(clip, _) => clip.collect_spans(offset, out)
             .Echo(clip, _, _, _) => clip.collect_spans(offset, out)
             .Blur(clip, _, _) => clip.collect_spans(offset, out)
             _ => pass
@@ -261,6 +274,7 @@ impl Clip:
             .View(_, _) => "view"
             .Retimed(clip, map) => "retimed ${debug(map)} of ${clip.describe()}"
             .Lifted(clip, _) => "a look over ${clip.describe()}"
+            .Timed(clip, _) => "a timed look over ${clip.describe()}"
             .Echo(clip, count, _, _) => "echo x$count of ${clip.describe()}"
             .Blur(clip, _, samples) => "motion blur x$samples of ${clip.describe()}"
             .Placed(children) =>
@@ -299,12 +313,12 @@ pub fn at(start: Time, clip: Clip) -> Placement:
 
 tests:
     use pkg.geom.Rect
-    use pkg.node.{rect, text}
+    use pkg.node.{Child, Drawing, Node, add, node, rect}
     use pkg.style.Color
     use pkg.time.{ms, now, progress, sec}
 
     ## A view whose node records the local time it saw, as a rectangle's x.
-    fn stamp() -> Node $ Frame:
+    fn stamp() -> Child $ Drawing:
         rect(f64(now().flicks / 1000000), 0.0, 1.0, 1.0, Color::white())
 
     fn stamps(node: Node) -> List[f64]:
@@ -318,39 +332,57 @@ tests:
         f64(ms(m).flicks / 1000000)
 
     it("places a series with overlaps"):
-        a := Clip::from_view(sec(5), stamp)
-        b := Clip::from_view(sec(4), stamp)
+        a := Clip::from_view(sec(5), fn(): stamp())
+        b := Clip::from_view(sec(4), fn(): stamp())
         both := series([a, b], overlap=sec(1), transition=.Fade)
         assert_equal(both.duration, sec(8))
         # At 4.5 s, A shows its 4.5 s and B its 0.5 s.
         assert_equal(stamps(both.sample(ms(4500), .None, 0)), [at_ms(4500), at_ms(500)])
 
     it("gives a delayed child its own clock"):
-        child := Clip::from_view(sec(2), stamp)
+        child := Clip::from_view(sec(2), fn(): stamp())
         later := parallel([at(sec(3), child)])
         assert_equal(stamps(later.sample(ms(3250), .None, 0)), [at_ms(250)])
         assert_equal(stamps(later.sample(ms(1000), .None, 0)), [])
 
     it("orders echo and speed as the design says"):
-        c := Clip::from_view(sec(10), stamp)
+        c := Clip::from_view(sec(10), fn(): stamp())
         # echo(speed(C, 2), d) samples C(2t - 2kd); speed(echo(C, d), 2) samples C(2t - kd).
         first := c.speed(2.0).echo(1, ms(100), 0.5)
         second := c.echo(1, ms(100), 0.5).speed(2.0)
         assert_equal(stamps(first.sample(sec(1), .None, 0)), [at_ms(1800), at_ms(2000)])
         assert_equal(stamps(second.sample(sec(1), .None, 0)), [at_ms(1900), at_ms(2000)])
 
+    fn stamp_over(frame: Node) -> Node $ Frame:
+        node(fn() -> void $ Drawing: stamp_both(frame))
+
+    fn stamp_both(frame: Node) -> Child $ Drawing:
+        add(frame)
+        stamp()
+
+    it("gives a timed look the outer clock and keeps transitions visible"):
+        a := Clip::from_view(sec(5), fn(): stamp())
+        b := Clip::from_view(sec(4), fn(): stamp())
+        timed := series([a, b], overlap=sec(1), transition=.Fade).look_over_time(stamp_over)
+        # Both sides at their own times, then the look at the series' time.
+        assert_equal(
+            stamps(timed.sample(ms(4500), .None, 0)),
+            [at_ms(4500), at_ms(500), at_ms(4500)],
+        )
+        assert_equal(timed.transition_spans().len(), 1)
+
     it("shows a nested clip at the view's own time"):
-        inner := Clip::from_view(sec(1), stamp)
-        outer := Clip::from_view(sec(3), fn() -> Node $ Frame: inner.speed(0.5).show())
+        inner := Clip::from_view(sec(1), fn(): stamp())
+        outer := Clip::from_view(sec(3), fn() -> void $ Drawing: inner.speed(0.5).show())
         assert_equal(stamps(outer.sample(sec(1), .None, 0)), [at_ms(500)])
 
     it("holds the last sample"):
-        held := Clip::from_view(sec(1), stamp).hold(sec(2))
+        held := Clip::from_view(sec(1), fn(): stamp()).hold(sec(2))
         assert_equal(held.duration, sec(3))
         assert_equal(stamps(held.sample(sec(2), .None, 0)), [f64((sec(1).flicks - 1) / 1000000)])
 
     it("knows where transitions run, nested ones included"):
-        still := fn() -> Node $ Frame: Node.Empty
+        still := fn() -> void $ Drawing: add(Node.Empty)
         a := Clip::from_view(sec(2), still)
         inner := series([a, a], overlap=ms(500), transition=.Fade)
         outer := series([a, inner], overlap=ms(300), transition=.Fade)

@@ -4,18 +4,21 @@
 ## order; the table in chapter 4 comes from these runs.
 
 use pkg.prelude.{
+    Child,
     Clip,
     Color,
+    Drawing,
     FontSet,
-    Frame,
     Node,
     Rate,
     Target,
     Video,
+    add,
     canvas,
     circle,
     hex,
     ms,
+    node,
     now,
     rect,
     sec,
@@ -65,59 +68,58 @@ pub let COSTS: List[string] = [
 ]
 
 fn card(t: f64) -> Node:
-    group(
-        [
-            rect(0.0, 0.0, 900.0, 460.0, hex("#1e293b"), radius=36.0),
-            circle(720.0 + 30.0 * (t * 2.0).sin(), 230.0, 120.0, hex("#38bdf8")),
-            text("Cost profile", size=88.0, weight=800.0, color=Color::white())
-                .translate(60.0, 110.0),
-            text("one recipe over one card", size=36.0, color=Color::white().fade(0.8))
-                .translate(64.0, 260.0),
-        ],
-    )
+    node:
+        rect(0.0, 0.0, 900.0, 460.0, hex("#1e293b"), radius=36.0)
+        circle(720.0 + 30.0 * (t * 2.0).sin(), 230.0, 120.0, hex("#38bdf8"))
+        text("Cost profile", size=88.0, weight=800.0, color=Color::white()).translate(60.0, 110.0)
+        text("one recipe over one card", size=36.0, color=Color::white().fade(0.8))
+            .translate(64.0, 260.0)
 
 fn frame(subject: Node, back: string) -> Node:
-    canvas(
-        1920.0,
-        1080.0,
-        [rect(0.0, 0.0, 1920.0, 1080.0, hex(back)), subject.translate(510.0, 310.0)],
-    )
+    node:
+        canvas(1920.0, 1080.0):
+            rect(0.0, 0.0, 1920.0, 1080.0, hex(back))
+            add(subject).translate(510.0, 310.0)
 
-fn scene(variant: usize) -> Node $ Frame:
+fn scene(variant: usize) -> Child $ Drawing:
     t := now().seconds()
     c := card(t)
     half := 0.5 + 0.4 * (t * 1.7).sin()
     match variant:
-        1 => frame(c.look(blur(12.0)), "#0f172a")
-        2 => frame(c.look(glow(16.0, 0.8)), "#0f172a")
+        1 => add(frame(c.look(blur(12.0)), "#0f172a"))
+        2 => add(frame(c.look(glow(16.0, 0.8)), "#0f172a"))
         3 =>
-            frame(
-                c.look(
-                    shadow(
-                        Point { x: 0.0, y: 18.0 },
-                        24.0,
-                        Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 },
+            add(
+                frame(
+                    c.look(
+                        shadow(
+                            Point { x: 0.0, y: 18.0 },
+                            24.0,
+                            Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 },
+                        ),
                     ),
+                    "#0f172a",
                 ),
-                "#0f172a",
             )
-        4 => frame(c.look(light_sweep(half, 0.8)), "#0f172a")
-        5 => frame(c.look(card_flip(half)), "#0f172a")
-        6 => frame(c.look(ink_reveal(half, 3)), "#0f172a")
-        7 => frame(c.look(liquid_reveal(half, 3)), "#0f172a")
-        8 => frame(c.look(wipe(half)), "#0f172a")
-        9 => frame(c.look(smear(120.0 * half, 0.0)), "#0f172a")
-        10 => frame(c.look(prism(40.0 * half)), "#0f172a")
+        4 => add(frame(c.look(light_sweep(half, 0.8)), "#0f172a"))
+        5 => add(frame(c.look(card_flip(half)), "#0f172a"))
+        6 => add(frame(c.look(ink_reveal(half, 3)), "#0f172a"))
+        7 => add(frame(c.look(liquid_reveal(half, 3)), "#0f172a"))
+        8 => add(frame(c.look(wipe(half)), "#0f172a"))
+        9 => add(frame(c.look(smear(120.0 * half, 0.0)), "#0f172a"))
+        10 => add(frame(c.look(prism(40.0 * half)), "#0f172a"))
         11 =>
             back := frame(c, "#0f172a")
-            group([back, glass(back, rounded_rect(160.0, 200.0, 700.0, 520.0, 40.0))])
+            group:
+                add(back)
+                glass(back, rounded_rect(160.0, 200.0, 700.0, 520.0, 40.0))
         12 => Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 3)
-        13 => frame(c, "#0f172a").look(film_finish(.CleanCinematic, 3))
-        14 => transition(frame(c, "#0f172a"), frame(c, "#3b0764"), whip_pan(), half)
-        15 => transition(frame(c, "#0f172a"), frame(c, "#3b0764"), film_burn(), half)
-        16 => transition(frame(c, "#0f172a"), frame(c, "#3b0764"), prism_transition(), half)
-        17 => transition(frame(c, "#0f172a"), frame(c, "#3b0764"), page_curl(), half)
-        _ => frame(c, "#0f172a")
+        13 => add(frame(c, "#0f172a")).look(film_finish(.CleanCinematic, 3))
+        14 => add(transition(frame(c, "#0f172a"), frame(c, "#3b0764"), whip_pan(), half))
+        15 => add(transition(frame(c, "#0f172a"), frame(c, "#3b0764"), film_burn(), half))
+        16 => add(transition(frame(c, "#0f172a"), frame(c, "#3b0764"), prism_transition(), half))
+        17 => add(transition(frame(c, "#0f172a"), frame(c, "#3b0764"), page_curl(), half))
+        _ => add(frame(c, "#0f172a"))
 
 pub fn videos() -> List[Video]:
     [for (i, _) in COSTS.iter().enumerate() => video(i)]

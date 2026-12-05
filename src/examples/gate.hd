@@ -6,9 +6,12 @@
 ## that stay sharp.
 
 use pkg.prelude.{
+    Build,
     CaptionStyle,
+    Child,
     Clip,
     Color,
+    Drawing,
     FilmPreset,
     FontSet,
     Frame,
@@ -22,6 +25,7 @@ use pkg.prelude.{
     Time,
     TimeMap,
     Video,
+    add,
     at,
     canvas,
     captions,
@@ -31,6 +35,7 @@ use pkg.prelude.{
     hex,
     luma_mask,
     ms,
+    node,
     parallel,
     prepare_particle_assembly,
     progress,
@@ -58,17 +63,17 @@ pub struct HeadlineProps:
     pub color: Color
 
 ## Design chapter 1's reusable component, as written there.
-pub fn headline(p: HeadlineProps) -> Node $ Frame:
+pub fn headline(p: HeadlineProps) -> Child $ Drawing:
     text(p.label, size=96.0, weight=700.0, max_width=p.width, color=p.color)
         .reveal_words(ms(0), ms(90), ms(240))
         .look(glow(20.0, 0.3, .Some(p.color)))
 
-fn neon_treatment(content: Node, color: Color) -> Node:
+fn neon_treatment(content: Child, color: Color) -> Child $ Build:
     content.look(glow(20.0, 0.3, .Some(color)))
 
 ## Design chapter 3's variation: the content stage is exposed, so word
 ## edits happen before the treatment.
-pub fn emphasized_headline(p: HeadlineProps) -> Node $ Frame:
+pub fn emphasized_headline(p: HeadlineProps) -> Child $ Drawing:
     accent := 1.0 + 0.12 * progress(ms(800), ms(1100), ease=.EaseOut)
     content := text(p.label, size=96.0, weight=700.0, max_width=p.width, color=p.color)
         .reveal_words(ms(0), ms(90), ms(240))
@@ -79,41 +84,36 @@ pub struct Prepared:
     pub gathered: ParticleAssembly
 
 fn gathered_source() -> Node:
-    text("Gathered from its own fill", size=96.0, weight=700.0, color=hex(CYAN))
+    Node::text("Gathered from its own fill", size=96.0, weight=700.0, color=hex(CYAN))
         .center_in(WIDTH, HEIGHT)
 
 pub fn prepare!() -> Result[Prepared, PrepareError] $ Shaper:
     .Ok(Prepared { gathered: prepare_particle_assembly!(gathered_source(), 3200, 260.0, 41)? })
 
-fn label(words: string) -> Node:
+fn label(words: string) -> Child $ Build:
     text(words, size=34.0, weight=600.0, color=hex(MUTED))
 
 ## A view of a clip, with a caption-free label above it, centered.
-fn beat(name: string, body: Node) -> Node:
-    column([label(name), body], gap=56.0, align=.Center).center_in(WIDTH, HEIGHT)
+fn beat[$ R](name: string, body: fn() -> void $ Build + R) -> Child $ Build + R:
+    content := column(gap=56.0, align=.Center):
+        label(name)
+        body()
+    content.center_in(WIDTH, HEIGHT)
 
 fn props(words: string, color: string) -> HeadlineProps:
     HeadlineProps { label: words, width: 1500.0, color: hex(color) }
 
 ## Beat 1: one component, two props, two clocks.
 fn reuse() -> Clip:
-    first := Clip::from_view(
-        sec(3),
-        fn() -> Node $ Frame: headline(props("One title function", CYAN))
-    )
-    second := Clip::from_view(
-        ms(2400),
-        fn() -> Node $ Frame: headline(props("with other props, later", AMBER))
-    )
+    first := Clip::from_view(sec(3), fn(): headline(props("One title function", CYAN)))
+    second := Clip::from_view(ms(2400), fn(): headline(props("with other props, later", AMBER)))
     # The second starts 600 ms later, on its own clock.
     later := parallel([at(ms(600), second)])
-    Clip::from_view(
-        sec(3),
-        fn() -> Node $ Frame:
-            beat(
-                "reused with different props and local times",
-                column([first.show(), later.show()], gap=24.0, align=.Center),
-            )
+    Clip::from_view(sec(3), fn():
+        beat("reused with different props and local times"):
+            column(gap=24.0, align=.Center):
+                first.show()
+                later.show()
     )
 
 ## Beat 2: the emphasized variant as a clip, slowed into a ramp and echoed.
@@ -121,7 +121,7 @@ fn retimed() -> Clip:
     # Long enough for what the ramp reads: about 3.3 s of source.
     source := Clip::from_view(
         sec(4),
-        fn() -> Node $ Frame: emphasized_headline(props("Echoed, after a ramp", CYAN))
+        fn(): emphasized_headline(props("Echoed, after a ramp", CYAN))
     )
     ramp := TimeMap.Ramp(
         [
@@ -130,57 +130,49 @@ fn retimed() -> Clip:
         ],
     )
     echoed := source.retime(ramp, ms(2600)).echo(3, ms(90), 0.5)
-    Clip::from_view(
-        sec(3),
-        fn() -> Node $ Frame: beat("a speed ramp, then three echoes", echoed.show())
+    Clip::from_view(sec(3), fn():
+        beat("a speed ramp, then three echoes"):
+            echoed.show()
     )
 
 ## White bars sweeping down over a box `width` by `height`: the mask.
 fn bars(width: f64, height: f64) -> Node $ Frame:
     shift := 40.0 * progress(Time::zero(), sec(3))
-    canvas(
-        width,
-        height,
-        [for i in 0..8 => rect(0.0, f64(i) * 40.0 - 40.0 + shift, width, 20.0, Color::white())],
-    )
+    node:
+        canvas(width, height):
+            for i in 0..8:
+                rect(0.0, f64(i) * 40.0 - 40.0 + shift, width, 20.0, Color::white())
 
-fn word(color: string) -> Node:
+fn word(color: string) -> Child $ Build:
     text("Order", size=150.0, weight=900.0, color=hex(color))
 
 ## Beat 3: glow then mask is not mask then glow.
 fn order() -> Clip:
-    Clip::from_view(sec(3), fn() -> Node $ Frame:
-        box_ := canvas(560.0, 220.0, [word(AMBER).center_in(560.0, 220.0)])
+    Clip::from_view(sec(3), fn():
+        box_ := node:
+            canvas(560.0, 220.0):
+                word(AMBER).center_in(560.0, 220.0)
         mask := bars(560.0, 220.0)
         glow_then_mask := box_.look(glow(24.0, 0.8, .Some(hex(AMBER)))).look(luma_mask(mask))
         mask_then_glow := box_.look(luma_mask(bars(560.0, 220.0)))
             .look(glow(24.0, 0.8, .Some(hex(AMBER))))
-        beat(
-            "glow then mask, and mask then glow",
-            row(
-                [
-                    column([glow_then_mask, label("glow → mask")], gap=24.0, align=.Center),
-                    column([mask_then_glow, label("mask → glow")], gap=24.0, align=.Center),
-                ],
-                gap=160.0,
-            ),
-        )
+        beat("glow then mask, and mask then glow"):
+            row(gap=160.0):
+                column(gap=24.0, align=.Center):
+                    add(glow_then_mask)
+                    label("glow → mask")
+                column(gap=24.0, align=.Center):
+                    add(mask_then_glow)
+                    label("mask → glow")
     )
 
 ## Beat 4: the title gathers from points prepared from its own fill.
 fn gather(a: Prepared) -> Clip:
-    Clip::from_view(
-        sec(3),
-        fn() -> Node $ Frame:
-            canvas(
-                WIDTH,
-                HEIGHT,
-                [
-                    label("particles prepared from the title's fill").center_in(WIDTH, 360.0),
-                    a.gathered.sample(ms(200), ms(1800), hex(CYAN), 1.6)
-                        .look(glow(12.0, 0.35, .Some(hex(CYAN)))),
-                ],
-            )
+    Clip::from_view(sec(3), fn():
+        canvas(WIDTH, HEIGHT):
+            label("particles prepared from the title's fill").center_in(WIDTH, 360.0)
+            a.gathered.sample(ms(200), ms(1800), hex(CYAN), 1.6)
+                .look(glow(12.0, 0.35, .Some(hex(CYAN))))
     )
 
 ## Placeholder caption words, one every 400 ms through each beat.
@@ -194,20 +186,17 @@ fn words(beats: List[(Time, string)]) -> List[Word]:
     out
 
 ## Film finish over the picture; captions over the finish.
-fn finished(picture: Clip, spoken: List[Word]) -> Node $ Frame:
-    canvas(
-        WIDTH,
-        HEIGHT,
-        [
-            canvas(WIDTH, HEIGHT, [picture.show()]).look(film_finish(.CleanCinematic, 7)),
-            captions(
-                spoken,
-                CaptionStyle::explainer(),
-                Rect { x: 260.0, y: 900.0, width: 1400.0, height: 100.0 },
-            )
-                .id("captions"),
-        ],
-    )
+fn finished(picture: Clip, spoken: List[Word]) -> Child $ Drawing:
+    canvas(WIDTH, HEIGHT):
+        finish := canvas(WIDTH, HEIGHT):
+            picture.show()
+        finish.look(film_finish(.CleanCinematic, 7))
+        captions(
+            spoken,
+            CaptionStyle::explainer(),
+            Rect { x: 260.0, y: 900.0, width: 1400.0, height: 100.0 },
+        )
+            .id("captions")
 
 pub fn video(a: Prepared) -> Video:
     overlap := ms(400)
@@ -221,7 +210,7 @@ pub fn video(a: Prepared) -> Video:
             (step * 3, "Gathered from points."),
         ],
     )
-    picture := Clip::from_view(beats.duration, fn() -> Node $ Frame: finished(beats, spoken))
+    picture := Clip::from_view(beats.duration, fn(): finished(beats, spoken))
     Video::new(
         Target::landscape_1080p(),
         Rate::new(30, 1),

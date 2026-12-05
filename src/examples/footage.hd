@@ -5,20 +5,24 @@
 
 use pkg.loudness.Loudness
 use pkg.prelude.{
+    Build,
     Check,
+    Child,
     Clip,
     Color,
+    Drawing,
     FontSet,
-    Frame,
     Node,
     PrepareError,
     Rate,
     Target,
     Time,
     Video,
+    add,
     canvas,
     hex,
     ms,
+    node,
     now,
     rect,
     sec,
@@ -51,21 +55,16 @@ fn ring(onsets: &List[Time], t: Time) -> f64:
             strength = strength.max(1.0 - since / 0.4)
     strength
 
-fn framed(picture: Node, width: f64, height: f64, accent: string) -> Node:
-    canvas(
-        width,
-        height,
-        [
-            picture.clip_path(rounded_rect(0.0, 0.0, width, height, 24.0)),
-            stroke(
-                rounded_rect(0.0, 0.0, width, height, 24.0),
-                StrokeStyle::new(3.0),
-                Paint.Solid(hex(accent)),
-            ),
-        ],
-    )
+fn framed(picture: Node, width: f64, height: f64, accent: string) -> Child $ Build:
+    canvas(width, height):
+        add(picture).clip_path(rounded_rect(0.0, 0.0, width, height, 24.0))
+        stroke(
+            rounded_rect(0.0, 0.0, width, height, 24.0),
+            StrokeStyle::new(3.0),
+            Paint.Solid(hex(accent)),
+        )
 
-fn scene(a: Prepared, slow: Clip) -> Node $ Frame:
+fn scene(a: Prepared, slow: Clip) -> Child $ Drawing:
     t := now()
     pulse := ring(&a.sound.onsets, t)
     halo := rounded_rect(
@@ -75,29 +74,28 @@ fn scene(a: Prepared, slow: Clip) -> Node $ Frame:
         648.0 + 24.0 * pulse,
         30.0,
     )
-    canvas(
-        1920.0,
-        1080.0,
-        [
-            text("Footage on its own clock", size=56.0, weight=800.0, color=Color::white())
-                .translate(120.0, 70.0),
-            stroke(halo, StrokeStyle::new(6.0), Paint.Solid(hex("#fbbf24").fade(pulse)))
-                .translate(120.0, 220.0),
-            framed(a.clip.play(width=1152.0), 1152.0, 648.0, "#334155").translate(120.0, 220.0),
-            framed(slow.show(), 480.0, 270.0, "#67e8f9").translate(1330.0, 598.0),
-            text("half speed", size=30.0, weight=600.0, color=hex("#67e8f9"))
-                .translate(1330.0, 890.0),
-            framed(a.poster.node(width=266.0), 266.0, 150.0, "#475569").translate(1330.0, 300.0),
-            text("poster (JPEG)", size=26.0, weight=600.0, color=hex("#94a3b8"))
-                .translate(1330.0, 460.0),
-            text("onsets ${a.sound.onsets.len()}", size=30.0, weight=600.0, color=hex("#fbbf24"))
-                .translate(1330.0, 220.0),
-        ],
-    )
+    main := node:
+        a.clip.play(width=1152.0)
+    inset := node:
+        slow.show()
+    poster := node:
+        a.poster.draw(width=266.0)
+    canvas(1920.0, 1080.0):
+        text("Footage on its own clock", size=56.0, weight=800.0, color=Color::white())
+            .translate(120.0, 70.0)
+        stroke(halo, StrokeStyle::new(6.0), Paint.Solid(hex("#fbbf24").fade(pulse)))
+            .translate(120.0, 220.0)
+        framed(main, 1152.0, 648.0, "#334155").translate(120.0, 220.0)
+        framed(inset, 480.0, 270.0, "#67e8f9").translate(1330.0, 598.0)
+        text("half speed", size=30.0, weight=600.0, color=hex("#67e8f9")).translate(1330.0, 890.0)
+        framed(poster, 266.0, 150.0, "#475569").translate(1330.0, 300.0)
+        text("poster (JPEG)", size=26.0, weight=600.0, color=hex("#94a3b8"))
+            .translate(1330.0, 460.0)
+        text("onsets ${a.sound.onsets.len()}", size=30.0, weight=600.0, color=hex("#fbbf24"))
+            .translate(1330.0, 220.0)
 
 pub fn video(a: Prepared) -> Video:
-    slow := Clip::from_view(a.clip.duration, fn() -> Node $ Frame: a.clip.play(width=480.0))
-        .speed(0.5)
+    slow := Clip::from_view(a.clip.duration, fn(): a.clip.play(width=480.0)).speed(0.5)
     Video::new(
         Target::landscape_1080p(),
         Rate::new(30, 1),

@@ -8,7 +8,7 @@ use pkg.delivery.{Leveling, leveling}
 use pkg.display.Program
 use pkg.geom.{Affine, Size}
 use pkg.native.{BAD_KERNEL, Gpu, Media, Output, Shaper, describe}
-use pkg.node.{Node, canvas, group, rect, text}
+use pkg.node.{Drawing, Node, add}
 use pkg.plan.{Pipelines, Planner}
 use pkg.shading.{LOAD, STORE, frame, geometry_frame}
 use pkg.resolve.{Picture, ResolveError, Resolver}
@@ -614,24 +614,27 @@ pub fn sheet!(
         y := gap + f64(k / across) * (tall + label + gap)
         index := at.frame_index(video.rate)
         sample := video.picture.sample(video.rate.at(index), .Some(video.rate), index)
-        framed := group(
-            [rect(0.0, 0.0, video.target.width, video.target.height, video.background), sample],
+        framed := Node::group(
+            [
+                Node::rect(0.0, 0.0, video.target.width, video.target.height, video.background),
+                sample,
+            ],
         )
             .clip(video.target.width, video.target.height)
             .transform(Affine::translate(x, y).then(Affine::scale(scale, scale)))
         cells.push(framed)
         cells.push(
-            text("${at.seconds().to_fixed(2)} s", size=22.0, color=hex("#94a3b8"))
+            Node::text("${at.seconds().to_fixed(2)} s", size=22.0, color=hex("#94a3b8"))
                 .translate(x, y + tall + 6.0),
         )
-    page := canvas(width, height, cells)
+    page := Node::canvas(width, height, cells)
     one := Video {
         ...video,
         target: Target::sized(width, height),
         duration: video.rate.frame(),
         background: hex("#1f2937"),
         audio: [],
-    }.scene(fn() -> Node $ Frame: page)
+    }.scene(fn() -> void $ Drawing: add(page))
     still!(one, Time::zero(), path)
 
 ## Builds every frame in hd without drawing: sampling, layout and program

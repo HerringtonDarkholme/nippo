@@ -433,19 +433,14 @@ fn describe(r: Rect) -> string:
     "(${r.x.to_fixed(0)}, ${r.y.to_fixed(0)}) ${r.width.to_fixed(0)}×${r.height.to_fixed(0)}"
 
 tests:
-    use pkg.node.{Node, canvas, rect}
+    use pkg.node.{Child, Drawing, Node, canvas, rect}
     use pkg.prelude.{Color, FontSet, Rate, Target}
     use pkg.time.{Frame, sec}
 
-    fn boxes() -> Node $ Frame:
-        canvas(
-            100.0,
-            100.0,
-            [
-                rect(0.0, 0.0, 50.0, 50.0, Color::white()).id("a"),
-                rect(40.0, 40.0, 50.0, 50.0, Color::white()).id("b"),
-            ],
-        )
+    fn boxes() -> Child $ Drawing:
+        canvas(100.0, 100.0):
+            rect(0.0, 0.0, 50.0, 50.0, Color::white()).id("a")
+            rect(40.0, 40.0, 50.0, 50.0, Color::white()).id("b")
 
     fn overlapping() -> Video:
         Video::new(
@@ -455,7 +450,7 @@ tests:
             Color::black(),
             FontSet::bundled(),
         )
-            .scene(boxes)
+            .scene(fn(): boxes())
             .verify([Check::no_overlap("a", "b")])
 
     it("samples the first and last frames and every quarter second"):

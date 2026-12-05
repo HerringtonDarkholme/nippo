@@ -10,7 +10,7 @@
 
 use pkg.geom.Point
 use pkg.native.Shaper
-use pkg.node.{Node, Select, group}
+use pkg.node.{Build, Child, add, Node, Select}
 use pkg.prepare.PrepareError
 use pkg.resolve.Resolver
 use pkg.typeset.word_spans
@@ -31,12 +31,12 @@ pub struct TextMorph:
 
 impl TextMorph:
     ## The morph at `progress` (0 to 1, eased by the caller).
-    pub fn sample(&self, progress: f64) -> Node:
+    pub fn sample(&self, progress: f64) -> Child $ Build:
         u := progress.max(0.0).min(1.0)
         if u <= 0.0:
-            return self.before
+            return add(self.before)
         if u >= 1.0:
-            return self.after
+            return add(self.after)
         let leaving = self.before
         for (i, pair) in self.pairs.iter().enumerate():
             match pair:
@@ -53,7 +53,8 @@ impl TextMorph:
                 .Index(j),
                 opacity=if taken: 0.0 else: fade(u * 2.0 - 1.0)
             )
-        group([leaving, arriving])
+        drawn := Node::group([leaving, arriving])
+        add(drawn)
 
     ## How many words of the first text found a partner.
     pub fn matched(&self) -> usize:

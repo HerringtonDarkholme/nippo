@@ -4,7 +4,7 @@
 use pkg.geom.{Point, Rect}
 use pkg.style.Color
 use pkg.native.Shaper
-use pkg.node.{Node, geometry, group}
+use pkg.node.{Build, Child, Node, add}
 use pkg.resolve.Resolver
 use pkg.prepare.PrepareError
 use pkg.time.{Frame, Time, now}
@@ -33,11 +33,17 @@ pub struct ParticleAssembly:
 impl ParticleAssembly:
     ## Points fly to their targets over `duration` from `start`; the last
     ## 200 ms cross-fade to the exact source.
-    pub fn sample(&self, start: Time, duration: Time, color: Color, radius: f64) -> Node $ Frame:
+    pub fn sample(
+        &self,
+        start: Time,
+        duration: Time,
+        color: Color,
+        radius: f64,
+    ) -> Child $ Build + Frame:
         t := (now() - start).seconds()
         span := duration.seconds().max(0.001)
         if t < 0.0:
-            return group([])
+            return add(Node::group([]))
         u := smooth((t / span).min(1.0))
         # The last 200 ms hand over to the exact source.
         handoff := ((t - (span - 0.2)) / 0.2).max(0.0).min(1.0)
@@ -45,12 +51,17 @@ impl ParticleAssembly:
             x: p.start.x + (p.target.x - p.start.x) * u,
             y: p.start.y + (p.target.y - p.start.y) * u,
         }]
-        motes := dots(centers, [for _ in self.points => radius], [for _ in self.points => color])
+        motes := dots_node(
+            centers,
+            [for _ in self.points => radius],
+            [for _ in self.points => color],
+        )
         if handoff <= 0.0:
-            return motes
+            return add(motes)
         if handoff >= 1.0:
-            return self.source
-        group([motes.opacity(1.0 - handoff), self.source.opacity(handoff)])
+            return add(self.source)
+        drawn := Node::group([motes.opacity(1.0 - handoff), self.source.opacity(handoff)])
+        add(drawn)
 
 ## Samples `count` points from `source`'s fill. The source is a node already
 ## laid out; the points follow its words when it is text.
@@ -156,7 +167,10 @@ fn fragment(c: Corner) -> vec4<f32> {
 """
 
 ## Dots at `x y radius` with colors, in one draw; nothing when empty.
-pub fn dots(centers: List[Point], radii: List[f64], colors: List[Color]) -> Node:
+pub fn dots(centers: List[Point], radii: List[f64], colors: List[Color]) -> Child $ Build:
+    add(dots_node(centers, radii, colors))
+
+fn dots_node(centers: List[Point], radii: List[f64], colors: List[Color]) -> Node:
     let mut data: List[f32] = []
     let mut bounds: Rect? = .None
     for i in 0..centers.len():
@@ -170,8 +184,8 @@ pub fn dots(centers: List[Point], radii: List[f64], colors: List[Color]) -> Node
             .Some(b) => .Some(b.union(area))
             .None => .Some(area)
     match bounds:
-        .Some(b) => geometry(DOTS, data, 7, centers.len(), b)
-        .None => group([])
+        .Some(b) => Node::geometry(DOTS, data, 7, centers.len(), b)
+        .None => Node::group([])
 
 ## A deterministic number in [0, 1) for `seed`, `index` and `salt`.
 pub fn hash(seed: u64, index: u64, salt: u64) -> f64:
@@ -191,7 +205,7 @@ pub fn particles(
     position: fn(ParticlePoint) -> Point $ Frame,
     radius: f64,
     color: Color,
-) -> Node $ Frame:
+) -> Child $ Build + Frame:
     centers := [for p in points => position(p)]
     dots(centers, [for _ in points => radius], [for _ in points => color])
 
@@ -222,7 +236,7 @@ impl ParticleEffect:
         amount: Amount,
         origin: Point,
         color: Color,
-    ) -> Node $ Frame:
+    ) -> Child $ Build + Frame:
         t := now().seconds()
         span := life.seconds()
         let mut centers: List[Point] = []
@@ -261,7 +275,7 @@ impl ParticleEffect:
         seed: u64,
         amount: Amount,
         origin: Point,
-    ) -> Node $ Frame:
+    ) -> Child $ Build + Frame:
         palette := [
             Color { r: 0.98, g: 0.75, b: 0.14 },
             Color { r: 0.4, g: 0.91, b: 0.98 },
@@ -312,12 +326,19 @@ impl ParticleEffect:
                 .Some(b) => .Some(b.union(area))
                 .None => .Some(area)
             n += 1
-        match bounds:
-            .Some(b) => geometry(PIECES, data, 10, n, b)
-            .None => group([])
+        drawn := match bounds:
+            .Some(b) => Node::geometry(PIECES, data, 10, n, b)
+            .None => Node::group([])
+        add(drawn)
 
     ## Motes drifting slowly across `width` by `height`, twinkling; endless.
-    pub fn dust(seed: u64, amount: Amount, width: f64, height: f64, color: Color) -> Node $ Frame:
+    pub fn dust(
+        seed: u64,
+        amount: Amount,
+        width: f64,
+        height: f64,
+        color: Color,
+    ) -> Child $ Build + Frame:
         t := now().seconds()
         let mut centers: List[Point] = []
         let mut radii: List[f64] = []

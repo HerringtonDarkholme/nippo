@@ -4,11 +4,13 @@
 ## circle it was given at every angle.
 
 use pkg.prelude.{
+    Build,
     Check,
+    Child,
     Clip,
     Color,
+    Drawing,
     FontSet,
-    Frame,
     Node,
     Point,
     PrepareError,
@@ -69,42 +71,33 @@ fn bottle_paint(x: f64, y: f64, z: f64) -> Color:
     if y > 112.0 && y < 128.0: hex("#3b2414") else: hex("#f3e3c3")
 
 pub fn prepare!() -> Result[Prepared, PrepareError] $ Shaper:
-    title := prepare_extruded!(text("NIPPO", size=220.0, weight=900.0, color=Color::white()), 60.0)?
+    title := prepare_extruded!(
+        Node::text("NIPPO", size=220.0, weight=900.0, color=Color::white()),
+        60.0,
+    )?
     bottle := lathe(bottle_profile(), segments=128).paint(bottle_paint).fitted()
     .Ok(Prepared { bottle, title })
 
-fn backdrop(inner: string, outer: string) -> Node:
+fn backdrop(inner: string, outer: string) -> Child $ Build:
     path(
         rounded_rect(0.0, 0.0, 1920.0, 1080.0),
         radial(960.0, 480.0, 1150.0, [hex(inner), hex(outer)]),
     )
 
-fn product(p: Prepared) -> Node $ Frame:
+fn product(p: Prepared) -> Child $ Drawing:
     glass := Material { color: Color::white(), gloss: 0.85, shininess: 90.0, rim: 0.5 }
     shown := (now().seconds() / 0.6).min(1.0)
-    canvas(
-        1920.0,
-        1080.0,
-        [
-            backdrop("#3b2414", "#0d0806"),
-            turntable(
-                &p.bottle,
-                glass,
-                Point { x: 700.0, y: 500.0 },
-                400.0,
-                period=sec(6),
-                tilt=0.22,
-            ),
-            text("Cold Brew No. 7", size=76.0, weight=800.0, color=Color::white())
-                .translate(1130.0, 420.0)
-                .opacity(shown),
-            text("slow-steeped · 12 oz glass", size=36.0, weight=500.0, color=hex("#fcd9a8"))
-                .translate(1134.0, 530.0)
-                .opacity(shown),
-        ],
-    )
+    canvas(1920.0, 1080.0):
+        backdrop("#3b2414", "#0d0806")
+        turntable(&p.bottle, glass, Point { x: 700.0, y: 500.0 }, 400.0, period=sec(6), tilt=0.22)
+        text("Cold Brew No. 7", size=76.0, weight=800.0, color=Color::white())
+            .translate(1130.0, 420.0)
+            .opacity(shown)
+        text("slow-steeped · 12 oz glass", size=36.0, weight=500.0, color=hex("#fcd9a8"))
+            .translate(1134.0, 530.0)
+            .opacity(shown)
 
-fn title(p: Prepared) -> Node $ Frame:
+fn title(p: Prepared) -> Child $ Drawing:
     blue := Material {
         color: hex("#38bdf8"),
         gloss: 0.6,
@@ -113,18 +106,13 @@ fn title(p: Prepared) -> Node $ Frame:
         light_around: -0.9,
     }
     under := ((now().seconds() - 1.1) / 0.5).max(0.0).min(1.0)
-    canvas(
-        1920.0,
-        1080.0,
-        [
-            backdrop("#13233f", "#04070f"),
-            swing_in(&p.title, blue, Point { x: 960.0, y: 470.0 }, 560.0, ms(200)),
-            text("products and titles, in depth", size=44.0, weight=500.0, color=hex("#bae6fd"))
-                .center_in(1920.0, 60.0)
-                .translate(0.0, 800.0)
-                .opacity(under),
-        ],
-    )
+    canvas(1920.0, 1080.0):
+        backdrop("#13233f", "#04070f")
+        swing_in(&p.title, blue, Point { x: 960.0, y: 470.0 }, 560.0, ms(200))
+        text("products and titles, in depth", size=44.0, weight=500.0, color=hex("#bae6fd"))
+            .center_in(1920.0, 60.0)
+            .translate(0.0, 800.0)
+            .opacity(under)
 
 pub fn video(p: Prepared) -> Video:
     first := Clip::from_view(ms(4500), fn(): product(p))

@@ -4,10 +4,10 @@
 
 use pkg.prelude.{
     Check,
+    Child,
     Color,
+    Drawing,
     FontSet,
-    Frame,
-    Node,
     PrepareError,
     Rate,
     Target,
@@ -30,7 +30,7 @@ pub struct Prepared:
 pub fn prepare!() -> Result[Prepared, PrepareError] $ Reading + Media:
     .Ok(Prepared { clip: prepare_footage!("assets/footage.mp4")? })
 
-fn tile(clip: &Footage, k: usize) -> Node $ Frame:
+fn tile(clip: Footage, k: usize) -> Child $ Drawing:
     # Each tile starts 650 ms after the one before, wrapping at the end.
     t := (now() + ms(650 * i64(k))).seconds() % 5.9
     x := 30.0 + f64(k % 3) * 630.0
@@ -39,8 +39,10 @@ fn tile(clip: &Footage, k: usize) -> Node $ Frame:
         .clip_path(rounded_rect(0.0, 0.0, 600.0, 337.5, 16.0))
         .translate(x, y)
 
-fn scene(p: Prepared) -> Node $ Frame:
-    canvas(1920.0, 1080.0, [for k in 0..9 => tile(&p.clip, k)])
+fn scene(p: Prepared) -> Child $ Drawing:
+    canvas(1920.0, 1080.0):
+        for k in 0..9:
+            tile(p.clip, k)
 
 pub fn video(p: Prepared) -> Video:
     Video::new(

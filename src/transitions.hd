@@ -8,7 +8,7 @@
 use pkg.clip.Transition
 use pkg.geom.Point
 use pkg.looks.NOISE
-use pkg.node.{Edge, Look, Node, group, shader}
+use pkg.node.{Edge, Look, Node}
 
 # ---------------------------------------------------------------- smear
 
@@ -74,7 +74,7 @@ pub fn whip_pan(toward: Edge = .Left, distance: f64 = 1920.0, streak: f64 = 260.
             return incoming
         s := ease(progress)
         blur := streak * (progress * 3.141592653589793).sin()
-        group(
+        Node::group(
             [
                 outgoing.translate(d.x * distance * s, d.y * distance * s),
                 incoming.translate(d.x * distance * (s - 1.0), d.y * distance * (s - 1.0)),
@@ -119,7 +119,7 @@ pub fn film_burn(seed: f64 = 7.0, x: f64 = 0.2, y: f64 = 0.8) -> Transition:
             return outgoing
         if progress >= 1.0:
             return incoming
-        shader(NOISE + FILM_BURN, [outgoing, incoming], params=[progress, seed, x, y])
+        Node::shader(NOISE + FILM_BURN, [outgoing, incoming], params=[progress, seed, x, y])
     .With(combine)
 
 # ---------------------------------------------------------------- prism
@@ -169,7 +169,7 @@ pub fn prism_transition(amount: f64 = 90.0, angle: f64 = 0.0) -> Transition:
             return incoming
         split := amount * (progress * 3.141592653589793).sin()
         mix := ease(progress)
-        group([outgoing.opacity(1.0 - mix), incoming.opacity(mix)]).look(prism(split, angle))
+        Node::group([outgoing.opacity(1.0 - mix), incoming.opacity(mix)]).look(prism(split, angle))
     .With(combine)
 
 # ---------------------------------------------------------------- page curl
@@ -234,7 +234,7 @@ pub fn page_curl(radius: f64 = 90.0, angle: f64 = 35.0) -> Transition:
             return outgoing
         if progress >= 1.0:
             return incoming
-        shader(
+        Node::shader(
             PAGE_CURL,
             [outgoing, incoming],
             params=[ease(progress), radians.cos(), radians.sin(), radius],

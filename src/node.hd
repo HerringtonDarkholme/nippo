@@ -196,16 +196,6 @@ pub enum Extent:
     ## A box from (0, 0), for shaders that make pixels from nothing, like noise.
     Fixed(width: f64, height: f64)
 
-## A shader over `inputs`. Shaders written one over another share one
-## offscreen scope: drawn once, then each shader in order.
-pub fn shader(
-    wgsl: string,
-    inputs: List[Node],
-    params: List[f64] = [],
-    extent: Extent = .FromInputs(0.0),
-) -> Node:
-    .Shaded(Shader { wgsl, inputs, params, extent })
-
 ## Triangles drawn on the GPU: `wgsl` places `vertices` corners for each of
 ## `count` instances and colors their pixels. Particles, instanced sprites
 ## and (later) meshes are geometry; `pkg.particles` is library code over it.
@@ -239,20 +229,6 @@ pub struct Geometry:
     pub bounds: Rect
     pub depth: bool = false
     pub smooth: bool = false
-
-## Geometry as a node: see `Geometry`.
-pub fn geometry(
-    wgsl: string,
-    data: List[f32],
-    stride: usize,
-    count: usize,
-    bounds: Rect,
-    vertices: usize = 6,
-    params: List[f64] = [],
-    depth: bool = false,
-    smooth: bool = false,
-) -> Node:
-    .Drawn(Geometry { wgsl, data, stride, count, vertices, params, bounds, depth, smooth })
 
 ## Edges for wipes and directional looks.
 @derive(Eq, Debug)
@@ -300,24 +276,245 @@ impl NumberFormat:
             .Integer => "${i64(value.round())}"
             .Fixed(digits, suffix) => "${value.to_fixed(digits)}$suffix"
 
-# ---------------------------------------------------------------- builders
+# ---------------------------------------------------------------- values
 
-pub fn rect(x: f64, y: f64, width: f64, height: f64, paint: Color, radius: f64 = 0.0) -> Node:
-    .Fill(rounded_rect(x, y, width, height, radius), .Solid(paint))
+## The nodes themselves, as values: what looks, transitions and other
+## code that takes and returns nodes are written with. Scenes are drawn
+## with the builders below, which add these to the block being written.
+impl Node:
+    ## A shader over `inputs`. Shaders written one over another share one
+    ## offscreen scope: drawn once, then each shader in order.
+    pub fn shader(
+        wgsl: string,
+        inputs: List[Node],
+        params: List[f64] = [],
+        extent: Extent = .FromInputs(0.0),
+    ) -> Node:
+        .Shaded(Shader { wgsl, inputs, params, extent })
 
-pub fn circle(cx: f64, cy: f64, radius: f64, paint: Color) -> Node:
-    .Fill(ellipse(cx, cy, radius, radius), .Solid(paint))
+    ## Geometry as a node: see `Geometry`.
+    pub fn geometry(
+        wgsl: string,
+        data: List[f32],
+        stride: usize,
+        count: usize,
+        bounds: Rect,
+        vertices: usize = 6,
+        params: List[f64] = [],
+        depth: bool = false,
+        smooth: bool = false,
+    ) -> Node:
+        .Drawn(Geometry { wgsl, data, stride, count, vertices, params, bounds, depth, smooth })
 
-## The nodes drawn in order, later ones on top.
-pub fn group(children: List[Node]) -> Node:
-    .Group(children, 1.0, Affine::identity(), false)
+    pub fn rect(x: f64, y: f64, width: f64, height: f64, paint: Color, radius: f64 = 0.0) -> Node:
+        .Fill(rounded_rect(x, y, width, height, radius), .Solid(paint))
 
-pub fn path(outline: Outline, paint: Paint) -> Node:
-    .Fill(outline, paint)
+    pub fn circle(cx: f64, cy: f64, radius: f64, paint: Color) -> Node:
+        .Fill(ellipse(cx, cy, radius, radius), .Solid(paint))
+
+    ## The nodes drawn in order, later ones on top.
+    pub fn group(children: List[Node]) -> Node:
+        .Group(children, 1.0, Affine::identity(), false)
+
+    pub fn path(outline: Outline, paint: Paint) -> Node:
+        .Fill(outline, paint)
+
+    ## `outline` stroked in `style`: width, caps, joins, miter limit, dashes.
+    pub fn stroke(outline: Outline, style: StrokeStyle, paint: Paint) -> Node:
+        .Stroke(outline, style, paint)
+
+    pub fn text(
+        content: string,
+        size: f64 = 32.0,
+        weight: f64 = 400.0,
+        color: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
+        max_width: f64 = 0.0,
+        max_lines: usize = 0,
+        font: string = SANS,
+        align: Align = .Start,
+    ) -> Node:
+        .Text(TextNode { content, size, weight, color, font, max_width, max_lines, align })
+
+    ## A number in `format`; `tabular` keeps every digit the same width.
+    pub fn number(
+        value: f64,
+        format: NumberFormat = .Integer,
+        size: f64 = 32.0,
+        weight: f64 = 400.0,
+        tabular: bool = true,
+        color: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
+    ) -> Node:
+        .Text(TextNode { content: format.format(value), size, weight, color, tabular })
+
+    pub fn image(name: string, width: f64 = 0.0, height: f64 = 0.0) -> Node:
+        .Image(name, width, height, .None)
+
+    pub fn row(
+        children: List[Node],
+        gap: f64 = 0.0,
+        align: Align = .Start,
+        justify: Justify = .Start,
+    ) -> Node:
+        .Flex(Flex { flow: .Row, gap, align, justify }, children)
+
+    pub fn column(
+        children: List[Node],
+        gap: f64 = 0.0,
+        align: Align = .Start,
+        justify: Justify = .Start,
+    ) -> Node:
+        .Flex(Flex { flow: .Column, gap, align, justify }, children)
+
+    ## Children on top of each other, aligned in one box.
+    pub fn stack(children: List[Node], align: Align = .Center) -> Node:
+        .Flex(Flex { flow: .Stack, align }, children)
+
+    ## Children at their own coordinates in a `width` by `height` box, drawn in order.
+    pub fn canvas(width: f64, height: f64, children: List[Node]) -> Node:
+        .Canvas(Size { width, height }, children)
+
+    pub fn spacer(factor: f64 = 1.0) -> Node:
+        .Grow(box(Node.Empty), factor)
+
+# ---------------------------------------------------------------- building
+
+## What drawing needs: the block to add to, and the time being drawn.
+pub type Drawing = $ Build + Frame
+
+## Where drawing goes: the block being written. Each builder below adds
+## its node to the innermost block and returns a `Child` to change it
+## with; a container runs its block with a fresh `Build` and adds what
+## the block drew as its children.
+pub trait Build:
+    fn push(&mut self, node: Node) -> void
+    fn count(&self) -> usize
+    fn rewrite(&mut self, at: usize, change: fn(Node) -> Node) -> void
+
+struct Children:
+    nodes: List[Node] = []
+
+impl Build for Children:
+    fn push(&mut self, node: Node) -> void:
+        self.nodes.push(node)
+    fn count(&self) -> usize:
+        self.nodes.len()
+    fn rewrite(&mut self, at: usize, change: fn(Node) -> Node) -> void:
+        self.nodes[at] = change(self.nodes[at])
+
+## The nodes `body` draws, in order.
+pub fn collect[$ R](body: fn() -> void $ Build + R) -> List[Node] $ R:
+    children := box(Children {})
+    $.with(Build=children):
+        body()
+    children.nodes
+
+## What `body` draws, as a value: its one node, or a group of several.
+## For code that takes nodes: a look's input, a transition's sides, a
+## glass backdrop.
+pub fn node[$ R](body: fn() -> void $ Build + R) -> Node $ R:
+    nodes := collect(body)
+    if nodes.len() == 1: nodes[0] else: Node::group(nodes)
+
+## Adds `node`, a value, to the block being written.
+pub fn add(node: Node) -> Child $ Build:
+    at := $.use(Build).count()
+    $.use(Build).push(node)
+    Child { at }
+
+## A node already added to the block being written. Its modifiers change
+## it where it is, so a chain reads as on a value; change it only in the
+## block that drew it.
+pub struct Child:
+    at: usize
+
+impl Child:
+    ## `change` applied to the node where it is.
+    pub fn change(self, change: fn(Node) -> Node) -> Child $ Build:
+        $.use(Build).rewrite(self.at, change)
+        self
+    pub fn pad(self, amount: f64) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.pad(amount))
+    pub fn background(self, fill: Color, radius: f64 = 0.0) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.background(fill, radius=radius))
+    pub fn center_in(self, width: f64, height: f64) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.center_in(width, height))
+    pub fn grow(self, factor: f64 = 1.0) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.grow(factor=factor))
+    pub fn opacity(self, amount: f64) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.opacity(amount))
+    pub fn transform(self, transform: Affine) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.transform(transform))
+    pub fn transform_centered(self, transform: Affine) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.transform_centered(transform))
+    pub fn translate(self, x: f64, y: f64) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.translate(x, y))
+    pub fn scale(self, s: f64, about: Point? = .None) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.scale(s, about=about))
+    pub fn rotate(self, radians: f64, about: Point? = .None) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.rotate(radians, about=about))
+    pub fn clip(self, width: f64, height: f64) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.clip(width, height))
+    pub fn id(self, name: string) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.id(name))
+    pub fn shade(self, wgsl: string, params: List[f64] = [], reach: f64 = 0.0) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.shade(wgsl, params=params, reach=reach))
+    pub fn mask(self, shape: Node, invert: bool = false) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.mask(shape, invert=invert))
+    pub fn clip_path(self, outline: Outline) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.clip_path(outline))
+    pub fn blend(self, blend: Blend) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.blend(blend))
+    pub fn look(self, look: Look) -> Child $ Build:
+        self.change(look)
+    pub fn reveal_words(
+        self,
+        start: Time,
+        stagger: Time,
+        fade: Time,
+        rise: f64 = 24.0,
+    ) -> Child $ Build + Frame:
+        treatment := TextTreatment.RevealWords(now(), start, stagger, fade, rise)
+        self.change(fn(n: Node) -> Node: n.treat_text(treatment))
+    pub fn style_words(
+        self,
+        select: Select,
+        scale: f64 = 1.0,
+        color: Color? = .None,
+        opacity: f64 = 1.0,
+    ) -> Child $ Build:
+        self.change(
+            fn(n: Node) -> Node: n.style_words(select, scale=scale, color=color, opacity=opacity)
+        )
+    pub fn shift_words(self, select: Select, x: f64, y: f64) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.shift_words(select, x, y))
+    pub fn focus_source(
+        self,
+        side: Side,
+        text: string,
+        amount: f64,
+        dim: f64 = 0.35,
+    ) -> Child $ Build:
+        self.change(fn(n: Node) -> Node: n.focus_source(side, text, amount, dim=dim))
+
+pub fn rect(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    paint: Color,
+    radius: f64 = 0.0,
+) -> Child $ Build:
+    add(Node::rect(x, y, width, height, paint, radius=radius))
+
+pub fn circle(cx: f64, cy: f64, radius: f64, paint: Color) -> Child $ Build:
+    add(Node::circle(cx, cy, radius, paint))
+
+pub fn path(outline: Outline, paint: Paint) -> Child $ Build:
+    add(Node::path(outline, paint))
 
 ## `outline` stroked in `style`: width, caps, joins, miter limit, dashes.
-pub fn stroke(outline: Outline, style: StrokeStyle, paint: Paint) -> Node:
-    .Stroke(outline, style, paint)
+pub fn stroke(outline: Outline, style: StrokeStyle, paint: Paint) -> Child $ Build:
+    add(Node::stroke(outline, style, paint))
 
 pub fn text(
     content: string,
@@ -328,8 +525,19 @@ pub fn text(
     max_lines: usize = 0,
     font: string = SANS,
     align: Align = .Start,
-) -> Node:
-    .Text(TextNode { content, size, weight, color, font, max_width, max_lines, align })
+) -> Child $ Build:
+    add(
+        Node::text(
+            content,
+            size=size,
+            weight=weight,
+            color=color,
+            max_width=max_width,
+            max_lines=max_lines,
+            font=font,
+            align=align,
+        ),
+    )
 
 ## A number in `format`; `tabular` keeps every digit the same width.
 pub fn number(
@@ -339,38 +547,78 @@ pub fn number(
     weight: f64 = 400.0,
     tabular: bool = true,
     color: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
-) -> Node:
-    .Text(TextNode { content: format.format(value), size, weight, color, tabular })
+) -> Child $ Build:
+    add(Node::number(value, format=format, size=size, weight=weight, tabular=tabular, color=color))
 
-pub fn image(name: string, width: f64 = 0.0, height: f64 = 0.0) -> Node:
-    .Image(name, width, height, .None)
+pub fn image(name: string, width: f64 = 0.0, height: f64 = 0.0) -> Child $ Build:
+    add(Node::image(name, width=width, height=height))
 
-pub fn row(
-    children: List[Node],
+pub fn spacer(factor: f64 = 1.0) -> Child $ Build:
+    add(Node::spacer(factor=factor))
+
+## A shader over `inputs`: see `Node::shader`.
+pub fn shader(
+    wgsl: string,
+    inputs: List[Node],
+    params: List[f64] = [],
+    extent: Extent = .FromInputs(0.0),
+) -> Child $ Build:
+    add(Node::shader(wgsl, inputs, params=params, extent=extent))
+
+## Geometry: see `Geometry`.
+pub fn geometry(
+    wgsl: string,
+    data: List[f32],
+    stride: usize,
+    count: usize,
+    bounds: Rect,
+    vertices: usize = 6,
+    params: List[f64] = [],
+    depth: bool = false,
+    smooth: bool = false,
+) -> Child $ Build:
+    add(
+        Node::geometry(
+            wgsl,
+            data,
+            stride,
+            count,
+            bounds,
+            vertices=vertices,
+            params=params,
+            depth=depth,
+            smooth=smooth,
+        ),
+    )
+
+## What the block draws, in order, later on top.
+pub fn group[$ R](body: fn() -> void $ Build + R) -> Child $ Build + R:
+    add(Node::group(collect(body)))
+
+pub fn row[$ R](
     gap: f64 = 0.0,
     align: Align = .Start,
     justify: Justify = .Start,
-) -> Node:
-    .Flex(Flex { flow: .Row, gap, align, justify }, children)
+    body: fn() -> void $ Build + R,
+) -> Child $ Build + R:
+    add(Node::row(collect(body), gap=gap, align=align, justify=justify))
 
-pub fn column(
-    children: List[Node],
+pub fn column[$ R](
     gap: f64 = 0.0,
     align: Align = .Start,
     justify: Justify = .Start,
-) -> Node:
-    .Flex(Flex { flow: .Column, gap, align, justify }, children)
+    body: fn() -> void $ Build + R,
+) -> Child $ Build + R:
+    add(Node::column(collect(body), gap=gap, align=align, justify=justify))
 
-## Children on top of each other, aligned in one box.
-pub fn stack(children: List[Node], align: Align = .Center) -> Node:
-    .Flex(Flex { flow: .Stack, align }, children)
+## What the block draws, on top of each other, aligned in one box.
+pub fn stack[$ R](align: Align = .Center, body: fn() -> void $ Build + R) -> Child $ Build + R:
+    add(Node::stack(collect(body), align=align))
 
-## Children at their own coordinates in a `width` by `height` box, drawn in order.
-pub fn canvas(width: f64, height: f64, children: List[Node]) -> Node:
-    .Canvas(Size { width, height }, children)
-
-pub fn spacer(factor: f64 = 1.0) -> Node:
-    .Grow(box(Node.Empty), factor)
+## What the block draws, at its own coordinates in a `width` by `height`
+## box.
+pub fn canvas[$ R](width: f64, height: f64, body: fn() -> void $ Build + R) -> Child $ Build + R:
+    add(Node::canvas(width, height, collect(body)))
 
 # ---------------------------------------------------------------- modifiers
 
@@ -430,7 +678,7 @@ impl Node:
     ## This node's pixels through a shader, as its input 0. `reach` grows the
     ## region for shaders that spread pixels outward.
     pub fn shade(self, wgsl: string, params: List[f64] = [], reach: f64 = 0.0) -> Node:
-        shader(wgsl, [self], params=params, extent=.FromInputs(reach))
+        Node::shader(wgsl, [self], params=params, extent=.FromInputs(reach))
     ## Kept where `shape` is opaque; `invert` keeps it where `shape` isn't.
     pub fn mask(self, shape: Node, invert: bool = false) -> Node:
         .Masked(box(self), box(shape), invert)
@@ -540,7 +788,10 @@ tests:
     use pkg.time.{Sample, ms}
 
     it("folds opacity and transforms into one group"):
-        node := circle(0.0, 0.0, 1.0, Color::white()).opacity(0.5).opacity(0.5).translate(3.0, 4.0)
+        node := Node::circle(0.0, 0.0, 1.0, Color::white())
+            .opacity(0.5)
+            .opacity(0.5)
+            .translate(3.0, 4.0)
         match node:
             .Group(children, opacity, transform, _) =>
                 assert_equal(children.len(), 1)
@@ -550,7 +801,7 @@ tests:
 
     it("reaches text through wrappers, and stops at an effect"):
         $.with(Frame=box(Sample { local: ms(0), length: .None, grid: .None, output_index: 0 })):
-            padded := text("hi there").pad(10.0).id("t").reveal_words(ms(0), ms(90), ms(240))
+            padded := Node::text("hi there").pad(10.0).id("t").reveal_words(ms(0), ms(90), ms(240))
             match padded:
                 .Named(child, _) =>
                     match *child:
@@ -560,7 +811,7 @@ tests:
                                 _ => panic("expected text")
                         _ => panic("expected padding")
                 _ => panic("expected a name")
-            shaded := text("hi").shade("").reveal_words(ms(0), ms(90), ms(240))
+            shaded := Node::text("hi").shade("").reveal_words(ms(0), ms(90), ms(240))
             match shaded:
                 .Invalid(_, fix) => assert(fix.contains("before the shader"))
                 _ => panic("expected an invalid node")

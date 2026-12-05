@@ -6,6 +6,7 @@
 |---|---|
 | `Frame` | A requirement (`$ Frame`), not a parameter: local sample time and duration/rate metadata, read with `now()`, `progress(start, end, ease)`, `last_sample_time()` and `clip_length()` |
 | `Node` | Immutable visual description of one sample, keeping semantic children and the order of image operations |
+| `Build` | A requirement: the block a drawing call adds its node to. `Drawing` is the row `$ Build + Frame` |
 | Props | Typed content, data and style inputs |
 | Prepared assets | Immutable font, media, analysis, layout and correspondence handles |
 | `Clip` | A duration plus a retained pure view that can be sampled at other times |
@@ -26,7 +27,7 @@ struct HeadlineProps:
     width: f64
     color: Color
 
-fn headline(p: HeadlineProps) -> Node $ Frame:
+fn headline(p: HeadlineProps) -> Child $ Drawing:
     text(p.label, size=96.0, weight=700.0, max_width=p.width, color=p.color)
         .reveal_words(ms(0), ms(90), ms(240))
         .look(glow(20.0, 0.3, .Some(p.color)))
@@ -35,13 +36,36 @@ fn headline(p: HeadlineProps) -> Node $ Frame:
 The author supplies content, timing and appearance without positioning each word. `reveal_words` keeps layout. To work with the whole component in time, retain its view:
 
 ```hd
-intro := Clip::from_view(sec(3), fn() -> Node $ Frame: headline(props))
+intro := Clip::from_view(sec(3), fn(): headline(props))
 picture := series([intro, explanation, outro], overlap=ms(400), transition=.Fade)
 ```
 
 Build reusable clips while assembling the video, not on every frame. Scene code can call `headline(props)` directly. A clip installs its own `Frame` provider for what it draws, so delayed, retimed and echoed children see their own clocks; `clip.show()` draws a nested clip at the current time.
 
 A builder without `$ Frame` cannot change over time, so the renderer may cache its result across frames.
+
+## Drawing in blocks
+
+Scenes are written as nested blocks. Each drawing call adds its node to the innermost block and returns a `Child`, a handle whose modifiers (`translate`, `look`, `opacity`, …) change that node in place:
+
+```hd
+fn card(label: string) -> Child $ Drawing:
+    face := group:
+        rect(0.0, 0.0, 300.0, 64.0, hex("#111827"), radius=32.0)
+        text(label, size=28.0).center_in(300.0, 64.0)
+    face.translate(40.0, 40.0).opacity(progress(ms(0), ms(400)))
+
+fn scene() -> Child $ Drawing:
+    canvas(1920.0, 1080.0):
+        for k in 0..3:
+            card("step ${k}").translate(0.0, 90.0 * f64(k))
+```
+
+Containers (`canvas`, `group`, `row`, `column`, `stack`) take a trailing block; loops and `if` decide children directly. Statement order is paint order. A view is a `fn() -> void $ Drawing`; `Clip::from_view(d, fn(): scene())` and `Video.scene(...)` take one.
+
+Values remain for what consumes a node rather than drawing it: a look's input, a glass backdrop, a mask, a transition side, a preparation source. `Node::rect(...)`, `Node::group(list)` and the other `Node::` constructors build them; `node:` captures what a block draws as one value (the node itself, or a group); `collect(block)` gives the list; `add(value)` draws a value.
+
+A modifier can't follow a block's dedent, so a container that needs one is bound first (`face := group: ...`). Blocks can't capture `&` references; pass by value or copy first.
 
 ## Progressive customization
 
@@ -69,4 +93,4 @@ Provider traits declare their rows: `AssetRead.read!` needs `$ FsRead`, `Speech.
 
 Geometry, font sizes, effect radii and offsets are in pixels; rotations in radians; progress and strengths are dimensionless. `hex` takes RGB and RGBA. Working color and alpha rules are explicit, with one final output transform.
 
-hd has no implicit conversions: `text(...)` returns a `Node`. `validate(ok, message)` is a plain call, since validation doesn't wait.
+hd has no implicit conversions: `text(...)` adds a node and returns its `Child`; `Node::text(...)` returns the `Node`. `validate(ok, message)` is a plain call, since validation doesn't wait.

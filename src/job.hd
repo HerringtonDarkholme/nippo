@@ -110,10 +110,10 @@ pub fn split[T](items: List[T], count: usize) -> List[List[T]]:
     out
 
 tests:
-    use pkg.prelude.{Clip, FontSet, Frame, Node, Rate, Target, hex, sec}
+    use pkg.prelude.{Clip, Drawing, FontSet, Rate, Target, hex, sec}
 
-    fn blank() -> Node $ Frame:
-        Node.Empty
+    fn blank() -> void $ Drawing:
+        pass
 
     it("plans segments that cover every frame once"):
         video := Video::new(

@@ -5,7 +5,7 @@
 
 use pkg.geom.{Outline, rounded_rect}
 use pkg.looks.blur
-use pkg.node.{Node, path, shader}
+use pkg.node.{Build, Child, Node, shader}
 use pkg.style.{Color, Paint}
 
 ## Inputs: 0 the frosted backdrop, 1 the panel's shape, 2 the shape
@@ -51,7 +51,7 @@ pub fn glass(
     tint: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.08 },
     light_x: f64 = -1.0,
     light_y: f64 = -1.0,
-) -> Node:
+) -> Child $ Build:
     area := shape.bounds()
     margin := frost * 1.5 + refraction
     seen := backdrop.clip_path(
@@ -63,7 +63,7 @@ pub fn glass(
         ),
     )
     frosted := if frost > 0.0: seen.look(blur(frost)) else: seen
-    panel := path(shape, Paint.Solid(Color::white()))
+    panel := Node::path(shape, Paint.Solid(Color::white()))
     soft := panel.look(blur(bevel / 2.0))
     shader(
         GLASS,

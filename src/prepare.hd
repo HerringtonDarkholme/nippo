@@ -13,7 +13,7 @@ use std.http.Http
 use std.path.Path
 use pkg.math.Typesetter
 use pkg.native.{Media, Shaper}
-use pkg.node.{Node, image}
+use pkg.node.{Build, Child, Node, add}
 use pkg.style.{MONO, SANS}
 use pkg.time.{Span, Time}
 use pkg.wav.{Pcm, decode as decode_wav}
@@ -318,7 +318,7 @@ pub fn audio_file!(path: string) -> Result[AudioClip, PrepareError] $ Reading:
 
 ## A prepared still image: PNG or JPEG bytes, and their size in pixels,
 ## read from the file's header. `Video.images` lists the ones a video
-## draws; `image(name)` draws one.
+## draws; `Node::image(name)` draws one.
 @derive(Eq, Debug)
 pub struct Still:
     pub name: string
@@ -330,10 +330,10 @@ pub struct Still:
 impl Still:
     ## The image `width` by `height`; give one and the other keeps the
     ## aspect, or neither for its own size.
-    pub fn node(&self, width: f64 = 0.0, height: f64 = 0.0) -> Node:
-        image(self.name, width, height)
+    pub fn draw(&self, width: f64 = 0.0, height: f64 = 0.0) -> Child $ Build:
+        add(Node::image(self.name, width, height))
 
-## Reads a PNG or JPEG under the asset root. Its name, for `image(name)`,
+## Reads a PNG or JPEG under the asset root. Its name, for `Node::image(name)`,
 ## is its path unless `name` is given.
 pub fn prepare_image!(path: string, name: string = "") -> Result[Still, PrepareError] $ Reading:
     bytes := match $.use(AssetRead).read!(path):

@@ -9,7 +9,7 @@
 use std.crypto.sha256.sha256
 use std.fs.{FsRead, read_bytes}
 use std.path.Path
-use pkg.node.Node
+use pkg.node.{Build, Child, Node, add}
 use pkg.prepare.PrepareError
 use pkg.style.{Color, Paint}
 use pkg.svg.{Svg, svg}
@@ -54,9 +54,14 @@ pub struct Math:
 
 impl Math:
     ## The formula with text `size` units high, filled with `color`.
-    pub fn node(&self, size: f64 = 64.0, color: Color = Color { r: 1.0, g: 1.0, b: 1.0 }) -> Node:
+    pub fn draw(
+        &self,
+        size: f64 = 64.0,
+        color: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
+    ) -> Child $ Build:
         scale := size / (TYPESET_SIZE * 96.0 / 72.0)
-        recolor(self.drawing.node, color).transform(Affine::scale(scale, scale))
+        drawn := recolor(self.drawing.node, color).transform(Affine::scale(scale, scale))
+        add(drawn)
 
     ## Its size at text `size`.
     pub fn width(&self, size: f64 = 64.0) -> f64:

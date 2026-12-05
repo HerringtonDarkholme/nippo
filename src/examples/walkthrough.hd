@@ -4,15 +4,15 @@
 use pkg.prelude.{
     shadow,
     Check,
+    Child,
     CodeMatching,
     CodeMorphPlan,
     CodeStyle,
     Color,
+    Drawing,
     Ease,
     FontSet,
-    Frame,
     Marker,
-    Node,
     Point,
     PrepareError,
     Rate,
@@ -56,40 +56,29 @@ pub fn prepare!(p: Props) -> Result[Prepared, PrepareError] $ Reading:
     )?
     .Ok(Prepared { morph, fonts })
 
-fn scene(p: Props, a: Prepared) -> Node $ Frame:
+fn scene(p: Props, a: Prepared) -> Child $ Drawing:
     morph_at := progress(sec(3), sec(5), ease=Ease::bezier(0.3, 0.0, 0.2, 1.0))
     focus := progress(sec(6), sec(7), ease=.EaseOut)
-    panel := a.morph.sample(morph_at)
-        .focus_source(.After, "fold", focus, dim=0.35)
-        .pad(40.0)
-        .background(hex("#101a2d"), radius=28.0)
-        .id("code")
-        .look(shadow(Point { x: 0.0, y: 14.0 }, 30.0, hex("#00000080")))
     label := if now() < sec(5): "Explicit iteration" else: "A single reduction"
-    canvas(
-        1920.0,
-        1080.0,
-        [
-            column(
-                [
-                    text(p.title, size=66.0, weight=700.0, color=Color::white()),
-                    panel,
-                    text(label, size=38.0, color=hex("#a5b4fc")).id("explanation"),
-                    text(
-                        "Token identity carries the reader through the change.",
-                        size=32.0,
-                        color=hex("#94a3b8"),
-                    )
-                        .opacity(focus),
-                ],
-                gap=42.0,
-                align=.Center,
+    canvas(1920.0, 1080.0):
+        story := column(gap=42.0, align=.Center):
+            text(p.title, size=66.0, weight=700.0, color=Color::white())
+            a.morph.sample(morph_at)
+                .focus_source(.After, "fold", focus, dim=0.35)
+                .pad(40.0)
+                .background(hex("#101a2d"), radius=28.0)
+                .id("code")
+                .look(shadow(Point { x: 0.0, y: 14.0 }, 30.0, hex("#00000080")))
+            text(label, size=38.0, color=hex("#a5b4fc")).id("explanation")
+            text(
+                "Token identity carries the reader through the change.",
+                size=32.0,
+                color=hex("#94a3b8"),
             )
-                .center_in(1920.0, 1080.0),
-            rect(0.0, 1068.0, 1920.0 * progress(sec(0), last_sample_time()), 12.0, hex("#22d3ee"))
-                .id("progress"),
-        ],
-    )
+                .opacity(focus)
+        story.center_in(1920.0, 1080.0)
+        rect(0.0, 1068.0, 1920.0 * progress(sec(0), last_sample_time()), 12.0, hex("#22d3ee"))
+            .id("progress")
 
 pub fn video(p: Props, a: Prepared) -> Video:
     Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(10), hex("#070b15"), a.fonts)

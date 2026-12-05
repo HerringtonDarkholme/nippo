@@ -3,7 +3,7 @@
 
 use pkg.geom.Point
 use pkg.style.Color
-use pkg.node.{CodeNode, CodeToken, Node, Side}
+use pkg.node.{Build, Child, add, CodeNode, CodeToken, Node, Side}
 use pkg.prepare.{FontSet, PrepareError, Reading}
 
 @derive(Eq, Debug)
@@ -55,7 +55,11 @@ pub struct CodeMorphPlan:
 impl CodeMorphPlan:
     ## 0 is exactly `before`, 1 exactly `after`. Returns code content, so
     ## `focus_source` still applies.
-    pub fn sample(&self, progress: f64) -> Node:
+    pub fn sample(&self, progress: f64) -> Child $ Build:
+        add(self.node_at(progress))
+
+    ## The sample as a value, for checks.
+    pub fn node_at(&self, progress: f64) -> Node:
         p := if progress < 0.0: 0.0 else if progress > 1.0: 1.0 else: progress
         let mut tokens: List[CodeToken] = []
         let mut kept_from: List[bool] = [for _ in self.from => false]
@@ -124,8 +128,8 @@ impl CodeMorphPlan:
     ## side, in its place, at full opacity.
     pub fn endpoints_match(&self) -> bool:
         (
-            ends_at(self.sample(0.0), &self.from, .Before)
-            && ends_at(self.sample(1.0), &self.to, .After)
+            ends_at(self.node_at(0.0), &self.from, .Before)
+            && ends_at(self.node_at(1.0), &self.to, .After)
         )
 
     ## Before-token text, for messages.
@@ -145,24 +149,26 @@ fn ends_at(node: Node, lexemes: &List[Lexeme], side: Side) -> bool:
     true
 
 ## Highlighted code that doesn't morph.
-pub fn code(source: string, language: string, style: CodeStyle, width: f64 = 0.0) -> Node:
+pub fn code(source: string, language: string, style: CodeStyle, width: f64 = 0.0) -> Child $ Build:
     lexemes := lex(source, language)
     let (columns, lines) = extent(&lexemes)
-    .Code(
-        CodeNode {
-            tokens: [for l in lexemes => l.token(
-                .After,
-                1.0,
-                Point { x: l.column, y: l.line },
-                l.color,
-            )],
-            columns,
-            lines,
-            size: style.size,
-            min_width: width,
-            before: source,
-            after: source,
-        },
+    add(
+        .Code(
+            CodeNode {
+                tokens: [for l in lexemes => l.token(
+                    .After,
+                    1.0,
+                    Point { x: l.column, y: l.line },
+                    l.color,
+                )],
+                columns,
+                lines,
+                size: style.size,
+                min_width: width,
+                before: source,
+                after: source,
+            },
+        ),
     )
 
 pub fn prepare_code_morph!(

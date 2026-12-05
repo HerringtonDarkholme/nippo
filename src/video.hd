@@ -6,7 +6,7 @@ use pkg.loudness.Loudness
 use pkg.style.Color
 use pkg.clip.Clip
 use pkg.code.CodeMorphPlan
-use pkg.node.Node
+use pkg.node.{Drawing, Node}
 use pkg.prepare.{AudioClip, FontSet, PrepareError, Preparing, Still}
 use pkg.resolve.Picture
 use pkg.time.{Frame, Rate, Time}
@@ -116,8 +116,8 @@ impl Check:
     pub fn same_result_for_shuffled_frames() -> Check:
         .SameResultForShuffledFrames
 
-fn nothing() -> Node $ Frame:
-    Node.Empty
+fn nothing() -> void $ Drawing:
+    pass
 
 ## Everything the runner needs to deliver a movie.
 pub struct Video:
@@ -155,7 +155,7 @@ impl Video:
             picture: Clip::from_view(duration, nothing),
         }
     ## The whole picture as one view over the video's duration.
-    pub fn scene(self, view: fn() -> Node $ Frame) -> Video:
+    pub fn scene(self, view: fn() -> void $ Drawing) -> Video:
         Video { ...self, picture: Clip::from_view(self.duration, view) }
     ## The picture as a composed clip; the video's duration must cover it.
     pub fn picture(self, clip: Clip) -> Video:

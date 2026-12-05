@@ -3,7 +3,7 @@
 
 use pkg.geom.Rect
 use pkg.style.Color
-use pkg.node.{Node, Select, text}
+use pkg.node.{Build, Child, add, Node, Select}
 use pkg.prepare.Word
 use pkg.time.{Frame, Time, now}
 
@@ -52,7 +52,7 @@ impl Page:
 
 ## The caption showing now, wrapped inside `area`. Lines break at
 ## punctuation and dwell time; words keep their source correspondence.
-pub fn captions(words: List[Word], style: CaptionStyle, area: Rect) -> Node $ Frame:
+pub fn captions(words: List[Word], style: CaptionStyle, area: Rect) -> Child $ Build + Frame:
     t := now()
     for page in pages(&words, &style, area.width):
         if t < page.start || t >= page.end:
@@ -61,7 +61,7 @@ pub fn captions(words: List[Word], style: CaptionStyle, area: Rect) -> Node $ Fr
         for (i, w) in page.words.iter().enumerate():
             if t >= w.span.start:
                 spoken = .Some(i)
-        let shown = text(
+        let shown = Node::text(
             page.text(),
             size=style.size,
             weight=style.weight,
@@ -73,8 +73,8 @@ pub fn captions(words: List[Word], style: CaptionStyle, area: Rect) -> Node $ Fr
         match spoken:
             .Some(i) => shown = shown.style_words(.Index(i), color=.Some(style.active))
             .None => pass
-        return shown.center_in(area.width, area.height).translate(area.x, area.y)
-    Node.Empty
+        return add(shown.center_in(area.width, area.height).translate(area.x, area.y))
+    add(Node.Empty)
 
 ## Groups words into pages: a page ends after sentence punctuation, when
 ## it has held for `dwell`, or when it would need more than `max_lines`

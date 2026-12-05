@@ -4,7 +4,9 @@
 
 use pkg.prelude.{
     Check,
+    Child,
     Color,
+    Drawing,
     FontSet,
     Frame,
     Node,
@@ -34,7 +36,7 @@ pub fn prepare!() -> Result[Prepared, PrepareError] $ Reading:
 LEFT := 160.0
 TOP := 230.0
 
-fn label(words: string, x: f64, y: f64, delay: Time) -> Node $ Frame:
+fn label(words: string, x: f64, y: f64, delay: Time) -> Child $ Drawing:
     text(words, size=36.0, weight=600.0, color=hex("#e2e8f0"))
         .center_in(400.0, 50.0)
         .translate(x - 200.0, y)
@@ -52,22 +54,17 @@ fn edit(id: string, part: Node) -> Node $ Frame:
         "hit" => part.opacity(0.6 + 0.4 * progress(ms(2400), sec(3)))
         _ => part
 
-fn scene(a: Prepared) -> Node $ Frame:
+fn scene(a: Prepared) -> Child $ Drawing:
     drawn := progress(Time::zero(), sec(2), ease=.EaseInOut)
-    art := if drawn < 1.0: trace(a.drawing.node, drawn) else: a.drawing.draw(edit)
-    canvas(
-        1920.0,
-        1080.0,
-        [
-            text("SVG in, parts by id", size=64.0, weight=800.0, color=Color::white())
-                .center_in(1920.0, 120.0)
-                .translate(0.0, 80.0),
-            art.translate(LEFT, TOP),
-            label("Client", 390.0, 720.0, ms(1600)),
-            label("Cache", 960.0, 720.0, ms(1800)),
-            label("Database", 1530.0, 720.0, ms(2000)),
-        ],
-    )
+    canvas(1920.0, 1080.0):
+        text("SVG in, parts by id", size=64.0, weight=800.0, color=Color::white())
+            .center_in(1920.0, 120.0)
+            .translate(0.0, 80.0)
+        art := if drawn < 1.0: trace(a.drawing.node, drawn) else: a.drawing.draw(edit)
+        art.translate(LEFT, TOP)
+        label("Client", 390.0, 720.0, ms(1600))
+        label("Cache", 960.0, 720.0, ms(1800))
+        label("Database", 1530.0, 720.0, ms(2000))
 
 pub fn video(a: Prepared) -> Video:
     Video::new(

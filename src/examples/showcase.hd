@@ -28,6 +28,8 @@ use pkg.prelude.{
     Column,
     FilmPreset,
     FontSet,
+    Child,
+    Drawing,
     Frame,
     Node,
     NumberFormat,
@@ -62,16 +64,19 @@ use pkg.prelude.{
     shadow,
     text,
 }
+use pkg.code.code
 use pkg.footage.{Footage, prepare_footage}
-use pkg.geom.{Outline, Point, Size, polyline, rounded_rect}
-use pkg.looks.Background
+use pkg.geom.{Affine, Outline, Point, Size, ellipse, polyline, rounded_rect}
+use pkg.looks.{Background, blur, chromatic, light_rays}
 use pkg.loudness.Loudness
 use pkg.math.{Math, prepare_math}
-use pkg.node.{Select, group}
+use pkg.node.{Blend, Build, Select, add, group, node, path, stroke}
+use pkg.particles.hash
 use pkg.patterns.{along, grid, ring, scatter, spread}
 use pkg.prepare.{AudioClip, Preparing, analyze_samples}
 use pkg.reactive.{Reactive, reactive}
 use pkg.solid.{Material, Mesh, lathe, prepare_extruded, swing_in, turntable}
+use pkg.style.{StrokeStyle, linear, radial}
 use pkg.surface.glass
 use pkg.synth.{Track, midi}
 use pkg.text_morph.{TextMorph, prepare_text_morph}
@@ -80,8 +85,22 @@ use pkg.transitions.{film_burn, page_curl, prism_transition, whip_pan}
 let INK: string = "#05060f"
 let BEAT: f64 = 0.5
 # Where each scene starts, in seconds: every one on a bar line.
-let STARTS: List[f64] = [0.0, 6.0, 12.0, 18.0, 24.0, 28.0, 34.0]
-let LENGTH: f64 = 42.0
+let STARTS: List[f64] = [0.0, 6.0, 14.0, 20.0, 26.0, 32.0, 36.0, 42.0, 50.0]
+let LENGTH: f64 = 58.0
+# How long each cut's transition lasts, from its scene's start.
+let OVERLAPS: List[f64] = [0.5, 0.6, 0.6, 0.6, 0.8, 0.5, 0.6, 0.6]
+
+# Measured on one M3 Max: this piece's first cut (42 s, 1260 frames at
+# 1920×1080, 30 fps) rendered by nippo, and by a Remotion copy of it.
+# See bench/remotion.
+let BENCH_FRAMES: f64 = 1260.0
+let BENCH_SUBJECT: string = "this piece's first cut: 1260 frames at 1920×1080, 30 fps, one M3 Max"
+# Mean render time of two runs, interleaved on a shared machine.
+let NIPPO_SECONDS: f64 = 19.6
+let REMOTION_SECONDS: f64 = 33.8
+let REMOTION_SETUP: string = "Remotion 4.0.548 with 7 Chrome tabs, its default and its fastest here (14 took 42.1 s); nippo in one process. The Remotion copy approximates glass refraction and the text morph."
+
+let CENTER: Point = Point { x: 960.0, y: 540.0 }
 
 let CODE_BEFORE: string = "fn total(items: List[f64]) -> f64:\n    let sum = 0.0\n    for item in items:\n        sum += item\n    sum"
 let CODE_AFTER: string = "fn total(items: List[f64]) -> f64:\n    items.iter().fold(0.0, fn(sum, item): sum + item)"
@@ -149,7 +168,7 @@ fn compose() -> Track:
                     harmonics=6,
                 )
         # An arpeggio in sixteenths from the third scene on.
-        if start >= STARTS[2] - 0.01 && start < STARTS[6] + 4.0:
+        if start >= STARTS[3] - 0.01 && start < STARTS[8] + 4.0:
             for k in 0..16:
                 note := triad[k % 3] + 12 * i64(k % 2 + 1)
                 t.tone(
@@ -213,13 +232,20 @@ fn bottle_paint(x: f64, y: f64, z: f64) -> Color:
     if y > 112.0 && y < 128.0: hex("#f472b6") else: hex("#f8fafc")
 
 fn sentence(words: string) -> Node:
-    text(words, size=96.0, weight=800.0, color=Color::white(), max_width=1600.0, align=.Center)
+    Node::text(
+        words,
+        size=96.0,
+        weight=800.0,
+        color=Color::white(),
+        max_width=1600.0,
+        align=.Center,
+    )
 
 pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
     track := compose()
     analysis := analyze_samples(&track.mono(), 48000)
     gather := prepare_particle_assembly!(
-        text("nippo", size=330.0, weight=900.0, color=hex("#e0f2fe")).translate(530.0, 300.0),
+        Node::text("nippo", size=330.0, weight=900.0, color=hex("#e0f2fe")).translate(530.0, 300.0),
         3200,
         700.0,
         17,
@@ -252,7 +278,7 @@ pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
             clip: prepare_footage!("assets/footage.mp4")?,
             bottle: lathe(bottle_profile(), segments=128).paint(bottle_paint).fitted(),
             title: prepare_extruded!(
-                text("NIPPO", size=220.0, weight=900.0, color=Color::white()),
+                Node::text("NIPPO", size=220.0, weight=900.0, color=Color::white()),
                 64.0,
             )?,
             dots,
@@ -267,48 +293,114 @@ fn ease(u: f64) -> f64:
     1.0 - (1.0 - v) * (1.0 - v) * (1.0 - v)
 
 ## The scene's number and name, top left, sliding in.
-fn chapter(number: string, name: string) -> Node $ Frame:
+fn chapter(number: string, name: string) -> Child $ Drawing:
     shown := ease(now().seconds() / 0.6)
-    group(
-        [
-            rect(0.0, 0.0, 6.0, 44.0, hex("#f472b6"), radius=3.0),
-            text(number, size=24.0, weight=800.0, color=hex("#f472b6")).translate(22.0, 8.0),
-            text(name, size=24.0, weight=600.0, color=Color::white().fade(0.85))
-                .translate(70.0, 8.0),
-        ],
-    )
-        .translate(120.0 - 40.0 * (1.0 - shown), 96.0)
-        .opacity(shown)
+    label := group:
+        rect(0.0, 0.0, 6.0, 44.0, hex("#f472b6"), radius=3.0)
+        text(number, size=24.0, weight=800.0, color=hex("#f472b6")).translate(22.0, 8.0)
+        text(name, size=24.0, weight=600.0, color=Color::white().fade(0.85)).translate(70.0, 8.0)
+    label.translate(120.0 - 40.0 * (1.0 - shown), 96.0).opacity(shown)
 
-## A scene's frame: its art under the film finish, the chapter on top.
-fn finished(art: Node, number: string, name: string, seed: u64) -> Node $ Frame:
-    canvas(1920.0, 1080.0, [art.look(film_finish(.CleanCinematic, seed)), chapter(number, name)])
+## A scene's frame: what `art` draws, under the film finish, and the
+## chapter on top.
+fn finished(
+    number: string,
+    name: string,
+    seed: u64,
+    art: fn() -> void $ Drawing,
+) -> Child $ Drawing:
+    canvas(1920.0, 1080.0):
+        picture := canvas(1920.0, 1080.0):
+            art()
+        picture.look(film_finish(.CleanCinematic, seed))
+        chapter(number, name)
 
 ## The beat pulse at a scene's local time.
 fn kick(p: &Prepared, scene: usize) -> f64:
     p.drive.pulse(now() + Time::from_seconds(STARTS[scene]), decay=ms(220))
 
+## 1 at `start`, then falling away over `seconds`; 0 before.
+fn decay(t: f64, start: f64, seconds: f64) -> f64:
+    if t < start: 0.0 else: (-(t - start) / seconds).exp()
+
+## A horizontal lens streak through (x, y): a soft bar, a hot core and a
+## bloom, adding light. `strength` 0 to 1; nothing below 0.01.
+fn flare(x: f64, y: f64, width: f64, strength: f64, color: Color) -> Child $ Build:
+    streak := group:
+        if strength >= 0.01:
+            rect(x - width / 2.0, y - 14.0, width, 28.0, color.fade(0.45 * strength), radius=14.0)
+                .look(blur(22.0))
+            rect(
+                x - width * 0.32,
+                y - 2.0,
+                width * 0.64,
+                4.0,
+                Color::white().fade(strength),
+                radius=2.0,
+            )
+                .look(blur(3.0))
+            circle(x, y, 90.0, color.fade(0.4 * strength)).look(blur(40.0))
+    streak.blend(.Add)
+
+## A white flash over the frame, gone in `seconds`.
+fn flash(t: f64, start: f64, strength: f64, seconds: f64 = 0.14) -> Child $ Build:
+    a := strength * decay(t, start, seconds)
+    light := group:
+        if a >= 0.005:
+            rect(0.0, 0.0, 1920.0, 1080.0, Color::white().fade(a))
+    light.blend(.Add)
+
+## A ring of light racing out from `at`, flattened like a floor.
+fn shockwave(t: f64, start: f64, at: Point, color: Color) -> Child $ Build:
+    u := (t - start) / 0.9
+    ring_of_light := group:
+        if u >= 0.0 && u <= 1.0:
+            r := 40.0 + 1000.0 * ease(u)
+            stroke(
+                ellipse(at.x, at.y, r, r * 0.42),
+                StrokeStyle { width: 16.0 * (1.0 - u) + 1.0 },
+                .Solid(color.fade(0.85 * (1.0 - u))),
+            )
+                .look(blur(5.0))
+    ring_of_light.blend(.Add)
+
+## Out-of-focus lights drifting up through the frame.
+fn bokeh(t: f64, seed: u64, a: Color, b: Color) -> Child $ Build:
+    lights := group:
+        for k in 0..18:
+            bokeh_light(t, seed, u64(k), if k % 2 == 0: a else: b)
+    lights.look(blur(7.0)).blend(.Screen)
+
+fn bokeh_light(t: f64, seed: u64, k: u64, color: Color) -> Child $ Build:
+    x := 1920.0 * hash(seed, k, 0)
+    rise := (30.0 + 40.0 * hash(seed, k, 2)) * t
+    y := (1080.0 * hash(seed, k, 1) - rise + 2360.0) % 1180.0 - 50.0
+    circle(x, y, 18.0 + 64.0 * hash(seed, k, 3), color.fade(0.1 + 0.14 * hash(seed, k, 4)))
+
+## A soft pool of light.
+fn spotlight(at: Point, radius: f64, color: Color) -> Child $ Build:
+    path(
+        ellipse(at.x, at.y, radius, radius),
+        radial(at.x, at.y, radius, [color, color.fade(color.a * 0.4), color.fade(0.0)]),
+    )
+
 # ---------------------------------------------------------------- 1 gather
 
-fn gather(p: Prepared) -> Node $ Frame:
+fn gather(p: Prepared) -> Child $ Drawing:
     t := now().seconds()
     pulse := kick(&p, 0)
-    landed := t >= 2.0
-    title := p.gather.sample(ms(200), ms(1800), hex("#e0f2fe"), 2.4)
-    lit := if landed:
-        title.look(glow(18.0 + 14.0 * pulse, 0.55 + 0.45 * pulse, .Some(hex("#38bdf8"))))
-            .look(light_sweep(progress(ms(2100), ms(3100), ease=.EaseInOut), 0.6))
-    else:
-        title
-    art := canvas(
-        1920.0,
-        1080.0,
-        [
-            rect(0.0, 0.0, 1920.0, 1080.0, hex(INK)),
+    rays := 0.9 * ease((t - 2.0) / 0.25) * (1.0 - 0.45 * ease((t - 3.0) / 2.0)) + 0.7 * pulse
+    finished("01", "particles", 3):
+        world := canvas(1920.0, 1080.0):
+            rect(0.0, 0.0, 1920.0, 1080.0, hex(INK))
             Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 4)
-                .opacity(0.35 + 0.4 * ease((t - 1.6) / 1.0)),
-            ParticleEffect::dust(9, .Normal, 1920.0, 1080.0, hex("#a5b4fc")),
-            lit,
+                .opacity(0.35 + 0.4 * ease((t - 1.6) / 1.0))
+            ParticleEffect::dust(9, .Normal, 1920.0, 1080.0, hex("#a5b4fc"))
+            title := p.gather.sample(ms(200), ms(1800), hex("#e0f2fe"), 2.4)
+            if t >= 2.0:
+                title.look(glow(18.0 + 14.0 * pulse, 0.55 + 0.45 * pulse, .Some(hex("#38bdf8"))))
+                    .look(light_sweep(progress(ms(2100), ms(3100), ease=.EaseInOut), 0.6))
+                    .look(light_rays(Point { x: 960.0, y: 470.0 }, rays, length=0.55, spread=600.0))
             ParticleEffect::sparks(
                 ms(2000),
                 ms(300),
@@ -317,271 +409,475 @@ fn gather(p: Prepared) -> Node $ Frame:
                 .Lavish,
                 Point { x: 960.0, y: 470.0 },
                 hex("#7dd3fc"),
-            ),
+            )
+            flare(
+                960.0,
+                470.0,
+                1800.0 * (0.4 + 0.6 * ease((t - 2.0) / 0.5)),
+                decay(t, 2.0, 0.7),
+                hex("#38bdf8"),
+            )
             text("motion graphics, written in code", size=46.0, weight=500.0, color=hex("#bae6fd"))
                 .reveal_words(ms(2600), ms(110), ms(450), rise=30.0)
                 .center_in(1920.0, 80.0)
-                .translate(0.0, 760.0),
-        ],
+                .translate(0.0, 760.0)
+            flash(t, 2.0, 0.35)
+        # A slow push in, the whole scene long.
+        world.scale(1.0 + 0.05 * t / 6.5, about=.Some(CENTER))
+
+# ---------------------------------------------------------------- 2 design
+
+let STAGE_NAMES: List[string] = ["prepare!", "view(t)", "resolve", "GPU", "encode"]
+let STAGE_NOTES: List[string] = [
+    "fonts, footage, Typst math, the score: loaded once, then locked",
+    "a pure function of time draws a tree of nodes",
+    "layout, shaping, passes and caches, planned in hd: one command list",
+    "Vello paths and text, your WGSL shaders: one call a frame",
+    "hardware H.264, HEVC or ProRes, BT.709, leveled sound, checked",
+]
+let SNIPPET: string = "fn title() -> Child $ Drawing:\n    p := progress(ms(0), ms(800), ease=.EaseOut)\n    text(\"nippo\", size=120.0).opacity(p)"
+
+## Where stage `k`'s card starts.
+fn stage_x(k: usize) -> f64:
+    110.0 + 350.0 * f64(k)
+
+## How lit stage `k` is by the light at `x`.
+fn lit(x: f64, k: usize) -> f64:
+    (1.0 - (x - stage_x(k) - 150.0).abs() / 175.0).max(0.0)
+
+fn stage(k: usize, lit: f64) -> Child $ Drawing:
+    native := k >= 3
+    accent := if native: hex("#38bdf8") else: hex("#f472b6")
+    shown := progress(ms(600 + 220 * i64(k)), ms(1300 + 220 * i64(k)), ease=.EaseOut)
+    card := group:
+        rect(0.0, 0.0, 300.0, 270.0, hex("#0f172a").fade(0.92), radius=24.0)
+        edge := stroke(
+            rounded_rect(0.0, 0.0, 300.0, 270.0, 24.0),
+            StrokeStyle { width: 2.0 + 2.0 * lit },
+            .Solid(accent.fade(0.3 + 0.7 * lit)),
+        )
+        if lit > 0.02:
+            edge.look(glow(14.0 * lit, lit, .Some(accent)))
+        text("0${k + 1}", size=22.0, weight=800.0, color=accent).translate(26.0, 24.0)
+        text(STAGE_NAMES[k], size=36.0, weight=800.0, color=Color::white()).translate(26.0, 56.0)
+        text(STAGE_NOTES[k], size=21.0, color=hex("#cbd5e1"), max_width=250.0)
+            .translate(26.0, 112.0)
+        rect(26.0, 216.0, 76.0, 32.0, accent.fade(0.18), radius=16.0)
+        text(if native: "Rust" else: "hd", size=18.0, weight=700.0, color=accent)
+            .center_in(76.0, 32.0)
+            .translate(26.0, 216.0)
+    card.translate(stage_x(k), 300.0).look(card_flip(shown, .Bottom))
+
+fn arrow(k: usize) -> Child $ Drawing:
+    x := stage_x(k) + 308.0
+    y := 435.0
+    drawn := progress(ms(1500 + 220 * i64(k)), ms(1900 + 220 * i64(k)), ease=.EaseOut)
+    tip := x + 34.0 * drawn
+    stroke(
+        Outline {}.move_to(x, y)
+            .line_to(tip, y)
+            .move_to(tip - 8.0, y - 7.0)
+            .line_to(tip, y)
+            .line_to(tip - 8.0, y + 7.0),
+        StrokeStyle { width: 3.0 },
+        .Solid(Color::white().fade(0.5 * drawn)),
     )
-    finished(art, "01", "particles", 3)
 
-# ---------------------------------------------------------------- 2 words
+## The snippet's frame at `k` × 200 ms, small.
+fn sample_frame(k: usize) -> Child $ Drawing:
+    at := f64(k) * 0.2
+    u := (at / 0.8).min(1.0)
+    shown := progress(ms(4300 + 150 * i64(k)), ms(4800 + 150 * i64(k)), ease=.EaseOut)
+    frame := group:
+        rect(0.0, 0.0, 150.0, 96.0, hex("#020617"), radius=12.0)
+        stroke(
+            rounded_rect(0.0, 0.0, 150.0, 96.0, 12.0),
+            StrokeStyle { width: 1.5 },
+            .Solid(Color::white().fade(0.25)),
+        )
+        text("nippo", size=36.0, weight=800.0, color=Color::white())
+            .center_in(150.0, 96.0)
+            .opacity(ease(u))
+        text("${i64(at * 1000.0)} ms", size=20.0, weight=600.0, color=hex("#94a3b8"))
+            .center_in(150.0, 30.0)
+            .translate(0.0, 104.0)
+    frame.translate(930.0 + 168.0 * f64(k), 690.0 + 30.0 * (1.0 - shown)).opacity(shown)
 
-fn words(p: Prepared) -> Node $ Frame:
+fn design(p: Prepared) -> Child $ Drawing:
     t := now().seconds()
     pulse := kick(&p, 1)
+    # A frame's journey, over and over: a light running the pipeline.
+    running := t >= 2.6
+    u := ((t - 2.6) / 1.5) % 1.0
+    packet_x := stage_x(0) + 150.0 + 1400.0 * u
+    packet_color := if packet_x > 1135.0: hex("#7dd3fc") else: hex("#f9a8d4")
+    border := progress(ms(2200), ms(2800), ease=.EaseOut)
+    code_shown := progress(ms(3800), ms(4400), ease=.EaseOut)
+    finished("02", "how it works", 29):
+        rect(0.0, 0.0, 1920.0, 1080.0, hex("#060914"))
+        Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 44)
+            .opacity(0.25 + 0.1 * pulse)
+        Background::grid(
+            Size { width: 1920.0, height: 1080.0 },
+            Color::white().fade(0.035),
+            spacing=50.0,
+        )
+        text("How nippo makes a frame", size=60.0, weight=800.0, color=Color::white())
+            .reveal_words(ms(150), ms(120), ms(500), rise=40.0)
+            .translate(110.0, 150.0)
+        # The boundary: hd decides, native executes.
+        rect(1133.0, 270.0, 2.0, 330.0 * border, hex("#fde68a").fade(0.7))
+        text("hd decides the video", size=24.0, weight=700.0, color=hex("#f9a8d4"))
+            .translate(820.0, 240.0)
+            .opacity(border)
+        text("native executes it", size=24.0, weight=700.0, color=hex("#7dd3fc"))
+            .translate(1160.0, 240.0)
+            .opacity(border)
+        # The light runs behind the cards and lights their edges.
+        if running:
+            light := group:
+                for j in 0..10:
+                    circle(
+                        packet_x - 12.0 * f64(j),
+                        435.0,
+                        10.0 - 0.8 * f64(j),
+                        packet_color.fade(1.0 - 0.1 * f64(j)),
+                    )
+            light.look(glow(16.0 + 8.0 * pulse, 1.0, .Some(packet_color)))
+        for k in 0..5:
+            stage(k, if running: lit(packet_x, k) else: 0.0)
+        for k in 0..4:
+            arrow(k)
+        snippet := group:
+            rect(0.0, 0.0, 760.0, 220.0, hex("#0f172a"), radius=24.0)
+            code(SNIPPET, "hd", CodeStyle::dark(size=22.0)).translate(32.0, 36.0)
+            text("the whole animation: a function of time", size=22.0, color=hex("#94a3b8"))
+                .translate(32.0, 168.0)
+        snippet.translate(110.0, 660.0 + 30.0 * (1.0 - code_shown)).opacity(code_shown)
+        text("the same function at five times", size=24.0, weight=700.0, color=Color::white())
+            .translate(930.0, 650.0)
+            .opacity(progress(ms(4200), ms(4700)))
+        for k in 0..5:
+            sample_frame(k)
+        text(
+            "no hidden state: frames render in any order, on any number of processes",
+            size=22.0,
+            color=hex("#94a3b8"),
+        )
+            .translate(930.0, 860.0)
+            .opacity(progress(ms(5400), ms(6000)))
+
+# ---------------------------------------------------------------- 3 words
+
+fn words(p: Prepared) -> Child $ Drawing:
+    t := now().seconds()
+    pulse := kick(&p, 2)
     morph := progress(ms(3200), ms(4400), ease=.EaseInOut)
-    let line: Node = if morph <= 0.0:
-        sentence("Every frame is a function of time")
-            .reveal_words(ms(250), ms(140), ms(500), rise=70.0)
-            .style_words(.Word("function"), color=.Some(hex("#f472b6")), scale=1.0 + 0.06 * pulse)
-            .style_words(.Word("time"), color=.Some(hex("#38bdf8")))
-            .translate((1920.0 - p.words.width) / 2.0, 0.0)
-    else:
-        p.words.sample(morph).translate((1920.0 - p.words.width) / 2.0, 0.0)
-    after := if morph >= 1.0:
-        line.style_words(.Word("shader"), color=.Some(hex("#a78bfa")))
-            .look(glow(14.0, 0.5 + 0.5 * pulse))
-    else:
-        line
-    art := canvas(
-        1920.0,
-        1080.0,
-        [
-            rect(0.0, 0.0, 1920.0, 1080.0, hex("#0b1020")),
-            Background::grid(
-                Size { width: 1920.0, height: 1080.0 },
-                Color::white().fade(0.05),
-                spacing=80.0,
-            )
-                .translate(-40.0 * t, -20.0 * t),
-            after.translate(0.0, 430.0).id("words"),
-            text(
-                "text that knows its words: reveal, emphasize, morph",
-                size=34.0,
-                weight=500.0,
-                color=hex("#94a3b8"),
-            )
-                .center_in(1920.0, 60.0)
-                .translate(0.0, 760.0)
-                .opacity(ease((t - 1.6) / 0.6)),
-        ],
-    )
-    finished(art, "02", "text", 5)
+    burst := (morph * 3.141592653589793).sin()
+    left := (1920.0 - p.words.width) / 2.0
+    finished("03", "text", 5):
+        rect(0.0, 0.0, 1920.0, 1080.0, hex("#0b1020"))
+        Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 12)
+            .opacity(0.3 + 0.15 * pulse)
+        Background::grid(
+            Size { width: 1920.0, height: 1080.0 },
+            Color::white().fade(0.05),
+            spacing=80.0,
+        )
+            .translate(-40.0 * t, -20.0 * t)
+        let line: Child = if morph <= 0.0:
+            add(sentence("Every frame is a function of time"))
+                .reveal_words(ms(250), ms(140), ms(500), rise=70.0)
+                .style_words(
+                    .Word("function"),
+                    color=.Some(hex("#f472b6")),
+                    scale=1.0 + 0.06 * pulse,
+                )
+                .style_words(.Word("time"), color=.Some(hex("#38bdf8")))
+        else:
+            p.words.sample(morph)
+        if morph >= 1.0:
+            line.style_words(.Word("shader"), color=.Some(hex("#a78bfa")))
+                .look(glow(14.0, 0.5 + 0.5 * pulse))
+                .look(light_sweep(progress(ms(4700), ms(5700), ease=.EaseInOut), 0.7))
+        else if morph > 0.0:
+            # The morph tears the colors apart and lets them settle.
+            line.look(chromatic(22.0 * burst)).look(glow(24.0 * burst + 1.0, 0.8 * burst))
+        line.translate(left, 430.0).id("words")
+        text(
+            "text that knows its words: reveal, emphasize, morph",
+            size=34.0,
+            weight=500.0,
+            color=hex("#94a3b8"),
+        )
+            .center_in(1920.0, 60.0)
+            .translate(0.0, 760.0)
+            .opacity(ease((t - 1.6) / 0.6))
 
-# ---------------------------------------------------------------- 3 surfaces
+# ---------------------------------------------------------------- 4 surfaces
 
-fn tick(lit: bool, pulse: f64) -> Node:
+fn tick(lit: bool, pulse: f64) -> Child $ Build:
     color := if lit: hex("#fde68a") else: hex("#67e8f9").fade(0.5)
     rect(-7.0, -34.0, 14.0, 68.0, color, radius=7.0).scale(if lit: 1.0 + 0.6 * pulse else: 1.0)
 
-fn bead(i: usize) -> Node:
+fn bead(i: usize) -> Child $ Build:
     rect(-11.0, -4.0, 22.0, 8.0, hex(["#34d399", "#38bdf8", "#f472b6"][i % 3]), radius=4.0)
 
-fn surfaces(p: Prepared) -> Node $ Frame:
+## What the glass sits over, drawn once and used twice: shown, and seen
+## through the glass.
+fn backdrop(p: Prepared) -> Child $ Drawing:
     t := now().seconds()
-    global := now() + Time::from_seconds(STARTS[2])
-    pulse := kick(&p, 2)
-    beat := p.drive.beats(global)
-    ticks := ring(24, 190.0, fn(i): tick(i == beat % 24, pulse))
-    field := group(
-        [for (i, d) in p.dots.iter().enumerate() => circle(d.x, d.y, 9.0, hex("#a78bfa"))
-            .opacity(ease((t - 0.3 - p.reach[i] * 1.2) / 0.4))],
-    )
+    pulse := kick(&p, 3)
+    beat := p.drive.beats(now() + Time::from_seconds(STARTS[3]))
     wave := polyline(
         [for k in 0..41 => Point { x: f64(k) * 40.0, y: 50.0 * (f64(k) * 0.35 + t * 2.0).sin() }],
     )
-    back := group(
-        [
-            Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 3),
-            ticks.rotate(t * 0.2).translate(1450.0, 560.0).look(glow(10.0, 0.4 + 0.6 * pulse)),
-            field.translate(1090.0, 120.0),
-            along(&wave, 30, bead).translate(160.0, 940.0),
-        ],
-    )
-    card := rounded_rect(150.0, 260.0, 780.0, 480.0, 44.0)
-    level := p.drive.level(global)
-    art := canvas(
-        1920.0,
-        1080.0,
-        [
-            back,
-            glass(back, card, frost=26.0, refraction=20.0),
-            text(
-                "Glass over a live backdrop",
-                size=58.0,
-                weight=750.0,
-                color=Color::white(),
-                max_width=640.0,
-            )
-                .translate(220.0, 330.0),
-            text(
-                "The ring steps on every beat of the score, which nippo wrote too.",
-                size=30.0,
-                color=Color::white().fade(0.85),
-                max_width=640.0,
-            )
-                .translate(222.0, 500.0),
-            rect(222.0, 640.0, 636.0, 18.0, Color::white().fade(0.15), radius=9.0),
-            rect(222.0, 640.0, 18.0 + 618.0 * level, 18.0, hex("#fde68a"), radius=9.0),
-        ],
-    )
-    finished(art, "03", "surfaces and sound", 7)
+    group:
+        Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 3)
+        ring(24, 190.0, fn(i): tick(i == beat % 24, pulse))
+            .rotate(t * 0.2)
+            .translate(1450.0, 560.0)
+            .look(glow(10.0, 0.4 + 0.6 * pulse))
+        field := group:
+            for (i, d) in p.dots.iter().enumerate():
+                circle(d.x, d.y, 9.0, hex("#a78bfa"))
+                    .opacity(ease((t - 0.3 - p.reach[i] * 1.2) / 0.4))
+        field.translate(1090.0, 120.0)
+        along(wave, 30, fn(i): bead(i)).translate(160.0, 940.0)
 
-# ---------------------------------------------------------------- 4 data
+fn surfaces(p: Prepared) -> Child $ Drawing:
+    level := p.drive.level(now() + Time::from_seconds(STARTS[3]))
+    back := node:
+        backdrop(p)
+    finished("04", "surfaces and sound", 7):
+        add(back)
+        glass(back, rounded_rect(150.0, 260.0, 780.0, 480.0, 44.0), frost=26.0, refraction=20.0)
+        text(
+            "Glass over a live backdrop",
+            size=58.0,
+            weight=750.0,
+            color=Color::white(),
+            max_width=640.0,
+        )
+            .translate(220.0, 330.0)
+        text(
+            "The ring steps on every beat of the score, which nippo wrote too.",
+            size=30.0,
+            color=Color::white().fade(0.85),
+            max_width=640.0,
+        )
+            .translate(222.0, 500.0)
+        rect(222.0, 640.0, 636.0, 18.0, Color::white().fade(0.15), radius=9.0)
+        rect(222.0, 640.0, 18.0 + 618.0 * level, 18.0, hex("#fde68a"), radius=9.0)
 
-fn panel(content: Node, width: f64, height: f64) -> Node:
-    group([rect(0.0, 0.0, width, height, hex("#0f172a"), radius=28.0), content])
-        .look(shadow(Point { x: 0.0, y: 18.0 }, 36.0, hex("#00000099")))
+# ---------------------------------------------------------------- 5 data
 
-fn data(p: Prepared) -> Node $ Frame:
+## A dark card `width` by `height` with a drop shadow, around what
+## `content` draws.
+fn panel(width: f64, height: f64, content: fn() -> void $ Drawing) -> Child $ Drawing:
+    card := group:
+        rect(0.0, 0.0, width, height, hex("#0f172a"), radius=28.0)
+        content()
+    card.look(shadow(Point { x: 0.0, y: 18.0 }, 36.0, hex("#00000099")))
+
+fn data(p: Prepared) -> Child $ Drawing:
     table := Table::columns(
         [
             Column::text("day", ["Mon", "Tue", "Wed", "Thu", "Fri"]),
             Column::numbers("frames", [42.0, 68.0, 95.0, 120.0, 148.0]),
         ],
     )
-    chart := BarChart::new(table, "day", "frames", "day")
-        .domain(0.0, 160.0)
-        .size(680.0, 380.0)
-        .value_labels(NumberFormat::integer())
-        .color(hex("#22d3ee"))
-        .reveal(progress(ms(500), ms(2200), ease=.EaseOut))
-        .node()
-    counter := number(
-        340.0 * progress(ms(800), ms(2600), ease=.EaseOut),
-        format=NumberFormat::integer(),
-        size=64.0,
-        weight=800.0,
-        color=hex("#86efac"),
-    )
-    left := panel(
-        column(
-            [text("Charts", size=34.0, weight=700.0, color=Color::white()), chart, row_of(counter)],
-            gap=18.0,
+    finished("05", "charts, code and math", 11):
+        rect(0.0, 0.0, 1920.0, 1080.0, hex("#070b15"))
+        Background::grid(
+            Size { width: 1920.0, height: 1080.0 },
+            Color::white().fade(0.04),
+            spacing=60.0,
         )
-            .pad(36.0),
-        780.0,
-        580.0,
-    )
-        .look(card_flip(progress(ms(100), ms(800), ease=.EaseOut), .Left))
-    code := p.code.sample(progress(ms(1800), ms(3400), ease=.EaseInOut))
-        .focus_source(.After, "fold", progress(ms(3800), ms(4400)), dim=0.35)
-    right := panel(
-        column(
-            [
-                text("Code that morphs", size=34.0, weight=700.0, color=Color::white()),
-                code.translate(0.0, 40.0),
+        left := panel(780.0, 580.0):
+            charts := column(gap=18.0):
+                text("Charts", size=34.0, weight=700.0, color=Color::white())
+                BarChart::new(table, "day", "frames", "day")
+                    .domain(0.0, 160.0)
+                    .size(680.0, 380.0)
+                    .value_labels(NumberFormat::integer())
+                    .color(hex("#22d3ee"))
+                    .reveal(progress(ms(500), ms(2200), ease=.EaseOut))
+                    .draw()
+                counted(340.0 * progress(ms(800), ms(2600), ease=.EaseOut))
+            charts.pad(36.0)
+        left.look(card_flip(progress(ms(100), ms(800), ease=.EaseOut), .Left))
+            .translate(110.0, 200.0)
+        right := panel(900.0, 580.0):
+            morph := column(gap=24.0):
+                text("Code that morphs", size=34.0, weight=700.0, color=Color::white())
+                p.code.sample(progress(ms(1800), ms(3400), ease=.EaseInOut))
+                    .focus_source(.After, "fold", progress(ms(3800), ms(4400)), dim=0.35)
+                    .translate(0.0, 40.0)
                 text("tokens keep their identity through the edit", size=26.0, color=hex("#94a3b8"))
                     .translate(0.0, 110.0)
-                    .opacity(progress(ms(3800), ms(4400))),
-            ],
-            gap=24.0,
-        )
-            .pad(36.0),
-        900.0,
-        580.0,
-    )
-        .look(card_flip(progress(ms(350), ms(1050), ease=.EaseOut), .Right))
-    euler := p.euler.node(size=72.0, color=hex("#f9a8d4"))
-        .translate((1920.0 - p.euler.width(72.0)) / 2.0, 860.0)
-        .look(glow(16.0, 0.6, .Some(hex("#f472b6"))))
-        .opacity(progress(ms(2400), ms(3000)))
-    art := canvas(
-        1920.0,
-        1080.0,
-        [
-            rect(0.0, 0.0, 1920.0, 1080.0, hex("#070b15")),
-            Background::grid(
-                Size { width: 1920.0, height: 1080.0 },
-                Color::white().fade(0.04),
-                spacing=60.0,
-            ),
-            left.translate(110.0, 200.0),
-            right.translate(910.0, 200.0),
-            euler,
-        ],
-    )
-    finished(art, "04", "charts, code and math", 11)
+                    .opacity(progress(ms(3800), ms(4400)))
+            morph.pad(36.0)
+        right.look(card_flip(progress(ms(350), ms(1050), ease=.EaseOut), .Right))
+            .translate(910.0, 200.0)
+        p.euler.draw(size=72.0, color=hex("#f9a8d4"))
+            .translate((1920.0 - p.euler.width(72.0)) / 2.0, 860.0)
+            .look(glow(16.0, 0.6, .Some(hex("#f472b6"))))
+            .opacity(progress(ms(2400), ms(3000)))
 
-fn row_of(counter: Node) -> Node:
-    group(
-        [counter, text("frames rendered", size=28.0, color=hex("#94a3b8")).translate(150.0, 26.0)],
-    )
+## The counter, with its caption.
+fn counted(value: f64) -> Child $ Build:
+    group:
+        number(value, format=NumberFormat::integer(), size=64.0, weight=800.0, color=hex("#86efac"))
+        text("frames rendered", size=28.0, color=hex("#94a3b8")).translate(150.0, 26.0)
 
-# ---------------------------------------------------------------- 5 footage
+# ---------------------------------------------------------------- 6 footage
 
-fn tile(p: &Prepared, source: Time, label: string, k: usize) -> Node $ Frame:
+fn tile(clip: Footage, source: Time, label: string, k: usize) -> Child $ Drawing:
     w := 520.0
     h := 292.5
     flip := progress(ms(150 + 200 * i64(k)), ms(850 + 200 * i64(k)), ease=.EaseOut)
-    group(
-        [
-            p.clip.at(source, width=w, height=h).clip_path(rounded_rect(0.0, 0.0, w, h, 22.0)),
-            text(label, size=28.0, weight=700.0, color=Color::white()).translate(4.0, h + 22.0),
-        ],
+    face := node:
+        clip.at(source, width=w, height=h).clip_path(rounded_rect(0.0, 0.0, w, h, 22.0))
+    # The tile mirrored on a glossy floor, fading out below it.
+    floor := Node::path(
+        rounded_rect(0.0, h + 8.0, w, 160.0),
+        linear(0.0, h + 8.0, 0.0, h + 168.0, [Color::white().fade(0.32), Color::white().fade(0.0)]),
     )
-        .look(card_flip(flip, .Top))
+    card := group:
+        add(face)
+            .transform(Affine::about(Affine::scale(1.0, -1.0), Point { x: 0.0, y: h + 4.0 }))
+            .mask(floor)
+        add(face)
+        text(label, size=28.0, weight=700.0, color=Color::white()).translate(4.0, -48.0)
+    card.look(card_flip(flip, .Top))
 
-fn footage(p: Prepared) -> Node $ Frame:
+fn footage(p: Prepared) -> Child $ Drawing:
     t := now().seconds()
-    forward := Time::from_seconds(t % 5.9)
-    slow := Time::from_seconds((t * 0.5) % 5.9)
-    back := Time::from_seconds(5.8 - t % 5.8)
-    art := canvas(
-        1920.0,
-        1080.0,
-        [
-            rect(0.0, 0.0, 1920.0, 1080.0, hex("#0c0a1d")),
-            Background::aurora(Size { width: 1920.0, height: 1080.0 }, .Ember, 8).opacity(0.45),
-            text("One file, three clocks", size=72.0, weight=800.0, color=Color::white())
-                .center_in(1920.0, 100.0)
-                .translate(0.0, 200.0),
-            tile(&p, forward, "forward", 0).translate(140.0, 400.0),
-            tile(&p, slow, "half speed", 1).translate(700.0, 400.0),
-            tile(&p, back, "reversed", 2).translate(1260.0, 400.0),
-        ],
-    )
-    finished(art, "05", "footage", 13)
+    finished("06", "footage", 13):
+        rect(0.0, 0.0, 1920.0, 1080.0, hex("#0c0a1d"))
+        Background::aurora(Size { width: 1920.0, height: 1080.0 }, .Ember, 8).opacity(0.45)
+        text("One file, three clocks", size=72.0, weight=800.0, color=Color::white())
+            .center_in(1920.0, 100.0)
+            .translate(0.0, 200.0)
+        tile(p.clip, Time::from_seconds(t % 5.9), "forward", 0).translate(140.0, 420.0)
+        tile(p.clip, Time::from_seconds((t * 0.5) % 5.9), "half speed", 1).translate(700.0, 420.0)
+        tile(p.clip, Time::from_seconds(5.8 - t % 5.8), "reversed", 2).translate(1260.0, 420.0)
 
-# ---------------------------------------------------------------- 6 depth
+# ---------------------------------------------------------------- 7 depth
 
-fn depth(p: Prepared) -> Node $ Frame:
+fn depth(p: Prepared) -> Child $ Drawing:
     t := now().seconds()
     glossy := Material { color: Color::white(), gloss: 0.9, shininess: 110.0, rim: 0.55 }
     shown := ease((t - 0.4) / 0.7)
-    art := canvas(
-        1920.0,
-        1080.0,
-        [
-            rect(0.0, 0.0, 1920.0, 1080.0, hex("#060914")),
-            Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 21)
-                .opacity(0.5),
-            turntable(
-                &p.bottle,
-                glossy,
-                Point { x: 680.0, y: 520.0 },
-                420.0,
-                period=sec(5),
-                tilt=0.2,
-            ),
-            text("Depth, when it helps", size=76.0, weight=800.0, color=Color::white())
-                .translate(1120.0 + 40.0 * (1.0 - shown), 400.0)
-                .opacity(shown),
-            text(
-                "lathed and extruded meshes, lit in WGSL, framed so they never leave their circle",
-                size=32.0,
-                color=hex("#bfdbfe"),
-                max_width=640.0,
-            )
-                .translate(1124.0 + 40.0 * (1.0 - shown), 510.0)
-                .opacity(shown),
-        ],
-    )
-    finished(art, "06", "depth", 17)
+    finished("07", "depth", 17):
+        rect(0.0, 0.0, 1920.0, 1080.0, hex("#060914"))
+        Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 21).opacity(0.5)
+        bokeh(t, 61, hex("#38bdf8"), hex("#f472b6"))
+        spotlight(Point { x: 680.0, y: 500.0 }, 520.0, hex("#38bdf8").fade(0.28))
+        turntable(&p.bottle, glossy, Point { x: 680.0, y: 520.0 }, 420.0, period=sec(5), tilt=0.2)
+        text("Depth, when it helps", size=76.0, weight=800.0, color=Color::white())
+            .translate(1120.0 + 40.0 * (1.0 - shown), 400.0)
+            .opacity(shown)
+        text(
+            "lathed and extruded meshes, lit in WGSL, framed so they never leave their circle",
+            size=32.0,
+            color=hex("#bfdbfe"),
+            max_width=640.0,
+        )
+            .translate(1124.0 + 40.0 * (1.0 - shown), 510.0)
+            .opacity(shown)
 
-# ---------------------------------------------------------------- 7 finale
+# ---------------------------------------------------------------- 8 speed
+
+## Seconds of this scene for one second of rendering: nippo's whole
+## render plays out in three seconds, and Remotion's at the same pace.
+fn race_scale() -> f64:
+    3.0 / NIPPO_SECONDS
+
+fn lane(name: string, seconds: f64, y: f64, color: Color, glow_color: Color) -> Child $ Drawing:
+    t := now().seconds()
+    elapsed := ((t - 1.4) / race_scale()).max(0.0)
+    done := (elapsed / seconds).min(1.0)
+    finished_at := 1.4 + seconds * race_scale()
+    width := 1180.0
+    fps := BENCH_FRAMES / seconds
+    racer := group:
+        text(name, size=44.0, weight=800.0, color=Color::white())
+        rect(300.0, 0.0, width, 60.0, Color::white().fade(0.08), radius=30.0)
+        if t >= 1.4:
+            path(
+                rounded_rect(300.0, 0.0, (width * done).max(60.0), 60.0, 30.0),
+                linear(300.0, 0.0, 300.0 + width, 0.0, [color.fade(0.7), color]),
+            )
+                .look(glow(10.0 + 14.0 * decay(t, finished_at, 0.4), 0.6, .Some(glow_color)))
+        text(
+            "${i64(BENCH_FRAMES * done)} / ${i64(BENCH_FRAMES)} frames",
+            size=24.0,
+            weight=600.0,
+            color=hex("#cbd5e1"),
+        )
+            .translate(300.0, 78.0)
+        if done >= 1.0:
+            text(
+                "${NumberFormat::fixed(1).format(seconds)} s · ${NumberFormat::fixed(1).format(fps)} fps",
+                size=30.0,
+                weight=800.0,
+                color=glow_color,
+            )
+                .translate(300.0 + width - 300.0, 76.0)
+                .opacity(ease((t - finished_at) / 0.3))
+    racer.translate(160.0, y)
+
+fn speed(p: Prepared) -> Child $ Drawing:
+    t := now().seconds()
+    pulse := kick(&p, 7)
+    ratio := REMOTION_SECONDS / NIPPO_SECONDS
+    verdict := progress(ms(4600), ms(5600), ease=.EaseOut)
+    remotion_left := 1.0 - ((t - 1.4) / race_scale() / REMOTION_SECONDS).min(1.0)
+    finished("08", "speed", 37):
+        rect(0.0, 0.0, 1920.0, 1080.0, hex("#05060f"))
+        Background::aurora(Size { width: 1920.0, height: 1080.0 }, .Ember, 52)
+            .opacity(0.25 + 0.12 * pulse)
+        text("Same video, two renderers", size=64.0, weight=800.0, color=Color::white())
+            .reveal_words(ms(150), ms(120), ms(500), rise=40.0)
+            .translate(160.0, 170.0)
+        text(BENCH_SUBJECT, size=28.0, color=hex("#cbd5e1"))
+            .translate(162.0, 260.0)
+            .opacity(progress(ms(600), ms(1100)))
+        lane("nippo", NIPPO_SECONDS, 380.0, hex("#38bdf8"), hex("#7dd3fc"))
+        lane("Remotion", REMOTION_SECONDS, 560.0, hex("#f97316"), hex("#fdba74"))
+        if remotion_left > 0.0:
+            text(
+                "${i64(remotion_left * 100.0)}% left",
+                size=26.0,
+                weight=700.0,
+                color=hex("#fdba74"),
+            )
+                .translate(1340.0, 638.0)
+                .opacity(ease((t - 4.4) / 0.4))
+        result := group:
+            number(
+                1.0 + (ratio - 1.0) * verdict,
+                format=NumberFormat::fixed(1, suffix="×"),
+                size=140.0,
+                weight=900.0,
+                color=hex("#7dd3fc"),
+            )
+                .look(glow(24.0 + 12.0 * pulse, 0.8, .Some(hex("#38bdf8"))))
+            text(
+                "faster on the same piece, rebuilt scene by scene in Remotion",
+                size=34.0,
+                weight=600.0,
+                color=Color::white(),
+            )
+                .translate(4.0, 170.0)
+            text(REMOTION_SETUP, size=22.0, color=hex("#94a3b8"), max_width=1500.0)
+                .translate(4.0, 222.0)
+        result.translate(160.0, 730.0 + 40.0 * (1.0 - verdict)).opacity(verdict)
+        flash(t, 1.4 + 3.0, 0.18)
+
+# ---------------------------------------------------------------- 9 finale
 
 let FEATURES: List[string] = [
     "particles",
@@ -596,31 +892,30 @@ let FEATURES: List[string] = [
     "a score in code",
 ]
 
-fn chip(i: usize, t: f64) -> Node:
+fn chip(i: usize, t: f64) -> Child $ Build:
     grow := Spring { stiffness: 260.0, damping: 18.0 }.at(
         Time::from_seconds(t - 2.6 - 0.07 * f64(i)),
     )
-    group(
-        [
-            rect(0.0, 0.0, 300.0, 64.0, hex("#111827").fade(0.9), radius=32.0),
-            text(FEATURES[i], size=28.0, weight=650.0, color=Color::white()).center_in(300.0, 64.0),
-        ],
-    )
-        .scale(grow.max(0.0), about=.Some(Point { x: 150.0, y: 32.0 }))
+    pill := group:
+        rect(0.0, 0.0, 300.0, 64.0, hex("#111827").fade(0.9), radius=32.0)
+        text(FEATURES[i], size=28.0, weight=650.0, color=Color::white()).center_in(300.0, 64.0)
+    pill.scale(grow.max(0.0), about=.Some(Point { x: 150.0, y: 32.0 }))
         .opacity((grow * 1.5).min(1.0).max(0.0))
 
 fn orbit() -> Outline:
     Outline {}.move_to(260.0, 640.0).cubic_to(500.0, 120.0, 1420.0, 120.0, 1660.0, 520.0)
 
-fn comet() -> Node $ Frame:
+fn comet() -> Child $ Drawing:
     u := ease(now().seconds() / 1.6)
     let (q, _) = orbit().point_at(u)
-    group([circle(q.x, q.y, 18.0, hex("#fde68a")), circle(q.x, q.y, 8.0, Color::white())])
-        .opacity(1.0 - ease((now().seconds() - 1.6) / 0.4))
+    head := group:
+        circle(q.x, q.y, 18.0, hex("#fde68a"))
+        circle(q.x, q.y, 8.0, Color::white())
+    head.opacity(1.0 - ease((now().seconds() - 1.6) / 0.4))
 
-fn finale_art(p: Prepared) -> Node $ Frame:
+fn finale_art(p: Prepared) -> Child $ Drawing:
     t := now().seconds()
-    pulse := kick(&p, 6)
+    pulse := kick(&p, 8)
     blue := Material {
         color: hex("#38bdf8"),
         gloss: 0.7,
@@ -628,34 +923,42 @@ fn finale_art(p: Prepared) -> Node $ Frame:
         rim: 0.5,
         light_around: -0.9,
     }
-    canvas(
-        1920.0,
-        1080.0,
-        [
-            rect(0.0, 0.0, 1920.0, 1080.0, hex(INK)),
-            Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 31)
-                .opacity(0.6 + 0.3 * pulse),
-            swing_in(&p.title, blue, Point { x: 960.0, y: 400.0 }, 560.0, ms(300)),
-            ParticleEffect::confetti(
-                ms(1000),
-                ms(400),
-                ms(2600),
-                77,
-                .Lavish,
-                Point { x: 960.0, y: 380.0 },
-            ),
-            text("write motion · render video", size=48.0, weight=600.0, color=hex("#e0f2fe"))
-                .reveal_words(ms(1700), ms(120), ms(450), rise=26.0)
-                .center_in(1920.0, 70.0)
-                .translate(0.0, 690.0),
-            grid(10, 5, 330.0, 90.0, fn(i): chip(i, t)).translate(145.0, 800.0)
-        ]
-    )
+    canvas(1920.0, 1080.0):
+        rect(0.0, 0.0, 1920.0, 1080.0, hex(INK))
+        Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 31)
+            .opacity(0.6 + 0.3 * pulse)
+        shockwave(t, 1.5, Point { x: 960.0, y: 470.0 }, hex("#7dd3fc"))
+        swing_in(&p.title, blue, Point { x: 960.0, y: 400.0 }, 560.0, ms(300))
+            .look(
+                light_rays(
+                    Point { x: 960.0, y: 400.0 },
+                    0.55 * ease((t - 1.4) / 0.3) + 0.6 * pulse,
+                    length=0.5,
+                    threshold=0.25,
+                    spread=520.0,
+                ),
+            )
+        flare(960.0, 400.0, 1900.0, decay(t, 1.5, 0.8), hex("#7dd3fc"))
+        ParticleEffect::confetti(
+            ms(1500),
+            ms(400),
+            ms(2600),
+            77,
+            .Lavish,
+            Point { x: 960.0, y: 380.0 },
+        )
+        text("write motion · render video", size=48.0, weight=600.0, color=hex("#e0f2fe"))
+            .reveal_words(ms(1700), ms(120), ms(450), rise=26.0)
+            .center_in(1920.0, 70.0)
+            .translate(0.0, 690.0)
+        grid(10, 5, 330.0, 90.0, fn(i): chip(i, t)).translate(145.0, 800.0)
+        flash(t, 1.5, 0.3)
 
-fn finale_frame(p: Prepared) -> Node $ Frame:
-    t := now().seconds()
-    out := 1.0 - ease((t - 7.0) / 1.0)
-    finished(finale_art(p), "07", "all of it", 19).opacity(out)
+fn finale_frame(p: Prepared) -> Child $ Drawing:
+    out := 1.0 - ease((now().seconds() - 7.0) / 1.0)
+    frame := finished("09", "all of it", 19):
+        finale_art(p)
+    frame.opacity(out)
 
 fn finale(p: Prepared) -> Clip:
     length := sec(8)
@@ -664,26 +967,52 @@ fn finale(p: Prepared) -> Clip:
             at(Time::zero(), Clip::from_view(length, fn(): finale_frame(p))),
             at(
                 Time::zero(),
-                Clip::from_view(ms(2000), comet).trail(ms(320), samples=14).look(glow(16.0, 0.9)),
-            ),
+                Clip::from_view(ms(2000), fn(): comet())
+                    .trail(ms(320), samples=14)
+                    .look(glow(16.0, 0.9))
+            )
         ]
     )
 
 # ---------------------------------------------------------------- the video
 
+## How hard a cut hits at `t`: 0 outside the transitions, 1 at their middle.
+fn cut(t: f64) -> f64:
+    let most = 0.0
+    for k in 0..OVERLAPS.len():
+        u := (t - STARTS[k + 1]) / OVERLAPS[k]
+        if u > 0.0 && u < 1.0:
+            v := (u * 3.141592653589793).sin()
+            if v > most:
+                most = v
+    most
+
+## The camera over the whole piece: a punch in on every kick and on every
+## cut, and the colors splitting as it hits.
+fn camera(p: &Prepared, frame: Node) -> Node $ Frame:
+    pulse := p.drive.pulse(now(), decay=ms(200))
+    hit := cut(now().seconds())
+    frame.scale(1.0 + 0.012 * pulse + 0.035 * hit, about=.Some(CENTER))
+        .look(chromatic(0.5 + 1.5 * pulse + 12.0 * hit))
+
 pub fn video(p: Prepared) -> Video:
     one := Clip::from_view(ms(6500), fn(): gather(p))
+    how := Clip::from_view(ms(8600), fn(): design(p))
     two := Clip::from_view(ms(6600), fn(): words(p))
     three := Clip::from_view(ms(6600), fn(): surfaces(p))
     four := Clip::from_view(ms(6800), fn(): data(p))
     five := Clip::from_view(ms(4500), fn(): footage(p))
     six := Clip::from_view(ms(6600), fn(): depth(p))
-    show := one.then(two, overlap=ms(500), transition=whip_pan())
+    race := Clip::from_view(ms(8600), fn(): speed(p))
+    show := one.then(how, overlap=ms(500), transition=whip_pan())
+        .then(two, overlap=ms(600), transition=prism_transition())
         .then(three, overlap=ms(600), transition=prism_transition())
         .then(four, overlap=ms(600), transition=film_burn())
         .then(five, overlap=ms(800), transition=page_curl(radius=120.0))
         .then(six, overlap=ms(500), transition=whip_pan(toward=.Right))
+        .then(race, overlap=ms(600), transition=film_burn(seed=3.0))
         .then(finale(p), overlap=ms(600), transition=prism_transition(amount=120.0))
+    shot := show.look_over_time(fn(frame: Node) -> Node: camera(&p, frame))
     Video::new(
         Target::landscape_1080p(),
         Rate::new(30, 1),
@@ -691,7 +1020,7 @@ pub fn video(p: Prepared) -> Video:
         hex(INK),
         FontSet::bundled(),
     )
-        .picture(show)
+        .picture(shot)
         .audio(p.score)
         .loudness(Loudness::streaming())
         .color(ColorPipeline::linear_working_to_sdr())

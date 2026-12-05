@@ -11,12 +11,12 @@ use pkg.prelude.{
     Background,
     CaptionStyle,
     Check,
+    Child,
     Color,
     ColorPipeline,
+    Drawing,
     FilmPreset,
     FontSet,
-    Frame,
-    Node,
     ParticleEffect,
     Point,
     PrepareError,
@@ -62,72 +62,53 @@ pub fn prepare!(p: Props) -> Result[Prepared, PrepareError] $ Speaking:
     )?
     .Ok(Prepared { voice, fonts: FontSet::bundled() })
 
-fn scene(p: Props, a: Prepared) -> Node $ Frame:
+fn scene(p: Props, a: Prepared) -> Child $ Drawing:
     launch := a.voice.cue("promise").start
     intro := progress(ms(100), ms(900), ease=.EaseOut)
     sweep := progress(ms(1000), ms(1800), ease=.EaseInOut)
     card_in := progress(launch, launch + ms(650), ease=.EaseOut)
-    background := Background::aurora(Size { width: 1080.0, height: 1920.0 }, .MidnightCyan, 7)
-    title := Title::neon(p.headline, 92.0, 880.0, 3, hex("#a5f3fc"))
-        .look(ink_reveal(intro, 11))
-        .look(light_sweep(sweep, 0.25))
-        .translate(100.0, 330.0)
-        .id("headline")
-    card := column(
-        [
-            text("YOUR NEXT CHAPTER", size=24.0, weight=700.0, color=hex("#67e8f9")),
-            text(p.tagline, size=54.0, weight=700.0, max_width=736.0, color=Color::white()),
-            text(
-                "Made with code. Ready for video.",
-                size=28.0,
-                max_width=736.0,
-                color=hex("#cbd5e1"),
-            ),
-        ],
-        gap=24.0,
-    )
-        .pad(52.0)
-        .background(hex("#111b38"), radius=36.0)
-        .center_in(880.0, 400.0)
-        .look(card_flip(card_in, .Left))
-        .translate(100.0, 1000.0)
-        .id("promise-card")
-    sparks := ParticleEffect::sparks(
-        launch + SPARK_DELAY,
-        SPARK_EMISSION,
-        SPARK_LIFE,
-        42,
-        .Subtle,
-        Point { x: 540.0, y: 1220.0 },
-        hex("#67e8f9"),
-    )
-        .id("sparks")
-    art := canvas(
-        1080.0,
-        1920.0,
-        [
-            background,
+    canvas(1080.0, 1920.0):
+        art := canvas(1080.0, 1920.0):
+            Background::aurora(Size { width: 1080.0, height: 1920.0 }, .MidnightCyan, 7)
             text("NIPPO / IDEAS IN MOTION", size=26.0, weight=700.0, color=hex("#a5b4fc"))
-                .translate(100.0, 190.0),
-            title,
-            card,
-            sparks,
-        ],
-    )
-        .look(film_finish(.CleanCinematic, 19))
-    canvas(
-        1080.0,
-        1920.0,
-        [
-            art,
-            captions(
-                a.voice.words,
-                CaptionStyle::social(),
-                Rect { x: 110.0, y: 1408.0, width: 860.0, height: 124.0 },
+                .translate(100.0, 190.0)
+            Title::neon(p.headline, 92.0, 880.0, 3, hex("#a5f3fc"))
+                .look(ink_reveal(intro, 11))
+                .look(light_sweep(sweep, 0.25))
+                .translate(100.0, 330.0)
+                .id("headline")
+            card := column(gap=24.0):
+                text("YOUR NEXT CHAPTER", size=24.0, weight=700.0, color=hex("#67e8f9"))
+                text(p.tagline, size=54.0, weight=700.0, max_width=736.0, color=Color::white())
+                text(
+                    "Made with code. Ready for video.",
+                    size=28.0,
+                    max_width=736.0,
+                    color=hex("#cbd5e1"),
+                )
+            card.pad(52.0)
+                .background(hex("#111b38"), radius=36.0)
+                .center_in(880.0, 400.0)
+                .look(card_flip(card_in, .Left))
+                .translate(100.0, 1000.0)
+                .id("promise-card")
+            ParticleEffect::sparks(
+                launch + SPARK_DELAY,
+                SPARK_EMISSION,
+                SPARK_LIFE,
+                42,
+                .Subtle,
+                Point { x: 540.0, y: 1220.0 },
+                hex("#67e8f9"),
             )
-                .id("captions"),
-        ],
-    )
+                .id("sparks")
+        art.look(film_finish(.CleanCinematic, 19))
+        captions(
+            a.voice.words,
+            CaptionStyle::social(),
+            Rect { x: 110.0, y: 1408.0, width: 860.0, height: 124.0 },
+        )
+            .id("captions")
 
 pub fn video(p: Props, a: Prepared) -> Video:
     rate := Rate::new(30, 1)

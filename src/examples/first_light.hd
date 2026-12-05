@@ -4,11 +4,11 @@
 ## No image effects: `src/examples/effects.hd` has those.
 
 use pkg.prelude.{
+    Child,
     Clip,
     Color,
+    Drawing,
     FontSet,
-    Frame,
-    Node,
     Rate,
     Target,
     Video,
@@ -34,65 +34,55 @@ AMBER := "#fbbf24"
 MUTED := "#94a3b8"
 
 ## Beat 1: the title, word by word, and a rule that draws on.
-fn title() -> Node $ Frame:
+fn title() -> Child $ Drawing:
     rule := progress(ms(600), ms(1400), ease=.EaseOut)
-    column(
-        [
-            text("First light for nippo", size=96.0, weight=800.0, color=Color::white())
-                .reveal_words(ms(100), ms(140), ms(360))
-                .style_words(.Last, color=.Some(hex(CYAN))),
-            rect(0.0, 0.0, 720.0 * rule, 6.0, hex(CYAN), radius=3.0),
-            text("clips, local time, words, echo", size=40.0, color=hex(MUTED))
-                .opacity(progress(ms(900), ms(1500))),
-        ],
-        gap=32.0,
-        align=.Center,
-    )
-        .center_in(1920.0, 1080.0)
+    heading := column(gap=32.0, align=.Center):
+        text("First light for nippo", size=96.0, weight=800.0, color=Color::white())
+            .reveal_words(ms(100), ms(140), ms(360))
+            .style_words(.Last, color=.Some(hex(CYAN)))
+        rect(0.0, 0.0, 720.0 * rule, 6.0, hex(CYAN), radius=3.0)
+        text("clips, local time, words, echo", size=40.0, color=hex(MUTED))
+            .opacity(progress(ms(900), ms(1500)))
+    heading.center_in(1920.0, 1080.0)
 
 ## A row of squares rising one after another: the motion the next beats reuse.
-fn wave() -> Node $ Frame:
-    let mut squares: List[Node] = []
-    for i in 0..6:
-        start := ms(150) * i64(i)
-        lift := progress(start, start + ms(600), ease=.EaseInOut)
-        fall := progress(start + ms(700), start + ms(1300), ease=.EaseInOut)
-        y := 240.0 * (lift - fall)
-        squares.push(rect(f64(i) * 140.0, 260.0 - y, 100.0, 100.0, hex(AMBER), radius=18.0))
-    canvas(820.0, 360.0, squares)
+fn wave() -> Child $ Drawing:
+    canvas(820.0, 360.0):
+        for i in 0..6:
+            start := ms(150) * i64(i)
+            lift := progress(start, start + ms(600), ease=.EaseInOut)
+            fall := progress(start + ms(700), start + ms(1300), ease=.EaseInOut)
+            y := 240.0 * (lift - fall)
+            rect(f64(i) * 140.0, 260.0 - y, 100.0, 100.0, hex(AMBER), radius=18.0)
 
-fn labelled(label: string, body: Node) -> Node:
-    column(
-        [text(label, size=48.0, weight=700.0, color=Color::white()), body],
-        gap=40.0,
-        align=.Center,
-    )
-        .center_in(1920.0, 1080.0)
+fn labelled(label: string, body: fn() -> void $ Drawing) -> Child $ Drawing:
+    shown := column(gap=40.0, align=.Center):
+        text(label, size=48.0, weight=700.0, color=Color::white())
+        body()
+    shown.center_in(1920.0, 1080.0)
 
 pub fn video() -> Video:
     rate := Rate::new(30, 1)
-    motion := Clip::from_view(ms(2200), wave)
+    motion := Clip::from_view(ms(2200), fn(): wave())
     # Beat 2: the wave with four fading copies trailing behind it.
     echoed := motion.echo(4, ms(60), 0.55)
-    trail := Clip::from_view(
-        ms(2400),
-        fn() -> Node $ Frame: labelled("echo: four delayed samples", echoed.show())
+    trail := Clip::from_view(ms(2400), fn():
+        labelled("echo: four delayed samples", fn(): echoed.show())
     )
     # Beat 3: the same wave at double speed, played twice.
     fast := motion.speed(2.0).loop_for(ms(2200))
-    quick := Clip::from_view(
-        ms(2400),
-        fn() -> Node $ Frame: labelled("speed 2x, looped", fast.show())
+    quick := Clip::from_view(ms(2400), fn():
+        labelled("speed 2x, looped", fn(): fast.show())
     )
     beats := series(
-        [Clip::from_view(sec(3), title), trail, quick],
+        [Clip::from_view(sec(3), fn(): title()), trail, quick],
         overlap=ms(400),
         transition=.Fade,
     )
     length := beats.duration
     bar := Clip::from_view(
         length,
-        fn() -> Node $ Frame:
+        fn():
             rect(0.0, 1068.0, 1920.0 * progress(Time::zero(), last_sample_time()), 12.0, hex(CYAN))
     )
     Video::new(Target::landscape_1080p(), rate, length, hex(INK), FontSet::bundled())

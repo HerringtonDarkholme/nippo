@@ -4,9 +4,10 @@
 
 use pkg.prelude.{
     Check,
+    Child,
     Color,
+    Drawing,
     FontSet,
-    Frame,
     Node,
     PrepareError,
     Rate,
@@ -27,7 +28,14 @@ pub struct Prepared:
     pub second: TextMorph
 
 fn line(words: string) -> Node:
-    text(words, size=84.0, weight=700.0, color=Color::white(), max_width=1500.0, align=.Center)
+    Node::text(
+        words,
+        size=84.0,
+        weight=700.0,
+        color=Color::white(),
+        max_width=1500.0,
+        align=.Center,
+    )
 
 pub fn prepare!() -> Result[Prepared, PrepareError] $ Shaper:
     a := line("Without a cache every request does the same work")
@@ -35,30 +43,18 @@ pub fn prepare!() -> Result[Prepared, PrepareError] $ Shaper:
     c := line("The work happens once and every request reuses it")
     .Ok(Prepared { first: prepare_text_morph!(a, b)?, second: prepare_text_morph!(b, c)? })
 
-fn scene(a: Prepared) -> Node $ Frame:
+fn scene(a: Prepared) -> Child $ Drawing:
     one := progress(ms(800), ms(2200), ease=.EaseInOut)
     two := progress(ms(3400), ms(4800), ease=.EaseInOut)
     # Each morph centers in its own width; for centered text the shared
     # middle sentence lands in the same place in both.
-    let (shown, width) = if two > 0.0:
-        (a.second.sample(two), a.second.width)
-    else:
-        (a.first.sample(one), a.first.width)
-    canvas(
-        1920.0,
-        1080.0,
-        [
-            text(
-                "Text morphs keep the words that stay",
-                size=40.0,
-                weight=600.0,
-                color=hex("#94a3b8"),
-            )
-                .center_in(1920.0, 100.0)
-                .translate(0.0, 120.0),
-            shown.translate((1920.0 - width) / 2.0, 420.0).id("sentence"),
-        ],
-    )
+    width := if two > 0.0: a.second.width else: a.first.width
+    canvas(1920.0, 1080.0):
+        text("Text morphs keep the words that stay", size=40.0, weight=600.0, color=hex("#94a3b8"))
+            .center_in(1920.0, 100.0)
+            .translate(0.0, 120.0)
+        shown := if two > 0.0: a.second.sample(two) else: a.first.sample(one)
+        shown.translate((1920.0 - width) / 2.0, 420.0).id("sentence")
 
 pub fn video(a: Prepared) -> Video:
     Video::new(

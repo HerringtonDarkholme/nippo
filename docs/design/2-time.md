@@ -24,7 +24,7 @@ Editorial intervals are half-open. An animation ending at the exclusive video du
 
 ## Clips
 
-A clip is data, not a closure of closures: a tree with a view function at each leaf, plus retime, look, echo, motion-blur and placement nodes. It can be inspected and cached by its structure. `clip.look(look)` applies a look to every sample.
+A clip is data, not a closure of closures: a tree with a view function at each leaf, plus retime, look, echo, motion-blur and placement nodes. It can be inspected and cached by its structure. `clip.look(look)` applies a look to every sample. `clip.look_over_time(fn(node) -> Node $ Frame)` does the same with the clip's clock, so a grade, camera move or beat hit can run over a whole sequence. It keeps the sequence's transition spans, so checks still see the transitions underneath.
 
 ## A Node cannot reconstruct its generating function
 
