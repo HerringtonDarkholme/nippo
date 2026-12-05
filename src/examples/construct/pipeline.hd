@@ -86,8 +86,10 @@ PROOF := 5600.0
 TYPED := 6100.0
 PLAY := 7500.0
 JUMP := 9500.0
-LEAVE := 11700.0
+# The slot ends at 12000; the scene plays on under the transition
+# into Scene 03 and holds, so nothing leaves on its own.
 SCENE := 12000.0
+LEAVE := SCENE + 600.0
 # Where the preview jumps, in seconds of its own time, one every 500 ms.
 JUMPS := [3.6, 0.8, 2.9, 1.5]
 
@@ -117,7 +119,7 @@ fn playhead(t: f64) -> (f64, bool):
 
 ## The code card and the preview playing what it draws.
 fn proof(a: Assets, t: f64) -> Child $ Build:
-    shown := kit.progress(t, PROOF, 500.0, kit.enter()) * (1.0 - kit.progress(t, LEAVE, 300.0, kit.exit()))
+    shown := kit.progress(t, PROOF, 500.0, kit.enter())
     rise := 24.0 * (1.0 - kit.progress(t, PROOF, 500.0, kit.enter()))
     let (at, jumping) = playhead(t)
     group:
@@ -475,9 +477,42 @@ fn labels(a: Assets, t: f64) -> Child $ Build:
             else:
                 add(label_node(STAGES[j], kit.white(), STAGE_X[j]).translate(0.0, lift).opacity(u))
 
+## What the corner label names, by scene time.
+pub fn features(a: Assets) -> List[kit.Feature]:
+    [
+        kit.Feature {
+            from: 0.0,
+            to: PROOF,
+            name: "ribbon",
+            call: "light.ribbons([Ribbon { … }])",
+            fact: "3 sheets of light, one draw",
+        },
+        kit.Feature {
+            from: 1200.0,
+            to: PROOF,
+            name: "dust",
+            call: "light.sparks(dust_data(a.dust, t, shown))",
+            fact: "${a.dust.len()} sparks, one draw",
+        },
+        kit.Feature {
+            from: PROOF,
+            to: JUMP,
+            name: "code",
+            call: "card.excerpt!(\"pipeline.hd\", \"orbit\")",
+            fact: "the card shows this file's own orbit",
+        },
+        kit.Feature {
+            from: JUMP,
+            to: LEAVE,
+            name: "random access",
+            call: "orbit(t)",
+            fact: "any frame, from its t alone",
+        },
+    ]
+
 pub fn view(a: Assets) -> Child $ Drawing:
     t := kit.ms_now()
-    gone := 1.0 - kit.progress(t, SCENE - 200.0, 200.0, kit.exit())
+    gone := 1.0
     shown := kit.progress(t, 0.0, 1200.0, kit.enter())
     group:
         kit.ink_ground()
