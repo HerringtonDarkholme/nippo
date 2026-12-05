@@ -1,13 +1,14 @@
-//! The native side of hd's `native.Shaper`, `native.Canvas` and
-//! `native.Encoder` traits: a thin binding of Parley, Vello and ffmpeg.
+//! The native side of hd's `native.Shaper`, `native.Gpu`, `native.Media`
+//! and `native.Output` traits: a thin binding of Parley, Vello and ffmpeg.
 //!
-//! It decides nothing. hd lays text out, builds every frame's display list,
-//! picks the encoder's arguments and writes every file the user names. This
-//! library shapes text, draws the display list hd encodes, and pipes pixels
-//! into ffmpeg.
+//! It decides nothing. hd lays text out, builds every frame's display
+//! program, and picks the encoder's arguments. This library shapes text,
+//! draws the program hd encodes, and pipes pixels into ffmpeg, which writes
+//! the file hd names.
 
 mod canvas;
 mod encoder;
+mod media;
 mod shaper;
 
 use std::collections::HashMap;
@@ -51,7 +52,7 @@ pub(crate) struct Pipe {
     /// The writer thread: false if ffmpeg stopped taking frames.
     pub writer: Option<JoinHandle<bool>>,
     pub file: std::path::PathBuf,
-    /// Input files hd handed over, removed with the output.
+    /// Input files hd handed over, removed when the encoder finishes.
     pub inputs: Vec<std::path::PathBuf>,
 }
 
@@ -88,8 +89,9 @@ pub(crate) unsafe fn release<T>(this: *mut c_void) {
 
 extern "C" {
     fn table_shaper() -> *const c_void;
-    fn table_canvas() -> *const c_void;
-    fn table_encoder() -> *const c_void;
+    fn table_gpu() -> *const c_void;
+    fn table_media() -> *const c_void;
+    fn table_output() -> *const c_void;
 }
 
 /// The entry symbols hd looks up: the tables the C shim builds.
@@ -99,11 +101,16 @@ pub extern "C" fn hd_motion_Shaper() -> *const c_void {
 }
 
 #[no_mangle]
-pub extern "C" fn hd_motion_Canvas() -> *const c_void {
-    unsafe { table_canvas() }
+pub extern "C" fn hd_motion_Gpu() -> *const c_void {
+    unsafe { table_gpu() }
 }
 
 #[no_mangle]
-pub extern "C" fn hd_motion_Encoder() -> *const c_void {
-    unsafe { table_encoder() }
+pub extern "C" fn hd_motion_Media() -> *const c_void {
+    unsafe { table_media() }
+}
+
+#[no_mangle]
+pub extern "C" fn hd_motion_Output() -> *const c_void {
+    unsafe { table_output() }
 }

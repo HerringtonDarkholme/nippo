@@ -1,5 +1,6 @@
-//! `native.Canvas`: decodes the display list hd encodes into a Vello scene,
-//! draws it on the GPU, and writes the pixels into the open encoder.
+//! `native.Gpu`: decodes the display program hd encodes into a Vello scene,
+//! draws it on the GPU, and writes the pixels into the open output.
+//! Offscreen passes for image effects come with issue #1.
 //!
 //! Drawing is pipelined: `draw` submits its frame and then reads back the
 //! frame before it, so the GPU draws one frame while hd builds the next.
@@ -9,6 +10,7 @@
 //! operations, each an opcode and its numbers.
 
 use std::ffi::c_void;
+use std::time::Instant;
 
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
 use vello::peniko::{Blob, Brush, Color, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix};
@@ -39,6 +41,9 @@ struct Target {
     pixels: Vec<u8>,
     /// The encoder session frames go to.
     session: i32,
+    /// Nanoseconds waiting for the GPU to finish frames, and for the encoder to take them.
+    gpu_wait: f64,
+    encoder_wait: f64,
 }
 
 struct Canvas {
@@ -47,11 +52,13 @@ struct Canvas {
     scene: Scene,
     /// Images hd loaded, by the ids `image` returned.
     images: Vec<ImageBrush>,
+    /// Nanoseconds spent inside `draw`, `repeat` and `flush`.
+    in_calls: f64,
 }
 
 #[no_mangle]
 pub extern "C" fn canvas_create() -> *mut c_void {
-    instance(Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new() })
+    instance(Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), in_calls: 0.0 })
 }
 
 #[no_mangle]
@@ -106,7 +113,20 @@ pub unsafe extern "C" fn canvas_open(this: *mut c_void, width: u32, height: u32,
     };
     let readback = [buffer(), buffer()];
     let pixels = Vec::with_capacity((width * height * 4) as usize);
-    canvas.target = Some(Target { width, height, texture, view, readback, next: 0, pending: None, padded_row, pixels, session });
+    canvas.target = Some(Target {
+        width,
+        height,
+        texture,
+        view,
+        readback,
+        next: 0,
+        pending: None,
+        padded_row,
+        pixels,
+        session,
+        gpu_wait: 0.0,
+        encoder_wait: 0.0,
+    });
     OK
 }
 
@@ -245,14 +265,20 @@ fn decode(scene: &mut Scene, list: &[f32], full: Rect, shared: &Shared, images: 
 }
 
 /// Queues one frame of pixels for the writer thread of encoder `session`.
-fn send(session: i32, pixels: &[u8]) -> i32 {
-    let shared = shared();
-    let Some(pipe) = shared.sessions.get(&session) else { return NOT_OPEN };
-    let Some(frames) = pipe.frames.as_ref() else { return NOT_OPEN };
-    let mut buffer = pipe.spare.try_recv().unwrap_or_default();
+/// The shared lock is released before the send, which may wait for ffmpeg.
+fn send(session: i32, pixels: &[u8], waited: &mut f64) -> i32 {
+    let (frames, mut buffer) = {
+        let shared = shared();
+        let Some(pipe) = shared.sessions.get(&session) else { return NOT_OPEN };
+        let Some(frames) = pipe.frames.as_ref() else { return NOT_OPEN };
+        (frames.clone(), pipe.spare.try_recv().unwrap_or_default())
+    };
     buffer.clear();
     buffer.extend_from_slice(pixels);
-    if frames.send(buffer).is_err() { ENCODER_FAILED } else { OK }
+    let started = Instant::now();
+    let sent = frames.send(buffer);
+    *waited += started.elapsed().as_nanos() as f64;
+    if sent.is_err() { ENCODER_FAILED } else { OK }
 }
 
 /// Waits for the pending frame, if any, copies its pixels out, and hands
@@ -260,7 +286,10 @@ fn send(session: i32, pixels: &[u8]) -> i32 {
 fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
     let Some((slot, submission)) = target.pending.take() else { return OK };
     let wait = wgpu::PollType::Wait { submission_index: Some(submission), timeout: None };
-    if gpu.device.poll(wait).is_err() {
+    let started = Instant::now();
+    let polled = gpu.device.poll(wait);
+    target.gpu_wait += started.elapsed().as_nanos() as f64;
+    if polled.is_err() {
         return GPU_FAILED;
     }
     let buffer = &target.readback[slot];
@@ -272,12 +301,22 @@ fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
         }
     }
     buffer.unmap();
-    send(target.session, &target.pixels)
+    let mut waited = 0.0;
+    let code = send(target.session, &target.pixels, &mut waited);
+    target.encoder_wait += waited;
+    code
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_draw(this: *mut c_void, list: *const f32, list_len: usize) -> i32 {
+    let started = Instant::now();
     let canvas = &mut *(this as *mut Canvas);
+    let code = draw(canvas, list, list_len);
+    canvas.in_calls += started.elapsed().as_nanos() as f64;
+    code
+}
+
+unsafe fn draw(canvas: &mut Canvas, list: *const f32, list_len: usize) -> i32 {
     let (Some(gpu), Some(target)) = (canvas.gpu.as_mut(), canvas.target.as_mut()) else { return NOT_OPEN };
     let full = Rect::new(0.0, 0.0, target.width as f64, target.height as f64);
     let background = {
@@ -312,23 +351,59 @@ pub unsafe extern "C" fn canvas_draw(this: *mut c_void, list: *const f32, list_l
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_repeat(this: *mut c_void) -> i32 {
+    let started = Instant::now();
     let canvas = &mut *(this as *mut Canvas);
+    let code = repeat(canvas);
+    canvas.in_calls += started.elapsed().as_nanos() as f64;
+    code
+}
+
+fn repeat(canvas: &mut Canvas) -> i32 {
     let (Some(gpu), Some(target)) = (canvas.gpu.as_ref(), canvas.target.as_mut()) else { return NOT_OPEN };
     // The frame to repeat may still be on the GPU: read it back first.
     let code = read_back(gpu, target);
     if code != OK {
         return code;
     }
-    if target.pixels.is_empty() { NOT_OPEN } else { send(target.session, &target.pixels) }
+    if target.pixels.is_empty() {
+        return NOT_OPEN;
+    }
+    let mut waited = 0.0;
+    let code = send(target.session, &target.pixels, &mut waited);
+    target.encoder_wait += waited;
+    code
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_flush(this: *mut c_void) -> i32 {
+    let started = Instant::now();
     let canvas = &mut *(this as *mut Canvas);
-    match (canvas.gpu.as_ref(), canvas.target.as_mut()) {
+    let code = match (canvas.gpu.as_ref(), canvas.target.as_mut()) {
         (Some(gpu), Some(target)) => read_back(gpu, target),
         _ => NOT_OPEN,
+    };
+    canvas.in_calls += started.elapsed().as_nanos() as f64;
+    code
+}
+
+/// Writes nanoseconds spent inside draw/repeat/flush, waiting for the GPU,
+/// and waiting for the encoder, then resets them.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_timings(this: *mut c_void, out: *mut f64, out_len: usize) -> i32 {
+    let canvas = &mut *(this as *mut Canvas);
+    if out.is_null() || out_len < 3 {
+        return BAD_INPUT;
     }
+    let out = std::slice::from_raw_parts_mut(out, out_len);
+    out[0] = canvas.in_calls;
+    canvas.in_calls = 0.0;
+    if let Some(target) = canvas.target.as_mut() {
+        out[1] = target.gpu_wait;
+        out[2] = target.encoder_wait;
+        target.gpu_wait = 0.0;
+        target.encoder_wait = 0.0;
+    }
+    OK
 }
 
 /// Decodes a PNG or JPEG; writes its width and height into `size` and

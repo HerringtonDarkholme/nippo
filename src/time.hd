@@ -1,5 +1,5 @@
-## Time: exact instants and spans, frame rates, the local `Frame` a view
-## receives, easing, and maps from one clock to another.
+## Time: exact instants and spans, frame rates, the `Frame` a view samples,
+## easing, and maps from one clock to another.
 ##
 ## `Time` counts flicks, 1/705,600,000 of a second. Every common video rate
 ## (24, 25, 30, 48, 50, 60, 120, and 24000/1001, 30000/1001, 60000/1001) and
@@ -23,11 +23,16 @@ pub fn ms(n: i64) -> Time:
 pub fn sec(n: i64) -> Time:
     Time { flicks: n * FLICKS_PER_SECOND }
 
+## `a / b`, rounding toward negative infinity.
+fn floor_div(a: i64, b: i64) -> i64:
+    q := a / b
+    if (a % b != 0) && ((a < 0) != (b < 0)): q - 1 else: q
+
 impl Time:
     pub fn zero() -> Time:
         Time { flicks: 0 }
     pub fn from_seconds(seconds: f64) -> Time:
-        panic("todo")
+        Time { flicks: i64((seconds * f64(FLICKS_PER_SECOND)).round()) }
     pub fn seconds(&self) -> f64:
         f64(self.flicks) / f64(FLICKS_PER_SECOND)
     pub fn max(self, other: Time) -> Time:
@@ -36,10 +41,10 @@ impl Time:
         (if self <= other: self else: other)
     ## Rounds up to the next boundary of `rate`'s frame grid.
     pub fn ceil_to_frame(self, rate: Rate) -> Time:
-        panic("todo")
+        rate.at(rate.frames_in(self))
     ## The index of the frame at this time on `rate`'s grid, rounding down.
     pub fn frame_index(self, rate: Rate) -> i64:
-        panic("todo")
+        floor_div(self.flicks * rate.num, FLICKS_PER_SECOND * rate.den)
 
 impl Add for Time:
     type Out = Time
@@ -66,7 +71,7 @@ impl Mul[i64] for Time:
 impl Mul[f64] for Time:
     type Out = Time
     fn mul(self, rhs: f64) -> Time:
-        panic("todo")
+        Time { flicks: i64((f64(self.flicks) * rhs).round()) }
 
 ## Frames per second as a ratio: `Rate::new(30000, 1001)` is 29.97.
 @derive(Eq, Hash, Debug)
@@ -81,13 +86,16 @@ impl Rate:
         Rate { num, den }
     ## The length of one frame.
     pub fn frame(&self) -> Time:
-        panic("todo")
+        self.at(1)
     ## The start of frame `index`.
     pub fn at(&self, index: i64) -> Time:
-        panic("todo")
+        Time { flicks: floor_div(index * FLICKS_PER_SECOND * self.den, self.num) }
     ## How many frames cover `duration`, rounding up.
     pub fn frames_in(&self, duration: Time) -> i64:
-        panic("todo")
+        whole := FLICKS_PER_SECOND * self.den
+        -floor_div(-duration.flicks * self.num, whole)
+    pub fn per_second(&self) -> f64:
+        f64(self.num) / f64(self.den)
 
 ## A half-open interval of time, `[start, end)`.
 @derive(Eq, Hash, Debug)
@@ -106,7 +114,12 @@ impl Span:
         t >= self.start && t < self.end
     ## Where `t` is through the span, 0 to 1, clamped outside it.
     pub fn progress(&self, t: Time) -> f64:
-        panic("todo")
+        if self.end <= self.start:
+            return (if t >= self.end: 1.0 else: 0.0)
+        clamp01(f64(t.flicks - self.start.flicks) / f64(self.end.flicks - self.start.flicks))
+
+fn clamp01(u: f64) -> f64:
+    u.max(0.0).min(1.0)
 
 ## How a value moves from 0 to 1.
 @derive(Eq, Debug)
@@ -125,7 +138,39 @@ impl Ease:
         .Bezier(x1, y1, x2, y2)
     ## The eased value of `u`, which is clamped to 0..1 first.
     pub fn apply(&self, u: f64) -> f64:
-        panic("todo")
+        t := clamp01(u)
+        match *self:
+            .Linear => t
+            .EaseIn => t * t * t
+            .EaseOut =>
+                r := 1.0 - t
+                1.0 - r * r * r
+            .EaseInOut =>
+                if t < 0.5:
+                    4.0 * t * t * t
+                else:
+                    r := -2.0 * t + 2.0
+                    1.0 - r * r * r / 2.0
+            .Bezier(x1, y1, x2, y2) => bezier_at(x1, y1, x2, y2, t)
+            .Step =>
+                (if t >= 1.0: 1.0 else: 0.0)
+
+## One coordinate of a cubic Bézier from 0 to 1 with control values a, b.
+fn cubic(a: f64, b: f64, s: f64) -> f64:
+    r := 1.0 - s
+    3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
+
+## y where x is `x`, found by bisection on the curve's parameter.
+fn bezier_at(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64:
+    let low = 0.0
+    let high = 1.0
+    for _ in 0..40:
+        mid := (low + high) / 2.0
+        if cubic(x1, x2, mid) < x:
+            low = mid
+        else:
+            high = mid
+    cubic(y1, y2, (low + high) / 2.0)
 
 ## The sample a view is drawing, as a requirement: a view or builder that
 ## animates has `$ Frame` in its row and reads `now()` or `progress(...)`.
@@ -168,16 +213,21 @@ pub fn now() -> Time $ Frame:
 pub fn progress(start: Time, end: Time, ease: Ease = .Linear) -> f64 $ Frame:
     require("progress needs start < end"):
         start < end
-    panic("todo")
+    ease.apply(Span { start, end }.progress(now()))
 
 ## The declared length of the clip being drawn, when it has one.
 pub fn clip_length() -> Time? $ Frame:
     $.use(Frame).sample().length
 
 ## The last sample on a uniform local grid: where a progress bar should
-## reach 1. Panics when the grid isn't uniform.
+## reach 1. Panics when the grid or the length isn't known.
 pub fn last_sample_time() -> Time $ Frame:
-    panic("todo")
+    sample := $.use(Frame).sample()
+    let .Some(grid) = sample.grid else:
+        panic("last_sample_time needs a uniform grid")
+    let .Some(length) = sample.length else:
+        panic("last_sample_time needs a clip length")
+    grid.at(grid.frames_in(length) - 1)
 
 ## The output frame being drawn, for reports and diagnostics.
 pub fn output_index() -> i64 $ Frame:
@@ -214,9 +264,96 @@ pub struct RampPoint:
 
 impl TimeMap:
     pub fn source(&self, destination: Time) -> Time:
-        panic("todo")
+        match *self:
+            .Identity => destination
+            .Offset(from) => from + destination
+            .Speed(factor) => destination * factor
+            .Ramp(_) => panic("todo: speed ramps")
+            .Reverse(from) => from - destination
+            .Freeze(at) => at
+            .Loop(period) =>
+                Time {
+                    flicks: destination.flicks
+                    - period.flicks * floor_div(destination.flicks, period.flicks),
+                }
+            .PingPong(period) =>
+                cycle := Time { flicks: period.flicks * 2 }
+                within := TimeMap.Loop(cycle).source(destination)
+                if within < period: within else: cycle - within
+            .Then(first, then) => then.source(first.source(destination))
     ## True when each source time appears at most once, so cues map back.
     pub fn invertible(&self) -> bool:
-        panic("todo")
+        match *self:
+            .Freeze(_) => false
+            .Loop(_) => false
+            .PingPong(_) => false
+            .Then(first, then) => first.invertible() && then.invertible()
+            _ => true
     pub fn then(self, next: TimeMap) -> TimeMap:
         .Then(box(self), box(next))
+
+tests:
+    it("puts every 30 fps frame on a whole flick"):
+        rate := Rate::new(30, 1)
+        assert_equal(rate.frame(), Time { flicks: 23520000 })
+        assert_equal(rate.at(30), sec(1))
+        assert_equal(Rate::new(30000, 1001).at(30000), sec(1001))
+
+    it("counts frames that cover a duration, rounding up"):
+        rate := Rate::new(30, 1)
+        assert_equal(rate.frames_in(sec(1)), 30)
+        assert_equal(rate.frames_in(sec(1) + Time { flicks: 1 }), 31)
+        assert_equal(rate.frames_in(Time::zero()), 0)
+        assert_equal((ms(1010)).ceil_to_frame(rate), rate.at(31))
+
+    it("finds the frame a time falls in"):
+        rate := Rate::new(24, 1)
+        assert_equal(ms(999).frame_index(rate), 23)
+        assert_equal(sec(1).frame_index(rate), 24)
+        assert_equal((-ms(1)).frame_index(rate), -1)
+
+    it("eases from 0 to 1"):
+        for ease in [
+            Ease.Linear,
+            Ease.EaseIn,
+            Ease.EaseOut,
+            Ease.EaseInOut,
+            Ease::bezier(0.3, 0.0, 0.2, 1.0),
+        ]:
+            assert(ease.apply(0.0).abs() < 1e-9)
+            assert((ease.apply(1.0) - 1.0).abs() < 1e-9)
+            assert(ease.apply(-3.0).abs() < 1e-9)
+
+    it("reads progress from the installed frame"):
+        $.with(Frame=box(Sample { local: ms(150), length: .None, grid: .None, output_index: 0 })):
+            assert_equal(progress(ms(100), ms(200)), 0.5)
+            assert_equal(progress(ms(200), ms(300)), 0.0)
+            assert_equal(now(), ms(150))
+
+    it("lets an inner frame shadow an outer one"):
+        $.with(Frame=box(Sample { local: sec(5), length: .None, grid: .None, output_index: 7 })):
+            $.with(
+                Frame=box(Sample { local: sec(1), length: .None, grid: .None, output_index: 7 }),
+            ):
+                assert_equal(now(), sec(1))
+            assert_equal(now(), sec(5))
+
+    it("targets the last sample of a uniform grid"):
+        rate := Rate::new(30, 1)
+        $.with(
+            Frame=box(
+                Sample {
+                    local: Time::zero(),
+                    length: .Some(sec(1)),
+                    grid: .Some(rate),
+                    output_index: 0,
+                },
+            ),
+        ):
+            assert_equal(last_sample_time(), rate.at(29))
+
+    it("maps loops and ping-pongs into the source period"):
+        assert_equal(TimeMap.Loop(sec(2)).source(sec(5)), sec(1))
+        assert_equal(TimeMap.PingPong(sec(2)).source(sec(3)), sec(1))
+        assert_equal(TimeMap.Speed(2.0).then(.Offset(sec(1))).source(sec(2)), sec(5))
+        assert(!TimeMap.Freeze(sec(1)).invertible())

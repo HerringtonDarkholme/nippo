@@ -1,0 +1,300 @@
+## Text layout in hd: the native shaper gives one line of positioned glyphs,
+## and this module wraps, aligns and places them, word by word when a
+## treatment needs words. A text node's box starts at (0, 0).
+
+use pkg.geom.{Affine, Point, Rect}
+use pkg.layout.Align
+use pkg.node.{Select, TextNode, TextTreatment}
+use pkg.style.Color
+use pkg.time.Span
+
+## One shaped glyph. `offset` is the byte in the text it came from.
+@derive(Eq, Debug)
+pub struct Glyph:
+    pub font: u32
+    pub id: u32
+    pub x: f64
+    pub y: f64
+    pub advance: f64
+    pub offset: usize
+
+## A line of text as the shaper set it, unbroken.
+@derive(Eq, Debug)
+pub struct Shaped:
+    pub ascent: f64
+    pub descent: f64
+    pub width: f64
+    pub glyphs: List[Glyph] = []
+
+## Reads what the native shaper wrote: `ascent, descent, width`, then six numbers a glyph.
+pub fn decode(out: &List[f32], count: usize) -> Shaped:
+    glyphs := [for i in 0..count => Glyph {
+        font: u32(out[3 + i * 6]),
+        id: u32(out[4 + i * 6]),
+        x: f64(out[5 + i * 6]),
+        y: f64(out[6 + i * 6]),
+        advance: f64(out[7 + i * 6]),
+        offset: usize(out[8 + i * 6]),
+    }]
+    Shaped { ascent: f64(out[0]), descent: f64(out[1]), width: f64(out[2]), glyphs }
+
+## Glyphs drawn together: one font, one color, one transform. `glyphs`
+## holds `[glyph, x, y]` triples.
+@derive(Eq, Debug)
+pub struct Run:
+    pub font: u32
+    pub color: Color
+    pub transform: Affine
+    pub glyphs: List[f32] = []
+
+LINE_SPACING := 1.2
+
+fn fraction(align: Align) -> f64:
+    match align:
+        .Start => 0.0
+        .Center => 0.5
+        .End => 1.0
+
+## Splits shaped glyphs into lines no wider than `max_width`, breaking after spaces.
+## Each line is the range of glyphs it holds.
+pub fn break_lines(shaped: &Shaped, content: string, max_width: f64) -> List[(usize, usize)]:
+    count := shaped.glyphs.len()
+    if max_width <= 0.0 || count == 0:
+        return [(0, count)]
+    bytes := content.to_utf8()
+    let mut lines: List[(usize, usize)] = []
+    let start = 0
+    let last_space: usize? = .None
+    for i in 0..count:
+        g := shaped.glyphs[i]
+        if g.offset < bytes.len() && bytes[g.offset] == 32u8:
+            last_space = .Some(i)
+        overflow := g.x + g.advance - shaped.glyphs[start].x > max_width
+        if overflow && i > start:
+            match last_space:
+                .Some(space) if space >= start =>
+                    lines.push((start, space))
+                    start = space + 1
+                _ =>
+                    lines.push((start, i))
+                    start = i
+            last_space = .None
+    lines.push((start, count))
+    lines
+
+## A line: its glyphs, and its width without trailing spaces.
+struct Line:
+    first: usize
+    last: usize
+    width: f64
+
+fn lines(shaped: &Shaped, text: &TextNode) -> List[Line]:
+    bytes := text.content.to_utf8()
+    let mut out: List[Line] = []
+    for (first, last) in break_lines(shaped, text.content, text.max_width):
+        if first >= last:
+            continue
+        let visible_end = last
+        while visible_end > first + 1 && bytes[shaped.glyphs[visible_end - 1].offset] == 32u8:
+            visible_end -= 1
+        end := shaped.glyphs[visible_end - 1]
+        out.push(Line { first, last, width: end.x + end.advance - shaped.glyphs[first].x })
+    out
+
+fn line_height(shaped: &Shaped) -> f64:
+    (shaped.ascent + shaped.descent) * LINE_SPACING
+
+## How many lines the text takes: for `max_lines` checks.
+pub fn line_count(shaped: &Shaped, text: &TextNode) -> usize:
+    lines(shaped, text).len()
+
+## The box a text takes, from (0, 0). Word treatments never change it.
+pub fn extent(shaped: &Shaped, text: &TextNode) -> Rect:
+    placed := lines(shaped, text)
+    if placed.is_empty():
+        return Rect {}
+    let widest = 0.0
+    for line in placed:
+        widest = widest.max(line.width)
+    count := placed.len()
+    Rect {
+        width: widest,
+        height: line_height(shaped) * f64(count - 1) + shaped.ascent + shaped.descent,
+    }
+
+## The byte ranges of the words of `content`, split at whitespace.
+pub fn word_spans(content: string) -> List[(usize, usize)]:
+    bytes := content.to_utf8()
+    let mut out: List[(usize, usize)] = []
+    let start: usize? = .None
+    for i in 0..bytes.len():
+        space := bytes[i] == 32u8 || bytes[i] == 10u8 || bytes[i] == 9u8
+        match start:
+            .Some(s) if space =>
+                out.push((s, i))
+                start = .None
+            .None if !space => start = .Some(i)
+            _ => pass
+    match start:
+        .Some(s) => out.push((s, bytes.len()))
+        .None => pass
+    out
+
+## The word a byte belongs to, if any.
+fn word_of(spans: &List[(usize, usize)], offset: usize) -> usize?:
+    for (i, span) in spans.iter().enumerate():
+        if offset >= span._0 && offset < span._1:
+            return .Some(i)
+    .None
+
+## How one word is drawn after layout.
+struct Look:
+    opacity: f64 = 1.0
+    rise: f64 = 0.0
+    scale: f64 = 1.0
+    color: Color?
+
+fn selected(
+    select: &Select,
+    index: usize,
+    count: usize,
+    word: string,
+    span: (usize, usize),
+) -> bool:
+    match *select:
+        .All => true
+        .First => index == 0
+        .Last => index + 1 == count
+        .Index(i) => i == index
+        .Word(w) => w == word
+        .Source(start, end) => span._0 < end && span._1 > start
+
+fn look(text: &TextNode, index: usize, count: usize, word: string, span: (usize, usize)) -> Look:
+    let mut out = Look { color: .None }
+    for treatment in text.treatments:
+        match treatment:
+            .RevealWords(time, start, stagger, fade, rise) =>
+                begins := start + stagger * i64(index)
+                u := Span { start: begins, end: begins + fade }.progress(time)
+                out.opacity *= u
+                out.rise += rise * (1.0 - u)
+            .StyleWords(select, scale, color, opacity) =>
+                if selected(&select, index, count, word, span):
+                    out.scale *= scale
+                    out.opacity *= opacity
+                    match color:
+                        .Some(c) => out.color = .Some(c)
+                        .None => pass
+    out
+
+## Places the text's glyphs in its own coordinates: the runs to draw.
+pub fn place(shaped: &Shaped, text: &TextNode) -> List[Run]:
+    placed := lines(shaped, text)
+    area := extent(shaped, text)
+    words := word_spans(text.content)
+    by_word := !text.treatments.is_empty()
+    let mut runs: List[Run] = []
+    # Each glyph's position, then its word, so a word can be scaled about its center.
+    let mut xs: List[f64] = [for _ in 0..shaped.glyphs.len() => 0.0]
+    let mut ys: List[f64] = [for _ in 0..shaped.glyphs.len() => 0.0]
+    for (number, line) in placed.iter().enumerate():
+        origin := shaped.glyphs[line.first].x
+        left := (area.width - line.width) * fraction(text.align)
+        baseline := shaped.ascent + line_height(shaped) * f64(number)
+        for i in line.first..line.last:
+            xs[i] = left + shaped.glyphs[i].x - origin
+            ys[i] = baseline + shaped.glyphs[i].y
+    bytes := text.content.to_utf8()
+    for line in placed:
+        for i in line.first..line.last:
+            g := shaped.glyphs[i]
+            let color = text.color
+            let transform = Affine::identity()
+            if by_word:
+                match word_of(&words, g.offset):
+                    .Some(w) =>
+                        span := words[w]
+                        word := string::from_utf8(bytes.slice(span._0, span._1)).unwrap_or("")
+                        styled := look(text, w, words.len(), word, span)
+                        if styled.opacity <= 0.0:
+                            continue
+                        color = styled.color.unwrap_or(text.color)
+                        color = color.fade(color.a * styled.opacity)
+                        center := word_center(shaped, &xs, &ys, line, span)
+                        transform = Affine::translate(0.0, styled.rise)
+                            .then(Affine::about(Affine::scale(styled.scale, styled.scale), center))
+                    .None => pass
+            last := runs.len()
+            if (
+                last == 0
+                || runs[last - 1].font != g.font
+                || runs[last - 1].color != color
+                || runs[last - 1].transform != transform
+            ):
+                runs.push(Run { font: g.font, color, transform })
+            at := runs.len() - 1
+            runs[at].glyphs.extend([f32(g.id), f32(xs[i]), f32(ys[i])])
+    runs
+
+## The center of the word covering `span` on `line`.
+fn word_center(
+    shaped: &Shaped,
+    xs: &List[f64],
+    ys: &List[f64],
+    line: Line,
+    span: (usize, usize),
+) -> Point:
+    let low = 1.0e18
+    let high = -1.0e18
+    let baseline = 0.0
+    for i in line.first..line.last:
+        g := shaped.glyphs[i]
+        if g.offset >= span._0 && g.offset < span._1:
+            low = low.min(xs[i])
+            high = high.max(xs[i] + g.advance)
+            baseline = ys[i]
+    Point { x: (low + high) / 2.0, y: baseline - (shaped.ascent - shaped.descent) / 2.0 }
+
+tests:
+    use pkg.time.ms
+
+    # "ab cd": five glyphs, each 10 wide, one a byte.
+    fn sample() -> Shaped:
+        Shaped {
+            ascent: 8.0,
+            descent: 2.0,
+            width: 50.0,
+            glyphs: [for i in 0..5 => Glyph {
+                font: 0,
+                id: u32(i),
+                x: f64(i) * 10.0,
+                y: 0.0,
+                advance: 10.0,
+                offset: i,
+            }],
+        }
+
+    it("keeps one line when nothing limits the width"):
+        assert_equal(break_lines(&sample(), "ab cd", 0.0), [(0, 5)])
+
+    it("breaks after the space"):
+        assert_equal(break_lines(&sample(), "ab cd", 30.0), [(0, 2), (3, 5)])
+
+    it("finds words"):
+        assert_equal(word_spans(" ab  cd "), [(1, 3), (5, 7)])
+
+    it("draws text in one run without treatments"):
+        runs := place(&sample(), &TextNode { content: "ab cd" })
+        assert_equal(runs.len(), 1)
+        assert_equal(runs[0].glyphs.len(), 15)
+
+    it("reveals words one after another without moving the box"):
+        text := TextNode {
+            content: "ab cd",
+            treatments: [.RevealWords(ms(100), ms(0), ms(100), ms(100), 20.0)],
+        }
+        runs := place(&sample(), &text)
+        # At 100 ms the first word is fully in; the second has just begun.
+        assert_equal(runs.len(), 1)
+        assert_equal(runs[0].transform, Affine::identity())
+        assert_equal(extent(&sample(), &text), extent(&sample(), &TextNode { content: "ab cd" }))

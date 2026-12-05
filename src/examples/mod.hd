@@ -1,6 +1,7 @@
 ## The example projects, by name: the CLI's registry.
 
 use pkg.examples.data_story
+use pkg.examples.first_light
 use pkg.examples.explainer
 use pkg.examples.social
 use pkg.examples.walkthrough
@@ -9,10 +10,21 @@ use pkg.examples.explainer.{Props as ExplainerProps}
 use pkg.examples.social.{Props as SocialProps}
 use pkg.examples.walkthrough.{Props as WalkthroughProps}
 use pkg.prepare.{PrepareError, Reading, Speaking}
+use pkg.time.sec
 use pkg.video.{Project, Video}
 
 pub fn projects() -> List[Project]:
     [
+        Project {
+            name: "first-light",
+            about: "the smallest video through the whole path",
+            build: build_first_light,
+        },
+        Project {
+            name: "first-light-44s",
+            about: "first-light looped to 44 s, for timing",
+            build: build_first_light_long,
+        },
         Project {
             name: "explainer",
             about: "a narrated cache explainer, one clip per cue",
@@ -33,6 +45,14 @@ pub fn projects() -> List[Project]:
 
 pub fn find(name: string) -> Project?:
     projects().find(fn(p): p.name == name)
+
+fn build_first_light!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    .Ok([first_light.video()])
+
+fn build_first_light_long!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    one := first_light.video()
+    length := sec(44)
+    .Ok([Video { ...one, duration: length, picture: one.picture.loop_for(length) }])
 
 fn build_explainer!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
     props := ExplainerProps {}

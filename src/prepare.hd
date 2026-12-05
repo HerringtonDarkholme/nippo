@@ -85,7 +85,8 @@ pub struct FontFace:
 
 impl FontSet:
     pub fn bundled() -> FontSet:
-        panic("todo")
+        # Until the pinned manifest exists, text uses the system's fonts.
+        FontSet { faces: [] }
 
 ## The bytes of every face, checked against their hashes.
 pub fn load_fonts!(fonts: FontSet) -> Result[List[List[u8]], PrepareError] $ Reading:

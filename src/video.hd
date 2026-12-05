@@ -28,10 +28,21 @@ impl Target:
         Target { width, height, safe_area: Rect { width, height } }
     ## The same target with its safe area `margin` in from every edge.
     pub fn inset(self, margin: f64) -> Target:
-        panic("todo")
+        area := Rect {
+            x: margin,
+            y: margin,
+            width: self.width - 2.0 * margin,
+            height: self.height - 2.0 * margin,
+        }
+        Target { ...self, safe_area: area }
     ## The same target with a versioned social-app safe area (captions, buttons).
+    ## Version 1: 6% at the sides and top, 20% at the bottom for app overlays.
     pub fn safe_social(self) -> Target:
-        panic("todo")
+        x := self.width * 0.06
+        top := self.height * 0.06
+        bottom := self.height * 0.20
+        area := Rect { x, y: top, width: self.width - 2.0 * x, height: self.height - top - bottom }
+        Target { ...self, safe_area: area }
     ## The safe area.
     pub fn safe(&self) -> Rect:
         self.safe_area
@@ -103,6 +114,9 @@ impl Check:
     pub fn same_result_for_shuffled_frames() -> Check:
         .SameResultForShuffledFrames
 
+fn nothing() -> Node $ Frame:
+    Node.Empty
+
 ## Everything the runner needs to deliver a movie.
 pub struct Video:
     pub target: Target
@@ -124,15 +138,22 @@ impl Video:
         background: Color,
         fonts: FontSet,
     ) -> Video:
-        panic("todo")
+        Video {
+            target,
+            rate,
+            duration,
+            background,
+            fonts,
+            picture: Clip::from_view(duration, nothing),
+        }
     ## The whole picture as one view over the video's duration.
     pub fn scene(self, view: fn() -> Node $ Frame) -> Video:
-        panic("todo")
+        Video { ...self, picture: Clip::from_view(self.duration, view) }
     ## The picture as a composed clip; the video's duration must cover it.
     pub fn picture(self, clip: Clip) -> Video:
         Video { ...self, picture: clip }
     pub fn audio(self, track: AudioClip) -> Video:
-        panic("todo")
+        Video { ...self, audio: [self.audio..., track] }
     pub fn markers(self, markers: List[Marker]) -> Video:
         Video { ...self, markers }
     pub fn color(self, pipeline: ColorPipeline) -> Video:

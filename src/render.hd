@@ -1,22 +1,30 @@
 ## The runner: samples a video's picture, resolves each frame, draws it on
-## the GPU and encodes it, with the audio mix. Also stills, contact sheets
-## and short interval renders for review.
+## the GPU and encodes it, with the audio mix. Also stills, contact sheets,
+## short intervals for review, and a build-only benchmark.
 
-use pkg.native.Shaper
+use std.time.{Clock, Instant, elapsed, monotonic}
 use pkg.check.Finding
-use pkg.native.{Gpu, Output}
-use pkg.time.{Span, Time}
-use pkg.video.Video
+use pkg.display.{Program, encode}
+use pkg.geom.Affine
+use pkg.native.{Gpu, Output, Shaper, describe}
+use pkg.node.{Node, canvas, group, rect, text}
+use pkg.resolve.{ResolveError, Resolver}
+use pkg.style.{Color, hex}
+use pkg.time.{Frame, Rate, Span, Time}
+use pkg.video.{Target, Video}
 
 @error
 @derive(Eq, Debug)
 pub enum RenderError:
     @error("checks failed: $count findings")
     Checks(count: usize)
-    @error("the GPU failed: $reason")
-    Gpu(reason: string)
-    @error("the encoder failed: $reason")
-    Output(reason: string)
+    @error("at ${seconds} s: $error")
+    Resolve(seconds: f64, error: ResolveError)
+    @error("cannot $step: $reason")
+    Native(step: string, reason: string)
+
+fn check(code: i32, step: string) -> Result[void, RenderError]:
+    if code < 0: .Err(.Native(step, describe(code))) else: .Ok(())
 
 ## Codec, container and pixel format, checked together.
 @derive(Eq, Debug)
@@ -28,46 +36,294 @@ pub enum ExportProfile:
     ProRes4444
     ## VP9 in WebM with alpha.
     Vp9Alpha
+    ## One PNG.
+    Png
 
-## Where time went, per stage, plus the frames a cache or repeat skipped.
+## Where time went, plus the frames a repeat skipped.
 @derive(Eq, Debug)
 pub struct Report:
-    pub frames: i64
-    pub repeated: i64
-    pub seconds_total: f64
-    pub seconds_build: f64
-    pub seconds_gpu: f64
-    pub seconds_encode: f64
+    pub frames: i64 = 0
+    pub repeated: i64 = 0
+    pub seconds_total: f64 = 0.0
+    ## Building frames in hd: sampling, layout, encoding the program.
+    pub seconds_build: f64 = 0.0
+    ## Inside native calls: GPU render, readback, waiting for the encoder.
+    pub seconds_native: f64 = 0.0
+    pub seconds_gpu: f64 = 0.0
+    pub seconds_encode_wait: f64 = 0.0
     pub findings: List[Finding] = []
+
+impl Report:
+    pub fn fps(&self) -> f64:
+        if self.seconds_total > 0.0: f64(self.frames) / self.seconds_total else: 0.0
+
+fn rate_arg(rate: Rate) -> string:
+    if rate.den == 1: "${rate.num}" else: "${rate.num}/${rate.den}"
+
+## The ffmpeg filter graph that delays, fades and mixes the video's audio
+## into `[aout]`, padded or cut to the video's length. Track `i` is input `i + 1`.
+pub fn audio_graph(video: &Video) -> string:
+    let mut parts: List[string] = []
+    total := video.rate.at(video.rate.frames_in(video.duration)).seconds()
+    for (i, track) in video.audio.iter().enumerate():
+        delay := i64((track.start.seconds() * 1000.0).round())
+        let mut steps: List[string] = ["adelay=$delay:all=1", "volume=${track.gain_db}dB"]
+        if track.fade_out > Time::zero():
+            fade := track.fade_out.seconds()
+            steps.push("afade=t=out:st=${(total - fade).to_fixed(3)}:d=${fade.to_fixed(3)}")
+        parts.push("[${i + 1}:a]${steps.join(",")}[a$i]")
+    inputs := [for i in 0..video.audio.len() => "[a$i]"].join("")
+    mix := if video.audio.len() > 1: "amix=inputs=${video.audio.len()}:normalize=0," else: ""
+    parts.push("$inputs${mix}apad,atrim=end=${total.to_fixed(3)}[aout]")
+    parts.join(";")
+
+## The ffmpeg arguments that read raw frames and encode `profile`.
+## `inputs` are the output's numbers for the audio files, in order.
+pub fn encoder_args(video: &Video, profile: ExportProfile, inputs: List[i32] = []) -> List[string]:
+    input := [
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        "${u32(video.target.width)}x${u32(video.target.height)}",
+        "-r",
+        rate_arg(video.rate),
+        "-i",
+        "-",
+    ]
+    let mut audio: List[string] = []
+    if !inputs.is_empty():
+        for number in inputs:
+            audio.extend(["-i", "{input$number}"])
+        audio.extend(
+            [
+                "-filter_complex",
+                audio_graph(video),
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+            ],
+        )
+    match profile:
+        .H264(preset, crf) =>
+            [
+                input...,
+                audio...,
+                "-c:v",
+                "libx264",
+                "-preset",
+                preset,
+                "-crf",
+                "$crf",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+            ]
+        .Hevc(crf) =>
+            [
+                input...,
+                audio...,
+                "-c:v",
+                "libx265",
+                "-crf",
+                "$crf",
+                "-pix_fmt",
+                "yuv420p",
+                "-tag:v",
+                "hvc1",
+                "-f",
+                "mp4",
+            ]
+        .ProRes4444 =>
+            [
+                input...,
+                audio...,
+                "-c:v",
+                "prores_ks",
+                "-profile:v",
+                "4444",
+                "-pix_fmt",
+                "yuva444p10le",
+                "-alpha_bits",
+                "16",
+                "-f",
+                "mov",
+            ]
+        .Vp9Alpha =>
+            [input..., audio..., "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-f", "webm"]
+        .Png => [input..., "-frames:v", "1", "-update", "1", "-c:v", "png", "-f", "image2"]
+
+## Draws frames one after another, repeating a frame equal to the last.
+struct Painter:
+    resolver: Resolver
+    last: Program? = .None
+    report: Report = Report {}
+
+impl Painter:
+    fn frame(&mut self, video: &Video, index: i64) -> Result[Program, RenderError] $ Shaper:
+        t := video.rate.at(index)
+        node := video.picture.sample(t, .Some(video.rate), index)
+        match self.resolver.resolve(&node, video.background):
+            .Ok(program) => .Ok(program)
+            .Err(error) => .Err(.Resolve(t.seconds(), error))
+
+    fn paint(&mut self, video: &Video, index: i64) -> Result[void, RenderError] $ Gpu + Shaper:
+        program := self.frame(video, index)?
+        self.report.frames += 1
+        if self.last == .Some(program):
+            self.report.repeated += 1
+            return check($.use(Gpu).repeat(), "repeat a frame")
+        check($.use(Gpu).draw(&encode(&program)), "draw a frame")?
+        self.last = .Some(program)
+        .Ok(())
+
+## Hands the audio to the output, starts it, and opens the GPU on it.
+fn start(
+    video: &Video,
+    profile: ExportProfile,
+    path: string,
+) -> Result[Painter, RenderError] $ Gpu + Output:
+    let mut inputs: List[i32] = []
+    if profile != .Png:
+        for track in video.audio:
+            number := $.use(Output).input(&track.bytes)
+            check(number, "add an audio track")?
+            inputs.push(number)
+    session := $.use(Output).start(encoder_args(video, profile, inputs=inputs).join("\u{1f}"), path)
+    check(session, "start the encoder")?
+    check(
+        $.use(Gpu).open(u32(video.target.width), u32(video.target.height), session),
+        "open the GPU",
+    )?
+    .Ok(Painter { resolver: Resolver::new() })
+
+fn finish!(
+    painter: Painter,
+    started: Instant,
+) -> Result[Report, RenderError] $ Gpu + Output + Clock:
+    check($.use(Gpu).flush(), "flush the GPU")?
+    let mut timings: List[f64] = [0.0, 0.0, 0.0]
+    _ := $.use(Gpu).timings(&mut timings)
+    match $.use(Output).finish!():
+        .Ok(_) => pass
+        .Err(code) => return .Err(.Native("finish encoding", describe(code)))
+    let mut report = painter.report
+    report.seconds_total = f64(elapsed(started).as_milliseconds()) / 1000.0
+    report.seconds_native = timings[0] / 1.0e9
+    report.seconds_gpu = timings[1] / 1.0e9
+    report.seconds_encode_wait = timings[2] / 1.0e9
+    report.seconds_build = (report.seconds_total - report.seconds_native).max(0.0)
+    .Ok(report)
 
 pub fn render!(
     video: Video,
     path: string,
     profile: ExportProfile,
-) -> Result[Report, RenderError] $ Gpu + Output + Shaper:
-    panic("todo")
-
-## One frame as a PNG.
-pub fn still!(
-    video: Video,
-    time: Time,
-    path: string,
-) -> Result[void, RenderError] $ Gpu + Output + Shaper:
-    panic("todo")
-
-## Frames every `every`, in a grid, as one PNG an agent can read at a glance.
-pub fn sheet!(
-    video: Video,
-    every: Time,
-    columns: usize,
-    path: string,
-) -> Result[void, RenderError] $ Gpu + Output + Shaper:
-    panic("todo")
+) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Clock:
+    started := monotonic()
+    let mut painter = start(&video, profile, path)?
+    for index in 0..video.rate.frames_in(video.duration):
+        painter.paint(&video, index)?
+    finish!(painter, started)
 
 ## A short piece of the video, for motion review.
 pub fn interval!(
     video: Video,
     span: Span,
     path: string,
-) -> Result[Report, RenderError] $ Gpu + Output + Shaper:
-    panic("todo")
+    profile: ExportProfile,
+) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Clock:
+    started := monotonic()
+    let mut painter = start(&video, profile, path)?
+    first := span.start.frame_index(video.rate)
+    end := video.rate.frames_in(span.end)
+    total := video.rate.frames_in(video.duration)
+    last := if end < total: end else: total
+    for index in first..last:
+        painter.paint(&video, index)?
+    finish!(painter, started)
+
+## One frame as a PNG.
+pub fn still!(
+    video: Video,
+    time: Time,
+    path: string,
+) -> Result[void, RenderError] $ Gpu + Output + Shaper + Clock:
+    started := monotonic()
+    let mut painter = start(&video, .Png, path)?
+    painter.paint(&video, time.frame_index(video.rate))?
+    _ := finish!(painter, started)?
+    .Ok(())
+
+## Frames every `every`, scaled into a grid `columns` wide and labelled
+## with their times, as one PNG an agent can read at a glance.
+pub fn sheet!(
+    video: Video,
+    every: Time,
+    columns: usize,
+    path: string,
+) -> Result[void, RenderError] $ Gpu + Output + Shaper + Clock:
+    across := if columns < 1: 1 else: columns
+    let mut times: List[Time] = []
+    let t = Time::zero()
+    while t < video.duration:
+        times.push(t)
+        t = t + every
+    rows := (times.len() + across - 1) / across
+    cell := 480.0
+    scale := cell / video.target.width
+    tall := video.target.height * scale
+    gap := 16.0
+    label := 36.0
+    width := f64(across) * (cell + gap) + gap
+    height := f64(rows) * (tall + label + gap) + gap
+    let mut cells: List[Node] = []
+    for (k, at) in times.iter().enumerate():
+        x := gap + f64(k % across) * (cell + gap)
+        y := gap + f64(k / across) * (tall + label + gap)
+        index := at.frame_index(video.rate)
+        sample := video.picture.sample(video.rate.at(index), .Some(video.rate), index)
+        framed := group(
+            [rect(0.0, 0.0, video.target.width, video.target.height, video.background), sample],
+        )
+            .clip(video.target.width, video.target.height)
+            .transform(Affine::translate(x, y).then(Affine::scale(scale, scale)))
+        cells.push(framed)
+        cells.push(
+            text("${at.seconds().to_fixed(2)} s", size=22.0, color=hex("#94a3b8"))
+                .translate(x, y + tall + 6.0),
+        )
+    page := canvas(width, height, cells)
+    one := Video {
+        ...video,
+        target: Target::sized(width, height),
+        duration: video.rate.frame(),
+        background: hex("#1f2937"),
+        audio: [],
+    }.scene(fn() -> Node $ Frame: page)
+    still!(one, Time::zero(), path)
+
+## Builds every frame in hd without drawing: sampling, layout and program
+## encoding. Returns milliseconds; with `render!`, it splits hd's cost from
+## the GPU's and the encoder's.
+pub fn build_only(video: &Video) -> Result[(i64, i64), RenderError] $ Shaper + Clock:
+    started := monotonic()
+    let mut painter = Painter { resolver: Resolver::new() }
+    let floats = 0
+    frames := video.rate.frames_in(video.duration)
+    for index in 0..frames:
+        program := painter.frame(video, index)?
+        floats += i64(encode(&program).len())
+    .Ok((elapsed(started).as_milliseconds(), frames))

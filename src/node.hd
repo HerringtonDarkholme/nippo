@@ -9,7 +9,7 @@
 ## hd has no implicit conversion from a `TextNode` to a `Node`, so this is
 ## checked when the frame is inspected, not by the type checker.
 
-use pkg.geom.{Affine, Outline, Point, Rect, Size}
+use pkg.geom.{Affine, Outline, Point, Rect, Size, ellipse, rounded_rect}
 use pkg.layout.{Align, Flex, Insets, Justify}
 use pkg.style.{Color, Paint}
 use pkg.time.{Frame, Time, now}
@@ -37,6 +37,8 @@ pub enum Node:
     Pad(child: *Node, insets: Insets)
     Grow(child: *Node, factor: f64)
     Behind(child: *Node, backdrop: Backdrop)
+    ## `child`, cut off outside the box from (0, 0) of `size`, which is its box.
+    Clipped(child: *Node, size: Size)
     Named(child: *Node, id: Id)
     ## An image operation over `child`'s combined pixels, isolated as needed.
     Effect(child: *Node, fx: Fx)
@@ -81,7 +83,7 @@ pub struct TextNode:
     pub size: f64 = 32.0
     pub weight: f64 = 400.0
     pub color: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
-    pub font: string = "sans"
+    pub font: string = "system-ui"
     pub max_width: f64 = 0.0
     ## More lines than this is a preflight error, not a silent shrink.
     pub max_lines: usize = 0
@@ -227,15 +229,21 @@ impl NumberFormat:
     pub fn fixed(digits: usize, suffix: string = "") -> NumberFormat:
         .Fixed(digits, suffix)
     pub fn format(&self, value: f64) -> string:
-        panic("todo")
+        match *self:
+            .Integer => "${i64(value.round())}"
+            .Fixed(digits, suffix) => "${value.to_fixed(digits)}$suffix"
 
 # ---------------------------------------------------------------- builders
 
 pub fn rect(x: f64, y: f64, width: f64, height: f64, paint: Color, radius: f64 = 0.0) -> Node:
-    panic("todo")
+    .Fill(rounded_rect(x, y, width, height, radius), .Solid(paint))
 
 pub fn circle(cx: f64, cy: f64, radius: f64, paint: Color) -> Node:
-    panic("todo")
+    .Fill(ellipse(cx, cy, radius, radius), .Solid(paint))
+
+## The nodes drawn in order, later ones on top.
+pub fn group(children: List[Node]) -> Node:
+    .Group(children, 1.0, Affine::identity(), false)
 
 pub fn path(outline: Outline, paint: Paint) -> Node:
     .Fill(outline, paint)
@@ -247,7 +255,7 @@ pub fn text(
     color: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
     max_width: f64 = 0.0,
     max_lines: usize = 0,
-    font: string = "sans",
+    font: string = "system-ui",
     align: Align = .Start,
 ) -> Node:
     .Text(TextNode { content, size, weight, color, font, max_width, max_lines, align })
@@ -284,7 +292,7 @@ pub fn column(
 
 ## Children on top of each other, aligned in one box.
 pub fn stack(children: List[Node], align: Align = .Center) -> Node:
-    panic("todo")
+    .Flex(Flex { flow: .Stack, align }, children)
 
 ## Children at their own coordinates in a `width` by `height` box, drawn in order.
 pub fn canvas(width: f64, height: f64, children: List[Node]) -> Node:
@@ -302,20 +310,46 @@ impl Node:
     pub fn background(self, fill: Color, radius: f64 = 0.0) -> Node:
         .Behind(box(self), Backdrop { fill: .Solid(fill), radius })
     pub fn center_in(self, width: f64, height: f64) -> Node:
-        panic("todo")
+        .Flex(Flex { flow: .Stack, align: .Center, width, height }, [self])
     pub fn grow(self, factor: f64 = 1.0) -> Node:
         .Grow(box(self), factor)
 
     # Paint: these move pixels after layout and never move neighbours.
     pub fn opacity(self, amount: f64) -> Node:
-        panic("todo")
+        match self:
+            .Group(children, own, transform, centered) =>
+                .Group(children, own * amount, transform, centered)
+            node => .Group([node], amount, Affine::identity(), false)
+    ## `transform` about (0, 0).
+    pub fn transform(self, transform: Affine) -> Node:
+        match self:
+            .Group(children, opacity, own, false) =>
+                .Group(children, opacity, transform.then(own), false)
+            .Group(children, opacity, own, true) if transform.is_translation() =>
+                .Group(children, opacity, transform.then(own), true)
+            node => .Group([node], 1.0, transform, false)
+    ## `transform` about the center of the node's box.
+    pub fn transform_centered(self, transform: Affine) -> Node:
+        match self:
+            .Group(children, opacity, own, true) =>
+                .Group(children, opacity, transform.then(own), true)
+            .Group(children, opacity, own, false) if own.is_translation() =>
+                .Group(children, opacity, transform.then(own), true)
+            node => .Group([node], 1.0, transform, true)
     pub fn translate(self, x: f64, y: f64) -> Node:
-        panic("todo")
+        self.transform(Affine::translate(x, y))
     ## About the center of the box, unless `about` is given.
     pub fn scale(self, s: f64, about: Point? = .None) -> Node:
-        panic("todo")
+        match about:
+            .Some(p) => self.transform(Affine::about(Affine::scale(s, s), p))
+            .None => self.transform_centered(Affine::scale(s, s))
     pub fn rotate(self, radians: f64, about: Point? = .None) -> Node:
-        panic("todo")
+        match about:
+            .Some(p) => self.transform(Affine::about(Affine::rotate(radians), p))
+            .None => self.transform_centered(Affine::rotate(radians))
+    ## Cut off outside the box from (0, 0) of `width` by `height`.
+    pub fn clip(self, width: f64, height: f64) -> Node:
+        .Clipped(box(self), Size { width, height })
 
     # Identity.
     pub fn id(self, name: string) -> Node:
@@ -349,10 +383,75 @@ impl Node:
     pub fn focus_source(self, side: Side, text: string, amount: f64, dim: f64 = 0.35) -> Node:
         panic("todo")
 
-    ## Adds `treatment` to the text this node holds, or an `Invalid` node.
+    ## Adds `treatment` to the text this node holds, reaching it through
+    ## wrappers with one child; past an image operation, an `Invalid` node.
     fn treat_text(self, treatment: TextTreatment) -> Node:
-        panic("todo")
+        match self:
+            .Text(text) => .Text(TextNode { ...text, treatments: [text.treatments..., treatment] })
+            .Pad(child, insets) => .Pad(box((*child).treat_text(treatment)), insets)
+            .Grow(child, factor) => .Grow(box((*child).treat_text(treatment)), factor)
+            .Behind(child, backdrop) => .Behind(box((*child).treat_text(treatment)), backdrop)
+            .Named(child, id) => .Named(box((*child).treat_text(treatment)), id)
+            .Clipped(child, size) => .Clipped(box((*child).treat_text(treatment)), size)
+            .Group(children, opacity, transform, centered) if children.len() == 1 =>
+                .Group([children[0].treat_text(treatment)], opacity, transform, centered)
+            .Effect(_, _) =>
+                .Invalid(
+                    "a word operation came after an image effect, which turned the text into pixels",
+                    "apply reveal_words or style_words to the text before .fx",
+                )
+            .Masked(_, _) =>
+                .Invalid(
+                    "a word operation came after a mask or reveal, which turned the text into pixels",
+                    "apply reveal_words or style_words to the text before .mask or .reveal",
+                )
+            .Invalid(message, fix) => .Invalid(message, fix)
+            _ =>
+                .Invalid(
+                    "a word operation needs text, or one wrapper around text",
+                    "call it on the text(...) node itself",
+                )
 
     ## The node's words, when it is (or wraps) text: for selectors and checks.
     pub fn words(&self) -> List[string]:
-        panic("todo")
+        match *self:
+            .Text(text) => text.content.split_whitespace().collect()
+            .Pad(child, _) => child.words()
+            .Grow(child, _) => child.words()
+            .Behind(child, _) => child.words()
+            .Named(child, _) => child.words()
+            .Clipped(child, _) => child.words()
+            _ => []
+
+tests:
+    use pkg.time.{Sample, ms}
+
+    it("folds opacity and transforms into one group"):
+        node := circle(0.0, 0.0, 1.0, Color::white()).opacity(0.5).opacity(0.5).translate(3.0, 4.0)
+        match node:
+            .Group(children, opacity, transform, _) =>
+                assert_equal(children.len(), 1)
+                assert_equal(opacity, 0.25)
+                assert_equal(transform, Affine::translate(3.0, 4.0))
+            _ => panic("expected a group")
+
+    it("reaches text through wrappers, and stops at an effect"):
+        $.with(Frame=box(Sample { local: ms(0), length: .None, grid: .None, output_index: 0 })):
+            padded := text("hi there").pad(10.0).id("t").reveal_words(ms(0), ms(90), ms(240))
+            match padded:
+                .Named(child, _) =>
+                    match *child:
+                        .Pad(inner, _) =>
+                            match *inner:
+                                .Text(t) => assert_equal(t.treatments.len(), 1)
+                                _ => panic("expected text")
+                        _ => panic("expected padding")
+                _ => panic("expected a name")
+            glowing := text("hi").fx(Fx::glow(10.0, 0.3)).reveal_words(ms(0), ms(90), ms(240))
+            match glowing:
+                .Invalid(_, fix) => assert(fix.contains("before .fx"))
+                _ => panic("expected an invalid node")
+
+    it("formats numbers"):
+        assert_equal(NumberFormat::integer().format(41.6), "42")
+        assert_equal(NumberFormat::fixed(1, suffix="% fewer").format(47.5), "47.5% fewer")

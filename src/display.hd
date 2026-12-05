@@ -9,7 +9,7 @@
 ## scales its halo, as the compositing laws require.
 
 use pkg.geom.{Affine, Outline, Rect}
-use pkg.style.{Color, Paint}
+use pkg.style.{Color, Paint, Stop}
 use pkg.node.{Fx, Reveal}
 
 @derive(Eq, Debug)
@@ -47,8 +47,126 @@ pub struct Program:
 impl Program:
     ## True when no op needs an offscreen pass: the fast vector-only path.
     pub fn vector_only(&self) -> bool:
-        panic("todo")
+        for op in self.ops:
+            match op:
+                .Isolate(_, _, _, _) => return false
+                .BeginMask(_, _, _, _, _) => return false
+                .BeginReveal(_, _, _, _) => return false
+                .BeginSamples(_, _, _) => return false
+                _ => pass
+        true
 
-## Packs a program into the one buffer the GPU host decodes per frame.
+# Opcodes of the encoding the native GPU host decodes.
+FILL := 1.0f32
+STROKE := 2.0f32
+GLYPHS := 3.0f32
+PUSH_LAYER := 4.0f32
+POP_LAYER := 5.0f32
+PUSH_CLIP := 7.0f32
+IMAGE := 8.0f32
+
+# Paint kinds.
+SOLID := 0.0f32
+LINEAR := 1.0f32
+RADIAL := 2.0f32
+
+fn push_color(out: &mut List[f32], c: Color) -> void:
+    out.extend([f32(c.r), f32(c.g), f32(c.b), f32(c.a)])
+
+fn push_stops(out: &mut List[f32], stops: List[Stop]) -> void:
+    out.push(f32(stops.len()))
+    for stop in stops:
+        out.push(f32(stop.offset))
+        push_color(out, stop.color)
+
+fn push_paint(out: &mut List[f32], paint: Paint) -> void:
+    match paint:
+        .Solid(color) =>
+            out.push(SOLID)
+            push_color(out, color)
+        .Linear(start, end, stops) =>
+            out.extend([LINEAR, f32(start.x), f32(start.y), f32(end.x), f32(end.y)])
+            push_stops(out, stops)
+        .Radial(center, radius, stops) =>
+            out.extend([RADIAL, f32(center.x), f32(center.y), f32(radius)])
+            push_stops(out, stops)
+
+fn push_transform(out: &mut List[f32], t: Affine) -> void:
+    out.extend([f32(t.a), f32(t.b), f32(t.c), f32(t.d), f32(t.e), f32(t.f)])
+
+## Packs a program into the one buffer the GPU host decodes per frame:
+##
+## - the background: `r g b a`
+## - then each operation, an opcode first:
+##   - `1` fill: `transform(6) paint n path(n)`
+##   - `2` stroke: `transform(6) paint width n path(n)`
+##   - `3` glyphs: `transform(6) color(4) font size n glyphs(n)`
+##   - `4` push layer: `opacity`
+##   - `5` pop layer
+##   - `7` push clip: `transform(6) n path(n)`
+##   - `8` image: `transform(6) id width height`
+##
+## A transform is `a b c d e f`; a path is as `Outline.encode` writes it. A
+## paint is a kind, then: `0` solid `color(4)`; `1` linear `x1 y1 x2 y2`
+## stops; `2` radial `cx cy radius` stops. Stops are a count, then
+## `offset color(4)` each. Offscreen ops (isolation, masks, samples) come
+## with issue #1; the resolver doesn't emit them yet.
 pub fn encode(program: &Program) -> List[f32]:
-    panic("todo")
+    let mut out: List[f32] = []
+    push_color(&mut out, program.background)
+    for op in program.ops:
+        match op:
+            .Fill(outline, paint, transform) =>
+                path := outline.encode()
+                out.push(FILL)
+                push_transform(&mut out, transform)
+                push_paint(&mut out, paint)
+                out.push(f32(path.len()))
+                out.extend(path)
+            .Stroke(outline, width, paint, transform) =>
+                path := outline.encode()
+                out.push(STROKE)
+                push_transform(&mut out, transform)
+                push_paint(&mut out, paint)
+                out.extend([f32(width), f32(path.len())])
+                out.extend(path)
+            .Glyphs(font, size, glyphs, color, transform) =>
+                out.push(GLYPHS)
+                push_transform(&mut out, transform)
+                push_color(&mut out, color)
+                out.extend([f32(font), f32(size), f32(glyphs.len())])
+                out.extend(glyphs)
+            .Image(id, width, height, transform) =>
+                out.push(IMAGE)
+                push_transform(&mut out, transform)
+                out.extend([f32(id), f32(width), f32(height)])
+            .PushLayer(opacity) => out.extend([PUSH_LAYER, f32(opacity)])
+            .PushClip(outline, transform) =>
+                path := outline.encode()
+                out.push(PUSH_CLIP)
+                push_transform(&mut out, transform)
+                out.push(f32(path.len()))
+                out.extend(path)
+            .PopLayer => out.push(POP_LAYER)
+            other => panic("todo(#1): encode ${debug(other)}")
+    out
+
+tests:
+    use pkg.geom.Outline
+
+    it("encodes the background, then each operation behind its opcode"):
+        program := Program {
+            background: Color { r: 0.0, g: 0.0, b: 0.0 },
+            ops: [
+                .PushLayer(0.5),
+                .Fill(Outline {}.move_to(1.0, 2.0), .Solid(Color::white()), Affine::identity()),
+                .PopLayer,
+            ],
+        }
+        assert_equal(
+            encode(&program),
+            [
+                0.0f32, 0.0, 0.0, 1.0, 4.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0,
+                1.0, 1.0, 3.0, 0.0, 1.0, 2.0, 5.0,
+            ],
+        )

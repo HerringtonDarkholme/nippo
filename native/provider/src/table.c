@@ -1,7 +1,8 @@
-/* The tables hd loads for native.Shaper, native.Canvas and native.Encoder.
- * Each slot forwards to a Rust function; the contract hashes come from the
- * header `hd build` writes, so a changed trait fails to compile here. */
-#include "motion.h"
+/* The tables hd loads for native.Shaper, native.Gpu, native.Media and
+ * native.Output. Each slot forwards to a Rust function; the contract hashes
+ * come from the header `hd build` writes, so a changed trait fails to
+ * compile here. */
+#include "nippo.h"
 
 void *shaper_create(void);
 void shaper_destroy(void *self);
@@ -10,16 +11,23 @@ int32_t shaper_shape(void *self, const uint8_t *family, size_t family_len, float
 
 void *canvas_create(void);
 void canvas_destroy(void *self);
-int32_t canvas_open(void *self, uint32_t width, uint32_t height, int32_t encoder);
-int32_t canvas_draw(void *self, const float *list, size_t list_len);
+int32_t canvas_open(void *self, uint32_t width, uint32_t height, int32_t output);
+int32_t canvas_draw(void *self, const float *program, size_t program_len);
 int32_t canvas_repeat(void *self);
 int32_t canvas_flush(void *self);
 int32_t canvas_image(void *self, const uint8_t *bytes, size_t bytes_len, float *size, size_t size_len);
+int32_t canvas_timings(void *self, double *out, size_t out_len);
+
+void *media_create(void);
+void media_destroy(void *self);
+int32_t media_open(void *self, const uint8_t *bytes, size_t bytes_len, double *info, size_t info_len);
+int32_t media_frame(void *self, int32_t handle, int64_t pts, int32_t id);
+int32_t media_pcm(void *self, int32_t handle, float *out, size_t out_len);
 
 void *encoder_create(void);
 void encoder_destroy(void *self);
-int32_t encoder_start(void *self, const uint8_t *args, size_t args_len);
 int32_t encoder_input(void *self, const uint8_t *bytes, size_t bytes_len);
+int32_t encoder_start(void *self, const uint8_t *args, size_t args_len, const uint8_t *path, size_t path_len);
 void encoder_finish(void *self, hd_token token);
 void encoder_finish_abort(void *self, hd_token token, bool completed);
 
@@ -31,9 +39,9 @@ static const hd_Shaper SHAPER = {
     .shape = shaper_shape,
 };
 
-static const hd_Canvas CANVAS = {
+static const hd_Gpu GPU = {
     .abi_version = HD_HOST_ABI_VERSION,
-    .contract_hash = HD_CONTRACT_HASH_hd_motion_Canvas,
+    .contract_hash = HD_CONTRACT_HASH_hd_motion_Gpu,
     .create = canvas_create,
     .destroy = canvas_destroy,
     .open = canvas_open,
@@ -41,15 +49,26 @@ static const hd_Canvas CANVAS = {
     .repeat = canvas_repeat,
     .flush = canvas_flush,
     .image = canvas_image,
+    .timings = canvas_timings,
 };
 
-static const hd_Encoder ENCODER = {
+static const hd_Media MEDIA = {
     .abi_version = HD_HOST_ABI_VERSION,
-    .contract_hash = HD_CONTRACT_HASH_hd_motion_Encoder,
+    .contract_hash = HD_CONTRACT_HASH_hd_motion_Media,
+    .create = media_create,
+    .destroy = media_destroy,
+    .open = media_open,
+    .frame = media_frame,
+    .pcm = media_pcm,
+};
+
+static const hd_Output OUTPUT = {
+    .abi_version = HD_HOST_ABI_VERSION,
+    .contract_hash = HD_CONTRACT_HASH_hd_motion_Output,
     .create = encoder_create,
     .destroy = encoder_destroy,
-    .start = encoder_start,
     .input = encoder_input,
+    .start = encoder_start,
     .finish = encoder_finish,
     .finish_abort = encoder_finish_abort,
 };
@@ -57,9 +76,10 @@ static const hd_Encoder ENCODER = {
 /* A cdylib keeps only Rust's exports, so Rust exports the entry symbols
  * and asks for the tables through these. */
 const hd_Shaper *table_shaper(void) { return &SHAPER; }
-const hd_Canvas *table_canvas(void) { return &CANVAS; }
-const hd_Encoder *table_encoder(void) { return &ENCODER; }
+const hd_Gpu *table_gpu(void) { return &GPU; }
+const hd_Media *table_media(void) { return &MEDIA; }
+const hd_Output *table_output(void) { return &OUTPUT; }
 
 /* The completions are inline in the header; Rust calls them through these. */
-bool complete_bytes(hd_token token, const uint8_t *bytes, size_t len) { return hd_complete_bytes(token, bytes, len); }
+bool complete_i64(hd_token token, int64_t value) { return hd_complete_i64(token, value); }
 bool complete_error(hd_token token, int32_t error) { return hd_complete_error(token, error); }

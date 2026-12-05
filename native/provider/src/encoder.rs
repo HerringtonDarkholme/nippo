@@ -1,5 +1,6 @@
-//! `native.Encoder`: ffmpeg in a child process, writing to a file of this
-//! library's, which `finish` hands back to hd as bytes.
+//! `native.Output`: ffmpeg in a child process, writing straight to the file
+//! hd names. `finish` returns its size, not its bytes, so a finished movie
+//! never travels back through hd's memory.
 
 use std::ffi::c_void;
 use std::io::Write;
@@ -55,12 +56,15 @@ pub unsafe extern "C" fn encoder_input(this: *mut c_void, data: *const u8, data_
 }
 
 /// Starts ffmpeg with hd's arguments, `{inputN}` replaced by input N's file,
-/// and the library's own output file last.
+/// and `path` last.
 #[no_mangle]
-pub unsafe extern "C" fn encoder_start(this: *mut c_void, args: *const u8, args_len: usize) -> i32 {
+pub unsafe extern "C" fn encoder_start(this: *mut c_void, args: *const u8, args_len: usize, path: *const u8, path_len: usize) -> i32 {
     let encoder = &mut *(this as *mut Encoder);
     let inputs = std::mem::take(&mut encoder.inputs);
-    let file = scratch("output");
+    let file = std::path::PathBuf::from(text(path, path_len));
+    if file.as_os_str().is_empty() {
+        return ENCODER_FAILED;
+    }
     let args: Vec<String> = text(args, args_len)
         .split('\u{1f}')
         .filter(|a| !a.is_empty())
@@ -102,15 +106,14 @@ pub unsafe extern "C" fn encoder_start(this: *mut c_void, args: *const u8, args_
 }
 
 /// Ends ffmpeg's input once the writer has sent every frame, waits for
-/// ffmpeg, and returns what it wrote.
-fn close(mut pipe: Pipe) -> Option<Vec<u8>> {
+/// ffmpeg, and returns the size of what it wrote.
+fn close(mut pipe: Pipe) -> Option<u64> {
     drop(pipe.frames.take());
     let fed = pipe.writer.take().map(|writer| writer.join().unwrap_or(false)).unwrap_or(false);
     let written = match pipe.child.wait() {
-        Ok(status) if status.success() && fed => std::fs::read(&pipe.file).ok(),
+        Ok(status) if status.success() && fed => std::fs::metadata(&pipe.file).ok().map(|m| m.len()),
         _ => None,
     };
-    let _ = std::fs::remove_file(&pipe.file);
     for input in &pipe.inputs {
         let _ = std::fs::remove_file(input);
     }
@@ -118,7 +121,7 @@ fn close(mut pipe: Pipe) -> Option<Vec<u8>> {
 }
 
 extern "C" {
-    fn complete_bytes(token: *mut c_void, bytes: *const u8, len: usize) -> bool;
+    fn complete_i64(token: *mut c_void, value: i64) -> bool;
     fn complete_error(token: *mut c_void, error: i32) -> bool;
 }
 
@@ -126,8 +129,8 @@ extern "C" {
 pub unsafe extern "C" fn encoder_finish(this: *mut c_void, token: *mut c_void) {
     let pipe = take_session(&mut *(this as *mut Encoder));
     match pipe.map(close) {
-        Some(Some(bytes)) => {
-            complete_bytes(token, bytes.as_ptr(), bytes.len());
+        Some(Some(size)) => {
+            complete_i64(token, size as i64);
         }
         Some(None) => {
             complete_error(token, ENCODER_FAILED);
