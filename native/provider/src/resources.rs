@@ -45,6 +45,8 @@ fn wgpu_format(format: u32) -> Option<wgpu::TextureFormat> {
 pub enum Resource {
     Texture(u32),
     Buffer(u32),
+    /// A bilinear sampler that clamps to the edge; the id is unused.
+    Sampler,
 }
 
 enum Work {
@@ -83,6 +85,8 @@ pub struct Resources {
     /// Pipelines and texture formats whose bindings validated once; after
     /// that, bind groups for them skip the (blocking) validation scope.
     validated: HashSet<(usize, Vec<i64>)>,
+    /// The bilinear sampler kernels share.
+    sampler: Option<wgpu::Sampler>,
     /// Depth buffers by size, for draws that test depth.
     depths: HashMap<(u32, u32, u32), wgpu::TextureView>,
     /// Multisampled color targets by size and format, for smooth draws.
@@ -110,7 +114,7 @@ fn checked<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T, Str
 
 impl Resources {
     pub fn new() -> Resources {
-        Resources { textures: HashMap::new(), pipelines: Vec::new(), buffers: HashMap::new(), by_source: HashMap::new(), depths: HashMap::new(), samples: HashMap::new(), pending: Vec::new(), validated: HashSet::new() }
+        Resources { textures: HashMap::new(), pipelines: Vec::new(), buffers: HashMap::new(), by_source: HashMap::new(), depths: HashMap::new(), samples: HashMap::new(), pending: Vec::new(), validated: HashSet::new(), sampler: None }
     }
 
     /// Builds a compute pipeline from complete WGSL with one entry point,
@@ -258,6 +262,7 @@ impl Resources {
         match *r {
             Resource::Texture(id) => self.textures.contains_key(&id),
             Resource::Buffer(id) => self.buffers.contains_key(&id),
+            Resource::Sampler => true,
         }
     }
 
@@ -336,6 +341,14 @@ impl Resources {
             device,
             &wgpu::util::BufferInitDescriptor { label: Some("hd uniforms"), contents: &records, usage: wgpu::BufferUsages::UNIFORM },
         );
+        let sampler = self.sampler.get_or_insert_with(|| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("hd bilinear"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })
+        }).clone();
         let bind = |i: usize, d: &Dispatch| {
             let mut entries = vec![wgpu::BindGroupEntry {
                 binding: 0,
@@ -345,6 +358,7 @@ impl Resources {
                 let resource = match *r {
                     Resource::Texture(id) => wgpu::BindingResource::TextureView(&self.textures[&id].view),
                     Resource::Buffer(id) => self.buffers[&id].as_entire_binding(),
+                    Resource::Sampler => wgpu::BindingResource::Sampler(&sampler),
                 };
                 entries.push(wgpu::BindGroupEntry { binding: k as u32 + 1, resource });
             }
@@ -361,6 +375,7 @@ impl Resources {
             let kinds = d.resources.iter().map(|r| match *r {
                 Resource::Texture(id) => self.textures[&id].format as i64,
                 Resource::Buffer(_) => -1,
+                Resource::Sampler => -2,
             });
             let signature = (d.pipeline, kinds.collect::<Vec<i64>>());
             if self.validated.contains(&signature) {

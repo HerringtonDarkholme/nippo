@@ -480,7 +480,7 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
             24 | 26 => {
                 // 24 dispatch: `pipeline groups_x groups_y`; 26 draw: `pipeline
                 // target flags vertices instances`, flags 1 to clear the
-                // target, 2 to test depth and 4 to draw 4× multisampled. Then `n (kind id)(n) k uniforms(k)`.
+                // target, 2 to test depth and 4 to draw 4× multisampled. Then `n (kind id)(n) k uniforms(k)`; kinds: 0 texture, 1 buffer, 2 the bilinear sampler.
                 let opcode = r.numbers[r.at - 1] as u32;
                 let pipeline = r.one()? as usize;
                 let (draw, groups) = if opcode == 26 {
@@ -497,6 +497,7 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
                     resources.push(match pair[0] as u32 {
                         0 => Resource::Texture(pair[1] as u32),
                         1 => Resource::Buffer(pair[1] as u32),
+                        2 => Resource::Sampler,
                         _ => return None,
                     });
                 }
@@ -580,11 +581,10 @@ fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
     let Some((slot, submission)) = target.pending.pop_front() else { return OK };
     let wait = wgpu::PollType::Wait { submission_index: Some(submission), timeout: None };
     let started = Instant::now();
-    let polled = gpu.device.poll(wait);
-    target.gpu_wait += started.elapsed().as_nanos() as f64;
-    if polled.is_err() {
+    if gpu.device.poll(wait).is_err() {
         return GPU_FAILED;
     }
+    target.gpu_wait += started.elapsed().as_nanos() as f64;
     let buffer = &target.readback[slot];
     {
         let Ok(data) = buffer.slice(..).get_mapped_range() else { return GPU_FAILED };
@@ -625,6 +625,7 @@ fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames) -> i32 {
     // The whole frame, offscreen work included, goes to the GPU as one
     // submission.
     gpu.renderer.begin_batch();
+    let t0 = Instant::now();
     let background = {
         let mut context = Context { gpu, resources: &mut canvas.resources, fonts: &canvas.fonts, frames, images: &canvas.images };
         match decode(&mut canvas.scene, list, full, &mut context) {
@@ -632,11 +633,13 @@ fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames) -> i32 {
             None => return BAD_INPUT,
         }
     };
+    let t1 = Instant::now();
     let params = RenderParams { base_color: background, width: target.width, height: target.height, antialiasing_method: AaConfig::Area };
     // The queue runs in order, so this render starts after the last frame's copy.
     if gpu.renderer.render_to_texture(&gpu.device, &gpu.queue, &canvas.scene, &target.view, &params).is_err() {
         return GPU_FAILED;
     }
+    let t2 = Instant::now();
     let slot = target.next;
     let mut commands = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
     commands.copy_texture_to_buffer(
@@ -649,6 +652,7 @@ fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames) -> i32 {
     );
     gpu.renderer.record(&gpu.queue, commands.finish());
     let Some(submission) = gpu.renderer.submit_batch(&gpu.queue) else { return GPU_FAILED };
+    let t3 = Instant::now();
     target.readback[slot].slice(..).map_async(wgpu::MapMode::Read, |_| {});
     target.next = (slot + 1) % target.readback.len();
     target.pending.push_back((slot, submission));
@@ -659,7 +663,35 @@ fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames) -> i32 {
             return code;
         }
     }
+    times::note([t1 - t0, t2 - t1, t3 - t2, t3.elapsed(), t0.elapsed()]);
     OK
+}
+
+/// With NIPPO_TIMES set, where the canvas thread's time goes, printed every
+/// 300 frames: decoding the list (offscreen renders and dispatches
+/// included), the final Vello render, submitting, reading back, in all.
+mod times {
+    use std::sync::Mutex;
+    use std::time::Duration;
+    static SUM: Mutex<([f64; 5], u32)> = Mutex::new(([0.0; 5], 0));
+    pub fn note(parts: [Duration; 5]) {
+        if std::env::var_os("NIPPO_TIMES").is_none() {
+            return;
+        }
+        let mut sum = SUM.lock().unwrap();
+        for (k, d) in parts.iter().enumerate() {
+            sum.0[k] += d.as_secs_f64() * 1000.0;
+        }
+        sum.1 += 1;
+        if sum.1 == 300 {
+            let n = sum.1 as f64;
+            eprintln!(
+                "canvas ms/frame: decode {:.2}  final render {:.2}  submit {:.2}  readback {:.2}  total {:.2}",
+                sum.0[0] / n, sum.0[1] / n, sum.0[2] / n, sum.0[3] / n, sum.0[4] / n
+            );
+            *sum = ([0.0; 5], 0);
+        }
+    }
 }
 
 #[no_mangle]

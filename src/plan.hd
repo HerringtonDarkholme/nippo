@@ -40,8 +40,11 @@ use pkg.node.Geometry
 pub struct Pipelines:
     pub load: u32
     pub store: u32
-    ## User kernels, by their source (before framing).
+    ## User kernels, by their source (before framing), writing half floats
+    ## for the next pass.
     pub kernels: Map[string, u32] = {}
+    ## The same kernels as a scope's last pass, writing its 8-bit result.
+    pub stores: Map[string, u32] = {}
     ## Geometry shaders, by their source (before framing).
     pub geometry: Map[string, u32] = {}
     ## Effect scopes work in linear light: load decodes sRGB, store
@@ -393,47 +396,62 @@ impl Planner:
                     origins[spot.input * 4 + 1] = f64(spot.y)
             scope := scopes[s]
             atlas := ids[a]
-            let current = self.texture(out, scope.width, scope.tall, HALF)
-            let spare = self.texture(out, scope.width, scope.tall, HALF)
             result := self.texture(out, scope.width, scope.tall, RGBA8)
             groups := ((scope.width + GROUP - 1) / GROUP, (scope.tall + GROUP - 1) / GROUP)
-            dispatch(
-                out,
-                pipelines.load,
-                groups,
-                [atlas, current],
-                record(&scope, [], &origins, scope.region, pipelines.linear),
-            )
+            count := scope.passes.len()
+            if count == 0:
+                # No kernel: the input, through half floats and back.
+                current := self.texture(out, scope.width, scope.tall, HALF)
+                dispatch(
+                    out,
+                    pipelines.load,
+                    groups,
+                    [atlas, current],
+                    record(&scope, [], &origins, scope.region, pipelines.linear),
+                )
+                dispatch(
+                    out,
+                    pipelines.store,
+                    groups,
+                    [current, result],
+                    record(&scope, [], &origins, scope.region, pipelines.linear),
+                )
+                scopes[s].result = result
+                continue
+            # The first kernel reads the atlas itself and the last writes the
+            # 8-bit result, so a scope runs one pass per kernel; passes
+            # between go through half floats, two at most.
+            let mut halves: List[u32] = []
+            if count >= 2:
+                halves.push(self.texture(out, scope.width, scope.tall, HALF))
+            if count >= 3:
+                halves.push(self.texture(out, scope.width, scope.tall, HALF))
             let total = 0.0
             for step in scope.passes:
                 total += step.reach
             let grown = 0.0
-            for step in scope.passes:
+            let source = atlas
+            for (k, step) in scope.passes.iter().enumerate():
                 grown += step.reach
                 # Each pass sees its own region, as if it ran alone.
                 # In whole pixels, so `texel` lines up exactly.
                 inset := ((total - grown) * scope.scale).round() / scope.scale
                 bounds := scope.region.grow(-inset, -inset, -inset, -inset)
-                kernel := match pipelines.kernels.get(step.wgsl):
+                last := k + 1 == count
+                compiled := if last: pipelines.stores.get(step.wgsl) else: pipelines.kernels.get(step.wgsl)
+                kernel := match compiled:
                     .Some(id) => id
                     .None => panic("a shader was planned before it was compiled")
+                target := if last: result else: halves[k % 2]
                 dispatch(
                     out,
                     kernel,
                     groups,
-                    [current, atlas, spare],
-                    record(&scope, step.params, &origins, bounds, pipelines.linear),
+                    [source, atlas, target],
+                    record(&scope, step.params, &origins, bounds, pipelines.linear, first=k == 0),
+                    sampler=true,
                 )
-                let swap = current
-                current = spare
-                spare = swap
-            dispatch(
-                out,
-                pipelines.store,
-                groups,
-                [current, result],
-                record(&scope, [], &origins, scope.region, pipelines.linear),
-            )
+                source = target
             scopes[s].result = result
 
 ## One item into the scene being built.
@@ -456,10 +474,15 @@ fn dispatch(
     groups: (u32, u32),
     textures: List[u32],
     uniforms: List[f32],
+    sampler: bool = false,
 ) -> void:
-    out.extend([DISPATCH, f32(pipeline), f32(groups._0), f32(groups._1), f32(textures.len())])
+    bound := textures.len() + (if sampler: 1 else: 0)
+    out.extend([DISPATCH, f32(pipeline), f32(groups._0), f32(groups._1), f32(bound)])
     for id in textures:
         out.extend([0.0, f32(id)])
+    # Kind 2: the bilinear sampler kernels read `source` and `sample` through.
+    if sampler:
+        out.extend([2.0, 0.0])
     out.push(f32(uniforms.len()))
     out.extend(uniforms)
 
@@ -470,6 +493,7 @@ fn record(
     origins: &List[f64],
     bounds: Rect,
     linear: bool,
+    first: bool = false,
 ) -> List[f32]:
     let mut out: List[f32] = [
         f32(scope.width),
@@ -486,7 +510,7 @@ fn record(
     for value in origins:
         out.push(f32(value))
     out.extend([f32(bounds.x), f32(bounds.y), f32(bounds.width), f32(bounds.height)])
-    out.extend([if linear: 1.0 else: 0.0, 0.0, 0.0, 0.0])
+    out.extend([if linear: 1.0 else: 0.0, if first: 1.0 else: 0.0, 0.0, 0.0])
     out
 
 tests:
@@ -511,7 +535,7 @@ tests:
         n
 
     fn pipelines() -> Pipelines:
-        Pipelines { load: 0, store: 1, kernels: { "k": 2u32 } }
+        Pipelines { load: 0, store: 1, kernels: { "k": 2u32 }, stores: { "k": 3u32 } }
 
     it("draws a vector-only program with no offscreen work"):
         program := Program { background: Color::black(), ops: [square()] }
@@ -522,9 +546,11 @@ tests:
         ops := [scope(Affine::identity())..., scope(Affine::translate(50.0, 0.0))...]
         program := Program { background: Color::black(), ops }
         out := Planner::new().plan(&program, &pipelines())
-        # One atlas, one render, and one scope's three textures.
+        # One atlas, one render, and the scope's result: its one kernel
+        # reads the atlas and writes the result, with no half floats.
         assert_equal(count(&out, RENDER), 1)
-        assert_equal(count(&out, TEXTURE), 4)
+        assert_equal(count(&out, TEXTURE), 2)
+        assert_equal(count(&out, DISPATCH), 1)
 
     it("reuses textures across frames"):
         program := Program { background: Color::black(), ops: scope(Affine::identity()) }

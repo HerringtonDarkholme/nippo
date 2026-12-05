@@ -24,7 +24,7 @@ hd sends each frame as one list of numbers, in one call. Native executes it in o
 | `free id` | Drops texture `id` |
 | `buffer id floats...` | Makes sure storage buffer `id` holds the floats |
 | `render id` ... `end` | Draws the vector ops between them into texture `id` with Vello |
-| `dispatch pipeline gx gy resources... uniforms` | Runs a compiled compute pipeline: binding 0 is the uniforms, then the textures and buffers in order |
+| `dispatch pipeline gx gy resources... uniforms` | Runs a compiled compute pipeline: binding 0 is the uniforms, then the textures, buffers and the shared bilinear sampler in order |
 | `draw pipeline target clear vertices instances resources... uniforms` | Runs a compiled render pipeline into texture `target`, premultiplied over, with the same bindings |
 | `draw texture id transform` | Draws texture `id` as an image in the scene being built |
 | end of list | Renders the frame's own scene to the output and reads it back |
@@ -49,7 +49,7 @@ Vello and the shader passes share one host-owned GPU context and queue.
 
 Vello 0.12's `Renderer::render_to_texture` takes a device, queue, scene and texture view; its documented target is `Rgba8Unorm` with `STORAGE_BINDING`. It does not accept an arbitrary FP16 render target. `register_texture` uses the image-atlas path, requires RGBA8/`COPY_SRC` and assumes straight alpha unless the image says it is premultiplied (its `fine` shader handles both); it copies, so it is not a zero-copy bridge for processed images. Changed overrides require `mark_override_image_dirty`. Queue ordering is feasible, but the public API does not promise embedding every Vello draw and custom pass in one caller-owned command buffer. [Vello Renderer API](https://docs.rs/vello/0.12.0/vello/struct.Renderer.html).
 
-So hd's load pass converts Vello's straight 8-bit output to premultiplied half floats, and its store pass converts back for drawing. FP16 intermediates can improve subsequent glow accumulation; they cannot restore precision or range already lost upstream. Establish the selected path's transfer/alpha behavior with small color-ramp and blend fixtures: `Unorm` alone does not specify image meaning. Preserve the fast vector-only route for scenes that do not need extra passes.
+So a scope's first kernel converts Vello's straight 8-bit output to premultiplied working color as it reads, passes between kernels hold premultiplied half floats, and its last kernel converts back to straight 8-bit as it writes: each kernel compiles twice, once writing half floats and once as a last pass. A scope with one kernel is one dispatch. Only a scope without kernels runs the separate load and store passes. FP16 intermediates can improve subsequent glow accumulation; they cannot restore precision or range already lost upstream. Establish the selected path's transfer/alpha behavior with small color-ramp and blend fixtures: `Unorm` alone does not specify image meaning. Preserve the fast vector-only route for scenes that do not need extra passes.
 
 ## Preparation, footage and sound
 

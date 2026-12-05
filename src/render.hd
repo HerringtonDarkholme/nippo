@@ -11,7 +11,7 @@ use pkg.geom.{Affine, Size}
 use pkg.native.{BAD_KERNEL, Gpu, Media, Output, Shaper, describe}
 use pkg.node.{Drawing, Node, add}
 use pkg.plan.{Pipelines, Planner}
-use pkg.shading.{LOAD, STORE, frame, geometry_frame}
+use pkg.shading.{LOAD, STORE, frame, geometry_frame, last_frame}
 use pkg.resolve.{Picture, ResolveError, Resolver}
 use pkg.style.{Color, hex}
 use pkg.time.{Frame, Rate, Span, Time}
@@ -369,6 +369,7 @@ impl Painter:
         for wgsl in sources:
             if !pipelines.kernels.contains_key(wgsl):
                 _ := pipelines.kernels.insert(wgsl, compile_wgsl(frame(wgsl))?)
+                _ := pipelines.stores.insert(wgsl, compile_wgsl(last_frame(wgsl))?)
         for wgsl in shapes:
             if !pipelines.geometry.contains_key(wgsl):
                 _ := pipelines.geometry.insert(wgsl, compile_wgsl(geometry_frame(wgsl))?)
@@ -717,7 +718,8 @@ pub fn build_only(video: &Video) -> Result[(i64, i64), RenderError] $ Shaper + C
         let mut pipelines = painter.pipelines.unwrap_or(Pipelines { load: 0, store: 1 })
         for wgsl in kernel_sources(&program):
             if !pipelines.kernels.contains_key(wgsl):
-                _ := pipelines.kernels.insert(wgsl, u32(pipelines.kernels.len() + 2))
+                _ := pipelines.kernels.insert(wgsl, u32(2 * pipelines.kernels.len() + 2))
+                _ := pipelines.stores.insert(wgsl, u32(2 * pipelines.stores.len() + 3))
         for wgsl in geometry_sources(&program):
             if !pipelines.geometry.contains_key(wgsl):
                 _ := pipelines.geometry.insert(wgsl, u32(1000 + pipelines.geometry.len()))

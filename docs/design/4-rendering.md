@@ -38,6 +38,7 @@ A shader runs `wgsl` once for every pixel of its region, reading the pixels of i
 - `input(i, p)`: input `i`'s pixels, premultiplied, bilinear, transparent outside
 - `source(p)`: the same as `input(0, p)`
 - `texel(i, q)`: input `i`'s pixel at whole-pixel position `q`, unfiltered: one load, for loops over many taps
+- `sample(q)`: input 0 between whole pixels, in `texel`'s coordinates; `sample(q + (0.5, 0))` is halfway to the next pixel. One filtered load inside the region, so a blur reads two taps for the price of one
 - `param(i)`: `params[i]`, for `i` below 16
 - `unit(p)`: `p` in the node's own units, so shapes match its layout
 
@@ -59,7 +60,7 @@ and read `SIZE` (the region in pixels), `SCALE` (pixels per unit), `REGION` (`x 
 - **Group opacity differs from child opacity.** Two opaque children each at 50% give 75% alpha where they overlap; an opaque group at 50% stays 50% there.
 - **Grouping, isolation and caching are different.** Caching never changes blending, resolution or meaning.
 - **Bounds are explicit.** Shaders expand paint bounds without changing layout bounds; crops are deliberate operations.
-- **Color space is per video.** `SrgbDirect` (the default) runs effects on sRGB-encoded values. `LinearToSdr` decodes at the load pass and encodes at the store pass, so blur, glow, masks and user kernels mix light linearly; the record's `space` tells kernels which, `working(c)` brings an sRGB parameter into the working space and `display(c)` takes a working color out to grade it as seen. Vello's vector blending stays sRGB either way.
+- **Color space is per video.** `SrgbDirect` (the default) runs effects on sRGB-encoded values. `LinearToSdr` decodes as a scope's first kernel reads its input and encodes as its last kernel writes the result, so blur, glow, masks and user kernels mix light linearly; the record's `space` tells kernels which, `working(c)` brings an sRGB parameter into the working space and `display(c)` takes a working color out to grade it as seen. Vello's vector blending stays sRGB either way.
 
 ## The looks library
 

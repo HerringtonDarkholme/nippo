@@ -41,7 +41,7 @@ All twenty-six projects render and pass their checks.
 ## In progress
 
 - **Shaders are the one pixel primitive** (done): `shader(wgsl, inputs, params, extent)` replaced `Fx`. Blur, wipes, luma masks and transitions are library code. Stroke styles, fill rules and path clips are in.
-- **Thin native** (done): `pkg.plan` orders scopes, reuses identical ones, packs atlases and pools textures; `pkg.shading` holds the kernel frame and the load and store passes. Native runs the command list of chapter 5.
+- **Thin native** (done): `pkg.plan` orders scopes, reuses identical ones, packs atlases and pools textures; `pkg.shading` holds the kernel frame, whose first pass reads the atlas and last writes the 8-bit result. Native runs the command list of chapter 5.
 - **Vello stays** as the 2D rasterizer; chapter 5 lists what would reopen that.
 - **Geometry** (done): render pipelines and storage buffers in native; `geometry` nodes, and particles (`dots`, sparks, confetti, dust) as library code over them. Geometry draws straight into a premultiplied 8-bit texture that Vello draws.
 

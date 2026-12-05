@@ -54,15 +54,20 @@ fn kernel(p: vec2<f32>) -> vec4<f32> {
     let taps = min(i32(ceil(param(0) * SCALE * 1.5)), 191);
     if taps <= 0 { return source(p); }
     let sigma = max(f32(taps) / 3.0, 0.01);
-    var step = vec2<i32>(1, 0);
-    if param(1) > 0.5 { step = vec2<i32>(0, 1); }
-    let q = vec2<i32>(floor(p));
-    var sum = vec4<f32>(0.0);
-    var total = 0.0;
-    for (var k = -taps; k <= taps; k++) {
-        let w = exp(-f32(k * k) / (2.0 * sigma * sigma));
-        sum += w * texel(0, q + step * k);
-        total += w;
+    var step = vec2<f32>(1.0, 0.0);
+    if param(1) > 0.5 { step = vec2<f32>(0.0, 1.0); }
+    let q = floor(p);
+    var sum = sample(q);
+    var total = 1.0;
+    // Taps k and k + 1 as one filtered load between them, weighted by both.
+    for (var k = 1; k <= taps; k += 2) {
+        let a = exp(-f32(k * k) / (2.0 * sigma * sigma));
+        var b = 0.0;
+        if k < taps { b = exp(-f32((k + 1) * (k + 1)) / (2.0 * sigma * sigma)); }
+        let w = a + b;
+        let o = (f32(k) * a + f32(k + 1) * b) / w;
+        sum += w * (sample(q + step * o) + sample(q - step * o));
+        total += 2.0 * w;
     }
     return sum / total;
 }
