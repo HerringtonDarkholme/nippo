@@ -21,3 +21,4 @@ Http = true
 
 [dev-capabilities]
 Process = true
+Env = true

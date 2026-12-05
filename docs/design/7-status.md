@@ -17,7 +17,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 - Geometry nodes, and particles as library code over them: dots, sparks, confetti, dust, and particle assembly from any fill, text included (`assembly`).
 - Bar charts with keyed marks (`data-story`, in three aspect ratios).
 - Code: a lexer, highlighting, morphs by token correspondence, and source focus (`walkthrough`).
-- Narration: recorded speech replayed by hash, voiceovers with cues and word timing, and captions with SRT and WebVTT export (`explainer`). `hd run record_speech` records missing segments with macOS `say` and estimates word timing.
+- Narration: recorded speech replayed by hash, voiceovers with cues and word timing, and captions with SRT and WebVTT export (`explainer`). `hd run record_speech` records missing segments: with `ELEVENLABS_API_KEY` set, through ElevenLabs' `with-timestamps` endpoint (`pkg.tts`: character times grouped into words, confidence 1, timing "aligned by ElevenLabs"; `ELEVENLABS_VOICE` picks the voice); otherwise with macOS `say`, with word timing estimated from syllables (confidence 0.6).
 - Backgrounds (aurora, grid), neon titles and lower thirds, keyframed tracks, springs and speed ramps (`social`).
 - Checks: preflight, and every declared check at the first, last and every 8th frame: glyphs, text and captions inside the canvas or safe area, overlap, stable layout, chart labels and domain, morph endpoints and ties, captions covering speech (heard in the audio), asset failures, and identical frames when sampled in another order.
 
@@ -51,7 +51,6 @@ Scenes without effects stay within 5% of the vector-only path. Measure preparati
 
 ## Next
 
-- A speech provider with real word alignment (an HTTP TTS adapter writing the same recordings with confidence 1).
 - `style_words(scale=...)` scales a word about its center without reflow, so a long emphasized word can close the space before it. A spacing-aware emphasis is a recipe to add, not a change to the primitive.
 - `social` is GPU-bound at about 150 fps: its film finish takes the whole portrait frame, aurora included.
 - Depth for geometry, then meshes and product shots.

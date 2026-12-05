@@ -1,0 +1,135 @@
+## A text-to-speech adapter with real word timing (design §5): ElevenLabs'
+## `convert-with-timestamps` endpoint returns the audio and the start and
+## end of every character, which become word spans with confidence 1.
+## The `record_speech` task uses it when `ELEVENLABS_API_KEY` is set;
+## renders only read what it retained.
+
+use std.encoding.base64.Base64
+use std.encoding.json.decode
+use std.encoding.{Deserialize, Serialize}
+use std.http.{Http, HeaderName, Request}
+use std.url.Url
+use pkg.prepare.{Recording, TimedWord}
+use pkg.wav.Pcm
+
+## The premade voice "narrator" maps to, unless `ELEVENLABS_VOICE` names one.
+pub let DEFAULT_VOICE: string = "21m00Tcm4TlvDq8ikWAM"
+## Samples a second of the PCM the endpoint is asked for.
+pub let RATE: u32 = 24000
+
+@derive(Serialize)
+struct Ask:
+    text: string
+    model_id: string
+
+@derive(Deserialize, Debug)
+pub struct Alignment:
+    pub characters: List[string]
+    pub character_start_times_seconds: List[f64]
+    pub character_end_times_seconds: List[f64]
+
+@derive(Deserialize, Debug)
+pub struct Timed:
+    pub audio_base64: string
+    pub alignment: Alignment
+
+## Speaks `text` in voice `voice_id`; the recording's audio is a WAV.
+pub fn speak!(
+    key: string,
+    voice: string,
+    voice_id: string,
+    text: string,
+) -> Result[(Recording, List[u8]), string] $ Http:
+    let .Ok(url) = Url::parse(
+        "https://api.elevenlabs.io/v1/text-to-speech/$voice_id/with-timestamps?output_format=pcm_$RATE",
+    ) else:
+        return .Err("a malformed voice id: $voice_id")
+    request := Request::post(url)
+        .set_header(HeaderName.Other("xi-api-key"), key)
+        .set_json(Ask { text, model_id: "eleven_multilingual_v2" })
+    response := match request.send!():
+        .Ok(r) => r
+        .Err(error) => return .Err("the request failed: $error")
+    body := match response.text():
+        .Ok(t) => t
+        .Err(error) => return .Err("the response had no body: $error")
+    if !response.status.is_success():
+        return .Err("ElevenLabs answered ${debug(response.status)}: $body")
+    recording(voice, text, body)
+
+## Reads the endpoint's JSON: raw 16-bit PCM in base64, and character
+## times, which become word spans.
+pub fn recording(
+    voice: string,
+    text: string,
+    body: string,
+) -> Result[(Recording, List[u8]), string]:
+    timed := match decode::[Timed](body):
+        .Ok(t) => t
+        .Err(error) => return .Err("unexpected JSON: $error")
+    samples := match Base64.Standard.decode(timed.audio_base64):
+        .Ok(b) => b
+        .Err(error) => return .Err("the audio isn't base64: $error")
+    pcm := Pcm { rate: RATE, channels: 1, data: samples }
+    words := words_of(&timed.alignment)
+    .Ok(
+        (
+            Recording {
+                voice,
+                text,
+                seconds: pcm.seconds(),
+                words,
+                timing: "aligned by ElevenLabs",
+            },
+            pcm.encode(),
+        ),
+    )
+
+## Groups timed characters into words at whitespace: a word starts with
+## its first character and ends with its last.
+pub fn words_of(a: &Alignment) -> List[TimedWord]:
+    let mut out: List[TimedWord] = []
+    let current = ""
+    let start = 0.0
+    let end = 0.0
+    let count = a.characters.len()
+    if a.character_start_times_seconds.len() < count:
+        count = a.character_start_times_seconds.len()
+    if a.character_end_times_seconds.len() < count:
+        count = a.character_end_times_seconds.len()
+    for i in 0..count:
+        c := a.characters[i]
+        if c.trim().is_empty():
+            if current != "":
+                out.push(TimedWord { text: current, start, end, confidence: 1.0 })
+                current = ""
+            continue
+        if current == "":
+            start = a.character_start_times_seconds[i]
+        current = "$current$c"
+        end = a.character_end_times_seconds[i]
+    if current != "":
+        out.push(TimedWord { text: current, start, end, confidence: 1.0 })
+    out
+
+tests:
+    it("turns character times into word spans"):
+        a := Alignment {
+            characters: ["H", "i", " ", "t", "h", "e", "r", "e", "."],
+            character_start_times_seconds: [0.0, 0.1, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5],
+            character_end_times_seconds: [0.1, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6],
+        }
+        assert_equal(
+            words_of(&a),
+            [
+                TimedWord { text: "Hi", start: 0.0, end: 0.2, confidence: 1.0 },
+                TimedWord { text: "there.", start: 0.25, end: 0.6, confidence: 1.0 },
+            ],
+        )
+
+    it("reads the endpoint's response into a WAV recording"):
+        body := "{\"audio_base64\": \"AAAAAA==\", \"alignment\": {\"characters\": [\"o\", \"k\"], \"character_start_times_seconds\": [0.0, 0.05], \"character_end_times_seconds\": [0.05, 0.1]}}"
+        let (rec, wav) = recording("narrator", "ok", body).unwrap()
+        assert_equal(rec.words.len(), 1)
+        assert_equal(rec.timing, "aligned by ElevenLabs")
+        assert_equal(wav.len(), 44 + 4)

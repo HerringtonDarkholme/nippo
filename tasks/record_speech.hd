@@ -1,5 +1,7 @@
 ## Records the narration every project asks for and the speech folder
-## lacks, with the system's `say` (macOS). Word timing is estimated: the
+## lacks. With `ELEVENLABS_API_KEY` set, ElevenLabs speaks it and times
+## every word (`pkg.tts`, confidence 1; `ELEVENLABS_VOICE` picks the
+## voice). Otherwise the system's `say` (macOS) speaks it. Word timing is estimated: the
 ## spoken region is found in the audio, and words share it by syllables,
 ## with pauses at punctuation. Captions read well with it; a provider
 ## with real alignment can write the same files with confidence 1.
@@ -7,6 +9,8 @@
 use std.console.{Console, println}
 use std.encoding.json.encode_pretty
 use std.fs.{FsRead, FsWrite, create_dir_all, read_bytes, stat, write_text}
+use std.fs.write_bytes
+use std.host.{Env, env}
 use std.http.Http
 use std.path.Path
 use std.process.{Command, Process}
@@ -15,6 +19,7 @@ use pkg.math.{CollectedMath, Typesetter}
 use pkg.native.{Media, Shaper}
 use pkg.prepare.{AssetRead, FsAssets, Recording, Speech, Spoken, TimedWord, speech_key}
 use pkg.time.Time
+use pkg.tts
 use pkg.wav.{Pcm, decode}
 
 ROOT := "speech"
@@ -31,7 +36,7 @@ impl Speech for Collector:
         silence := Pcm { rate: 24000, channels: 1, data: [] }.then_silence(1.0)
         .Ok(Spoken { audio: silence.encode(), duration: Time::from_seconds(1.0), words: [] })
 
-pub fn main!() -> void $ Console + FsRead + FsWrite + Http + Process + Shaper + Media:
+pub fn main!() -> void $ Console + FsRead + FsWrite + Http + Process + Shaper + Media + Env:
     collector := box(Collector {})
     for project in projects():
         _ := $.with(
@@ -41,6 +46,11 @@ pub fn main!() -> void $ Console + FsRead + FsWrite + Http + Process + Shaper + 
         ):
             (project.build)!()
     _ := create_dir_all!(Path(ROOT))
+    api_key := env("ELEVENLABS_API_KEY")
+    voice_id := env("ELEVENLABS_VOICE").unwrap_or(tts.DEFAULT_VOICE)
+    match api_key:
+        .Some(_) => println("speaking with ElevenLabs, voice $voice_id")
+        .None => println("speaking with say; set ELEVENLABS_API_KEY for aligned word timing")
     let recorded = 0
     for (voice, text) in collector.asked:
         key := speech_key(voice, text)
@@ -48,7 +58,16 @@ pub fn main!() -> void $ Console + FsRead + FsWrite + Http + Process + Shaper + 
         match stat!(folder.join("$key.json")):
             .Ok(.Some(_)) => continue
             _ => pass
-        match record!(voice, text, folder.join("$key.wav")):
+        let made: Result[Recording, string] = match api_key:
+            .Some(secret) =>
+                match tts.speak!(secret, voice, voice_id, text):
+                    .Ok((recording, wav)) =>
+                        match write_bytes!(folder.join("$key.wav"), wav):
+                            .Ok(_) => .Ok(recording)
+                            .Err(error) => .Err("$error")
+                    .Err(reason) => .Err(reason)
+            .None => record!(voice, text, folder.join("$key.wav"))
+        match made:
             .Ok(recording) =>
                 _ := write_text!(folder.join("$key.json"), encode_pretty(recording))
                 recorded += 1
