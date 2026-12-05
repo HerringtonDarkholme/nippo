@@ -7,6 +7,7 @@
 //! the file hd names.
 
 mod canvas;
+mod effects;
 mod encoder;
 mod media;
 mod shaper;

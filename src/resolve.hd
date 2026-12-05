@@ -3,11 +3,11 @@
 ## only where an image operation needs it.
 
 use pkg.display.{Op, Program}
-use pkg.geom.{Affine, Rect, Size, rounded_rect}
+use pkg.geom.{Affine, Point, Rect, Size, rounded_rect}
 use pkg.layout.{Arranged, Flex, Insets, Item, arrange}
 use pkg.native.{SHORT, Shaper, describe}
-use pkg.node.{Node, TextNode}
-use pkg.style.Color
+use pkg.node.{Edge, Node, TextNode}
+use pkg.style.{Color, Paint, Stop}
 use pkg.time.Time
 use pkg.typeset.{Shaped, decode, extent, line_count, place}
 
@@ -166,9 +166,49 @@ impl Resolver:
                 self.walk(&*child, transform, size, ops)?
                 ops.push(.PopLayer)
             .Named(child, _) => self.walk(&*child, transform, given, ops)?
-            .Effect(_, effect) =>
-                return .Err(.Unsupported("the image effect ${debug(effect)}", "#1"))
-            .Masked(_, _) => return .Err(.Unsupported("masks and reveals", "#1"))
+            .Effect(child, effect) =>
+                if !effect.runs():
+                    return .Err(.Unsupported("the image effect ${debug(effect)}", "#1"))
+                # The child is drawn in the scope's own units, so the effect's
+                # radius is too, and the scope draws back under `transform`.
+                let mut inner: List[Op] = []
+                self.walk(&*child, Affine::identity(), given, &mut inner)?
+                match paint_bounds(&inner):
+                    .Some(painted) =>
+                        reach := effect.reach()
+                        region := painted.grow(reach, reach, reach, reach)
+                        ops.push(
+                            .Isolate(region, pixel_scale(transform, region), transform, effect),
+                        )
+                        ops.extend(inner)
+                        ops.push(.EndIsolate)
+                    .None => pass
+            .Masked(child, mask) =>
+                match mask:
+                    .Alpha(shape, invert) =>
+                        ops.push(.PushLayer(1.0))
+                        self.walk(&*child, transform, given, ops)?
+                        ops.push(.PushMask(invert))
+                        self.walk(&*shape, transform, given, ops)?
+                        ops.push(.PopLayer)
+                        ops.push(.PopLayer)
+                    .Luma(_, _) => return .Err(.Unsupported("luminance masks", "#1"))
+                    .Reveal(.Wipe(progress, from, feather)) =>
+                        if progress >= 1.0:
+                            self.walk(&*child, transform, given, ops)?
+                        else if progress > 0.0:
+                            let mut inner: List[Op] = []
+                            self.walk(&*child, Affine::identity(), given, &mut inner)?
+                            match paint_bounds(&inner):
+                                .Some(painted) =>
+                                    ops.push(.PushLayer(1.0))
+                                    ops.extend(moved(inner, transform))
+                                    ops.push(.PushMask(false))
+                                    ops.push(wipe(painted, progress, from, feather, transform))
+                                    ops.push(.PopLayer)
+                                    ops.push(.PopLayer)
+                                .None => pass
+                    .Reveal(other) => return .Err(.Unsupported("the reveal ${debug(other)}", "#1"))
             .Particles(_) => return .Err(.Unsupported("particles", "#7"))
             .Samples(layers) =>
                 for layer in layers:
@@ -296,8 +336,132 @@ fn shrink(given: Size, insets: Insets) -> Size:
         height: (given.height - insets.top - insets.bottom).max(0.0),
     }
 
+# ---------------------------------------------------------------- scopes
+
+## The box around `rect` once `t` has moved it.
+fn transformed(rect: Rect, t: Affine) -> Rect:
+    corners := [
+        t.apply(Point { x: rect.x, y: rect.y }),
+        t.apply(Point { x: rect.x + rect.width, y: rect.y }),
+        t.apply(Point { x: rect.x, y: rect.y + rect.height }),
+        t.apply(Point { x: rect.x + rect.width, y: rect.y + rect.height }),
+    ]
+    let low = corners[0]
+    let high = corners[0]
+    for p in corners:
+        low = Point { x: low.x.min(p.x), y: low.y.min(p.y) }
+        high = Point { x: high.x.max(p.x), y: high.y.max(p.y) }
+    Rect { x: low.x, y: low.y, width: high.x - low.x, height: high.y - low.y }
+
+fn joined(so_far: Rect?, more: Rect) -> Rect?:
+    match so_far:
+        .Some(r) => .Some(r.union(more))
+        .None => .Some(more)
+
+## Where `ops` paint, in their own coordinates. Glyph boxes are generous:
+## an em above the baseline and half an em below.
+pub fn paint_bounds(ops: &List[Op]) -> Rect?:
+    let found: Rect? = .None
+    let depth = 0
+    for op in ops:
+        match op:
+            .Isolate(region, _, transform, _) =>
+                if depth == 0:
+                    found = joined(found, transformed(region, transform))
+                depth += 1
+            .EndIsolate => depth -= 1
+            _ if depth > 0 => pass
+            .Fill(outline, _, transform) =>
+                found = joined(found, transformed(outline.bounds(), transform))
+            .Stroke(outline, width, _, transform) =>
+                half := width / 2.0
+                found = joined(
+                    found,
+                    transformed(outline.bounds().grow(half, half, half, half), transform),
+                )
+            .Glyphs(_, size, glyphs, _, transform) =>
+                let k = 0
+                while k + 2 < glyphs.len():
+                    x := f64(glyphs[k + 1])
+                    y := f64(glyphs[k + 2])
+                    cell := Rect { x, y: y - size, width: size, height: size * 1.5 }
+                    found = joined(found, transformed(cell, transform))
+                    k += 3
+            .Image(_, width, height, transform) =>
+                found = joined(found, transformed(Rect { width, height }, transform))
+            _ => pass
+    found
+
+## `ops` drawn under `t` as well: every transform at the top level gets `t`
+## first. Ops inside an isolated scope stay in the scope's units.
+fn moved(ops: List[Op], t: Affine) -> List[Op]:
+    let mut out: List[Op] = []
+    let depth = 0
+    for op in ops:
+        let next = op
+        match op:
+            .Isolate(region, scale, transform, fx) =>
+                depth += 1
+                if depth == 1:
+                    next = .Isolate(region, scale, t.then(transform), fx)
+            .EndIsolate => depth -= 1
+            _ if depth > 0 => pass
+            .Fill(outline, paint, transform) => next = .Fill(outline, paint, t.then(transform))
+            .Stroke(outline, width, paint, transform) =>
+                next = .Stroke(outline, width, paint, t.then(transform))
+            .Glyphs(font, size, glyphs, color, transform) =>
+                next = .Glyphs(font, size, glyphs, color, t.then(transform))
+            .Image(id, width, height, transform) =>
+                next = .Image(id, width, height, t.then(transform))
+            .Particles(data, transform) => next = .Particles(data, t.then(transform))
+            .PushClip(outline, transform) => next = .PushClip(outline, t.then(transform))
+            _ => pass
+        out.push(next)
+    out
+
+## Pixels per unit for a scope drawn under `t`: the transform's area scale,
+## kept to textures no larger than 4096 pixels a side.
+fn pixel_scale(t: Affine, region: Rect) -> f64:
+    area := (t.a * t.d - t.b * t.c).abs()
+    let scale = area.sqrt().max(0.1).min(4.0)
+    longest := region.width.max(region.height)
+    if longest * scale > 4096.0:
+        scale = 4096.0 / longest
+    scale
+
+## The mask a wipe draws: opaque behind the edge, clear ahead of it, a
+## `feather` wide ramp between. At 0 the edge is before the box; at 1 the
+## ramp is past it.
+fn wipe(painted: Rect, progress: f64, from: Edge, feather: f64, transform: Affine) -> Op:
+    soft := feather.max(0.5)
+    margin := soft * 2.0 + 1.0
+    area := painted.grow(margin, margin, margin, margin)
+    middle := painted.center()
+    let (start, end) = match from:
+        .Left =>
+            edge := painted.x + progress * (painted.width + soft)
+            (Point { x: edge - soft, y: middle.y }, Point { x: edge, y: middle.y })
+        .Right =>
+            edge := painted.x + painted.width - progress * (painted.width + soft)
+            (Point { x: edge + soft, y: middle.y }, Point { x: edge, y: middle.y })
+        .Top =>
+            edge := painted.y + progress * (painted.height + soft)
+            (Point { x: middle.x, y: edge - soft }, Point { x: middle.x, y: edge })
+        .Bottom =>
+            edge := painted.y + painted.height - progress * (painted.height + soft)
+            (Point { x: middle.x, y: edge + soft }, Point { x: middle.x, y: edge })
+    paint := Paint::Linear(
+        start,
+        end,
+        [
+            Stop { offset: 0.0, color: Color::white() },
+            Stop { offset: 1.0, color: Color::white().fade(0.0) },
+        ],
+    )
+    .Fill(rounded_rect(area.x, area.y, area.width, area.height), paint, transform)
+
 tests:
-    use pkg.node.{Fx, column, group, rect, row, text}
+    use pkg.node.{Fx, Reveal, column, group, rect, row, text}
 
     ## A shaper for tests: every byte is its own glyph, 10 wide, in font 0.
     struct MonoShaper:
@@ -359,10 +523,55 @@ tests:
 
     it("reports an effect it can't draw yet, rather than skipping it"):
         $.with(Shaper=box(MonoShaper {})):
-            scene := square(10.0).fx(Fx::glow(10.0, 0.3))
+            scene := square(10.0).fx(Fx::light_sweep(0.5, 1.0))
             match Resolver::new().resolve(&scene, Color::black()):
                 .Err(.Unsupported(_, issue)) => assert_equal(issue, "#1")
                 _ => panic("expected Unsupported")
+
+    it("isolates an effect in the scope's own units, grown by its reach"):
+        $.with(Shaper=box(MonoShaper {})):
+            scene := square(10.0)
+                .fx(Fx::glow(4.0, 0.5))
+                .transform(Affine::scale(2.0, 2.0))
+                .translate(100.0, 0.0)
+            program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            match program.ops[0]:
+                .Isolate(region, scale, transform, _) =>
+                    assert_equal(region, Rect { x: -6.0, y: -6.0, width: 22.0, height: 22.0 })
+                    assert_equal(scale, 2.0)
+                    assert_equal(
+                        transform,
+                        Affine::translate(100.0, 0.0).then(Affine::scale(2.0, 2.0)),
+                    )
+                _ => panic("expected an isolated scope first")
+            # The square inside is drawn as if nothing moved it.
+            assert_equal(fills(program), [Affine::identity()])
+            assert_equal(program.ops[program.ops.len() - 1], .EndIsolate)
+
+    it("applies effects in written order: glow then mask is not mask then glow"):
+        $.with(Shaper=box(MonoShaper {})):
+            wiped := Reveal::wipe(0.5)
+            glow_first := square(10.0).fx(Fx::glow(4.0, 0.5)).reveal(wiped)
+            mask_first := square(10.0).reveal(wiped).fx(Fx::glow(4.0, 0.5))
+            a := Resolver::new().resolve(&glow_first, Color::black()).expect("resolves")
+            b := Resolver::new().resolve(&mask_first, Color::black()).expect("resolves")
+            assert_equal(a.ops[0], .PushLayer(1.0))
+            match b.ops[0]:
+                .Isolate(_, _, _, _) => pass
+                _ => panic("expected the glow outside the mask")
+
+    it("skips a wipe at 0 and draws the plain source at 1"):
+        $.with(Shaper=box(MonoShaper {})):
+            hidden := square(10.0).reveal(Reveal::wipe(0.0))
+            shown := square(10.0).reveal(Reveal::wipe(1.0))
+            assert_equal(
+                Resolver::new().resolve(&hidden, Color::black()).expect("resolves").ops,
+                [],
+            )
+            assert_equal(
+                Resolver::new().resolve(&shown, Color::black()).expect("resolves").ops,
+                Resolver::new().resolve(&square(10.0), Color::black()).expect("resolves").ops,
+            )
 
     it("rejects text over its line limit"):
         $.with(Shaper=box(MonoShaper {})):

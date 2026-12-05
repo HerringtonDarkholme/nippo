@@ -1,6 +1,7 @@
 ## The example projects, by name: the CLI's registry.
 
 use pkg.examples.data_story
+use pkg.examples.effects
 use pkg.examples.first_light
 use pkg.examples.explainer
 use pkg.examples.social
@@ -24,6 +25,23 @@ pub fn projects() -> List[Project]:
             name: "first-light-44s",
             about: "first-light looped to 44 s, for timing",
             build: build_first_light_long,
+        },
+        Project {
+            name: "effects",
+            about: "glow, shadow, blur and wipes, and their order",
+            build: build_effects,
+        },
+        Project {
+            name: "fx-0",
+            about: "44 s busy frame, no effects: for timing",
+            build: build_fx_0,
+        },
+        Project { name: "fx-1", about: "the same with one glow", build: build_fx_1 },
+        Project { name: "fx-3", about: "the same with three effects", build: build_fx_3 },
+        Project {
+            name: "fx-nested",
+            about: "the same with a glow nested in a shadow",
+            build: build_fx_nested,
         },
         Project {
             name: "explainer",
@@ -53,6 +71,21 @@ fn build_first_light_long!() -> Result[List[Video], PrepareError] $ Speaking + R
     one := first_light.video()
     length := sec(44)
     .Ok([Video { ...one, duration: length, picture: one.picture.loop_for(length) }])
+
+fn build_effects!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    .Ok([effects.video()])
+
+fn build_fx_0!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    .Ok([effects.bench(0)])
+
+fn build_fx_1!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    .Ok([effects.bench(1)])
+
+fn build_fx_3!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    .Ok([effects.bench(3)])
+
+fn build_fx_nested!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
+    .Ok([effects.bench(4)])
 
 fn build_explainer!() -> Result[List[Video], PrepareError] $ Speaking + Reading:
     props := ExplainerProps {}

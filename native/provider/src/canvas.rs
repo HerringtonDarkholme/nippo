@@ -1,6 +1,7 @@
 //! `native.Gpu`: decodes the display program hd encodes into a Vello scene,
 //! draws it on the GPU, and writes the pixels into the open output.
-//! Offscreen passes for image effects come with issue #1.
+//! Effect scopes go through `effects`: drawn offscreen, processed by a
+//! compute pass, and drawn back as images.
 //!
 //! Drawing is pipelined: `draw` submits its frame and then reads back the
 //! frame before it, so the GPU draws one frame while hd builds the next.
@@ -13,10 +14,11 @@ use std::ffi::c_void;
 use std::time::Instant;
 
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
-use vello::peniko::{Blob, Brush, Color, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix};
+use vello::peniko::{Blob, BlendMode, Brush, Color, Compose, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix};
 use vello::wgpu;
 use vello::{AaConfig, AaSupport, Glyph, RenderParams, Renderer, RendererOptions, Scene};
 
+use crate::effects::{bucket, Effect, Effects};
 use crate::{bytes, floats, instance, release, shared, Shared, BAD_INPUT, ENCODER_FAILED, GPU_FAILED, NOT_OPEN, NO_GPU, OK};
 
 struct Gpu {
@@ -54,11 +56,13 @@ struct Canvas {
     images: Vec<ImageBrush>,
     /// Nanoseconds spent inside `draw`, `repeat` and `flush`.
     in_calls: f64,
+    /// Effect pipelines and textures, made when a frame first needs them.
+    effects: Option<Effects>,
 }
 
 #[no_mangle]
 pub extern "C" fn canvas_create() -> *mut c_void {
-    instance(Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), in_calls: 0.0 })
+    instance(Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), in_calls: 0.0, effects: None })
 }
 
 #[no_mangle]
@@ -206,31 +210,53 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Builds `scene` from an encoded display list; returns its background.
-fn decode(scene: &mut Scene, list: &[f32], full: Rect, shared: &Shared, images: &[ImageBrush]) -> Option<Color> {
+/// What decoding needs besides the numbers: the GPU, for effect passes.
+struct Context<'a> {
+    gpu: &'a mut Gpu,
+    effects: &'a mut Option<Effects>,
+    shared: &'a Shared,
+    images: &'a [ImageBrush],
+}
+
+/// Builds `scene` from an encoded display program; returns its background.
+/// Effect scopes are drawn and processed on the GPU as they're met, so their
+/// passes are queued before the frame that draws them.
+fn decode(scene: &mut Scene, list: &[f32], full: Rect, context: &mut Context) -> Option<Color> {
     let mut r = Reader { numbers: list, at: 0 };
     let background = r.color()?;
     scene.reset();
-    while r.at < list.len() {
+    if let Some(effects) = context.effects.as_mut() {
+        effects.reset();
+    }
+    if ops(scene, &mut r, Affine::IDENTITY, full, context)? {
+        return None; // an end of scope with no scope open
+    }
+    Some(background)
+}
+
+/// Decodes operations into `scene`, each transform after `base`, until the
+/// list ends (false) or an end-of-scope op (true).
+fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, context: &mut Context) -> Option<bool> {
+    while r.at < r.numbers.len() {
         match r.one()? as u32 {
             1 => {
                 let (transform, paint, path) = (r.transform()?, r.paint()?, r.path()?);
-                scene.fill(Fill::NonZero, transform, &paint, None, &path);
+                scene.fill(Fill::NonZero, base * transform, &paint, None, &path);
             }
             2 => {
                 let (transform, paint, width, path) = (r.transform()?, r.paint()?, r.one()?, r.path()?);
                 let stroke = Stroke::new(width as f64).with_caps(Cap::Round).with_join(Join::Round);
-                scene.stroke(&stroke, transform, &paint, None, &path);
+                scene.stroke(&stroke, base * transform, &paint, None, &path);
             }
             3 => {
                 let (transform, color) = (r.transform()?, r.color()?);
                 let (font, size, len) = (r.one()? as usize, r.one()?, r.one()? as usize);
                 let glyphs = r.take(len)?;
-                let (data, coords) = shared.fonts.get(font)?;
+                let (data, coords) = context.shared.fonts.get(font)?;
                 scene
                     .draw_glyphs(data)
                     .font_size(size)
-                    .transform(transform)
+                    .transform(base * transform)
                     .normalized_coords(coords)
                     .brush(color)
                     .draw(Fill::NonZero, glyphs.chunks_exact(3).map(|g| Glyph { id: g[0] as u32, x: g[1], y: g[2] }));
@@ -240,28 +266,58 @@ fn decode(scene: &mut Scene, list: &[f32], full: Rect, shared: &Shared, images: 
                 scene.push_layer(Fill::NonZero, Mix::Normal, opacity.clamp(0.0, 1.0), Affine::IDENTITY, &full);
             }
             5 => scene.pop_layer(),
-            6 => {
-                let (transform, color) = (r.transform()?, r.color()?);
-                let s = r.take(6)?;
-                let rect = Rect::new(s[0] as f64, s[1] as f64, (s[0] + s[2]) as f64, (s[1] + s[3]) as f64);
-                // `blur` is the shadow's reach; a gaussian reaches about two standard deviations.
-                scene.draw_blurred_rounded_rect(transform, rect, color, s[4] as f64, (s[5] / 2.0) as f64);
-            }
             7 => {
                 let (transform, path) = (r.transform()?, r.path()?);
-                scene.push_clip_layer(Fill::NonZero, transform, &path);
+                scene.push_clip_layer(Fill::NonZero, base * transform, &path);
             }
             8 => {
                 let transform = r.transform()?;
                 let s = r.take(3)?;
-                let image = images.get(s[0] as usize)?;
+                let image = context.images.get(s[0] as usize)?;
                 let (sx, sy) = (s[1] as f64 / image.image.width as f64, s[2] as f64 / image.image.height as f64);
-                scene.draw_image(image, transform * Affine::scale_non_uniform(sx, sy));
+                scene.draw_image(image, base * transform * Affine::scale_non_uniform(sx, sy));
             }
+            9 => {
+                // What follows until the layer's end keeps (or, inverted, removes) the layer below.
+                let compose = if r.one()? != 0.0 { Compose::DestOut } else { Compose::DestIn };
+                scene.push_layer(Fill::NonZero, BlendMode::new(Mix::Normal, compose), 1.0, Affine::IDENTITY, &full);
+            }
+            10 => {
+                let region = r.take(4)?;
+                let scale = r.one()? as f64;
+                let transform = r.transform()?;
+                let e = r.take(10)?;
+                let (x, y, w, h) = (region[0] as f64, region[1] as f64, region[2] as f64, region[3] as f64);
+                let width = bucket((w * scale).ceil() as u32);
+                let height = bucket((h * scale).ceil() as u32);
+                let inner = Affine::scale(scale) * Affine::translate((-x, -y));
+                let mut sub = Scene::new();
+                let own = Rect::new(0.0, 0.0, width as f64, height as f64);
+                if !ops(&mut sub, r, inner, own, context)? {
+                    return None; // the scope never ended
+                }
+                let px = scale as f32;
+                let effect = Effect {
+                    kind: e[0] as u32,
+                    radius: e[1] * px,
+                    strength: e[2],
+                    offset: (e[3] * px, e[4] * px),
+                    tint: if e[5] != 0.0 { Some([e[6], e[7], e[8], e[9]]) } else { None },
+                };
+                let gpu = &mut *context.gpu;
+                if context.effects.is_none() {
+                    *context.effects = Some(Effects::new(&gpu.device)?);
+                }
+                let effects = context.effects.as_mut()?;
+                let image = effects.apply(&gpu.device, &gpu.queue, &mut gpu.renderer, &sub, width, height, effect)?;
+                let place = base * transform * Affine::translate((x, y)) * Affine::scale(1.0 / scale);
+                scene.draw_image(&image, place);
+            }
+            11 => return Some(true),
             _ => return None,
         }
     }
-    Some(background)
+    Some(false)
 }
 
 /// Queues one frame of pixels for the writer thread of encoder `session`.
@@ -321,7 +377,8 @@ unsafe fn draw(canvas: &mut Canvas, list: *const f32, list_len: usize) -> i32 {
     let full = Rect::new(0.0, 0.0, target.width as f64, target.height as f64);
     let background = {
         let shared = shared();
-        match decode(&mut canvas.scene, floats(list, list_len), full, &shared, &canvas.images) {
+        let mut context = Context { gpu, effects: &mut canvas.effects, shared: &shared, images: &canvas.images };
+        match decode(&mut canvas.scene, floats(list, list_len), full, &mut context) {
             Some(background) => background,
             None => return BAD_INPUT,
         }

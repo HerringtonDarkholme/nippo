@@ -374,6 +374,24 @@ The skeleton in `src/` type-checks these signatures, and `src/examples/` holds t
 - **`Frame` is a requirement, not a parameter.** A view or builder that animates declares `$ Frame` and reads `now()`, `progress(start, end, ease)`, `last_sample_time()` or `clip_length()`. Views are `fn() -> Node $ Frame`, and `headline(p)` replaces `headline(f, p)`. A clip installs its own `Frame` provider for what it draws, so delayed, retimed and echoed children see their own clocks. `clip.show()` draws a nested clip at the current time. Time-aware library calls read the frame themselves: `reveal_words`, `captions`, `Background::aurora`, `Fx::film_finish` and particle emitters no longer take a `time` argument. The row also tells the renderer something: a builder without `$ Frame` can't change over time, so its result can be cached across frames. **Measured:** looking up the provider costs about 3 ns more per call than passing a struct (5.3 ns vs 2.2 ns, over 20M calls). That's about 0.6 µs for a frame making 200 `progress()` calls.
 - **Retimed clips keep the frame grid only for whole-frame shifts.** Offsets, loops and ping-pongs by a whole number of frames stay on it. Speed changes and freezes drop it, and then `last_sample_time()` refuses rather than guessing.
 - **First light (2026-12-05).** `src/examples/first_light.hd` renders end to end through clips, local time, word reveals, echo, speed and fades. Looped to 1,320 frames at 1080p it renders in 3.86 s (340 fps; hd builds a frame in 0.03 ms, and about 2.4 s is spent waiting on x264). The old renderer did its 1,320-frame intro in 4.48 s (295 fps) on the same machine. The scenes differ, so this is a sanity check, not a benchmark. Both are bound by the encoder.
+- **Effects on the GPU (#1).**
+  - **How scopes work:** an `.fx` scope is drawn by Vello into a pooled offscreen texture (sides rounded up to 64 px). It goes through a two-pass separable gaussian in WGSL that also composites the halo, and is registered back into Vello as an image drawn under the scope's transform. One shader covers glow, shadow and blur.
+  - **Alpha:** Vello writes straight alpha, so the pass premultiplies on read and converts back on write.
+  - **Masks:** alpha masks and wipes need no offscreen pass. They are Vello layers with `DestIn`/`DestOut` composition.
+  - **Not yet:** luminance masks, ink/liquid reveals, light sweep, card flip and film finish report "not implemented (#1)".
+  - **Stills** (`nippo still effects`) show both laws. Glow-then-wipe cuts the halo, wipe-then-glow wraps the wiped edge. A row's glow differs from a glow on each child, whose halos spill over their neighbours.
+  - **Measured** at 1,320 frames, 1080p, x264 `veryfast`:
+
+    | Effects a frame | fps | Limited by |
+    |---|---|---|
+    | 0 | 342–353 | encoder |
+    | 1 glow | 324–341 | encoder |
+    | 3 (glow, shadow, glow) | 287–294 | GPU, 1.9 s waiting |
+    | 4, one nested | 212–216 | GPU, 3.2 s waiting |
+
+    The plain vector path did not slow down.
+  - **What it costs:** skipping the compute pass leaves the nested case at 266 fps. So about 1.6 ms a frame is the extra Vello render per scope, and 0.9 ms is the blur. Precomputing weights instead of calling `exp` per tap changed nothing measurable.
+  - **Next speedups:** batch every scope at one nesting depth into a single Vello render (#8), then downsample for large radii.
 - **`Time` counts flicks** (1/705,600,000 s) as an `i64`. Every common video and audio rate, NTSC rates included, lands on whole flicks. Boundaries are exact without a general rational type, and times order, add and hash as integers.
 - **No implicit conversion.** hd has no implicit `TextNode → Node`. `text(...)` returns a `Node` with a `Text` variant. `reveal_words`, `style_words` and `focus_source` are `Node` methods that reach text or code through layout and paint wrappers. Past an image operation they give an `Invalid` node, which preflight reports with a fix. This check happens at preflight, not in the type checker.
 - **Echo is a `Clip` method** (`clip.echo(count, spacing, decay, tail)`), not `Fx::echo`. The signature alone shows that echo needs a clip. `clip.fx(effect)` lifts an image effect over every sample.

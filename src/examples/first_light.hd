@@ -1,7 +1,7 @@
 ## First light: the smallest video that runs the whole vNext path. Three
 ## beats in a series with fades, each on its own clock; a word reveal; an
 ## echo and a speed change on a clip; a progress bar on the video's clock.
-## No effects or masks yet: those come with issue #1.
+## No image effects: `src/examples/effects.hd` has those.
 
 use pkg.prelude.{
     Clip,

@@ -10,7 +10,7 @@
 
 use pkg.geom.{Affine, Outline, Rect}
 use pkg.style.{Color, Paint, Stop}
-use pkg.node.{Fx, Reveal}
+use pkg.node.Fx
 
 @derive(Eq, Debug)
 pub enum Op:
@@ -24,19 +24,13 @@ pub enum Op:
     PushLayer(opacity: f64)
     PushClip(outline: Outline, transform: Affine)
     PopLayer
-    ## Begins an offscreen scope; ends at the matching `EndIsolate`.
+    ## Inside a layer: what's drawn from here to the layer's `PopLayer`
+    ## keeps the layer's pixels by its alpha (or, inverted, removes them).
+    PushMask(invert: bool)
+    ## Begins an offscreen scope; ends at the matching `EndIsolate`. The
+    ## ops inside are in the scope's units.
     Isolate(region: Rect, scale: f64, transform: Affine, fx: Fx)
     EndIsolate
-    ## The ops until `EndMask` are the mask; then the masked content until `EndMasked`.
-    BeginMask(region: Rect, scale: f64, transform: Affine, luma: bool, invert: bool)
-    ## A procedural mask needs no ops of its own.
-    BeginReveal(region: Rect, scale: f64, transform: Affine, reveal: Reveal)
-    EndMask
-    EndMasked
-    ## Several weighted samples of one scope, accumulated: echo, motion blur.
-    BeginSamples(region: Rect, scale: f64, transform: Affine)
-    NextSample(weight: f64)
-    EndSamples
 
 ## A whole frame.
 @derive(Eq, Debug)
@@ -50,9 +44,6 @@ impl Program:
         for op in self.ops:
             match op:
                 .Isolate(_, _, _, _) => return false
-                .BeginMask(_, _, _, _, _) => return false
-                .BeginReveal(_, _, _, _) => return false
-                .BeginSamples(_, _, _) => return false
                 _ => pass
         true
 
@@ -64,6 +55,9 @@ PUSH_LAYER := 4.0f32
 POP_LAYER := 5.0f32
 PUSH_CLIP := 7.0f32
 IMAGE := 8.0f32
+PUSH_MASK := 9.0f32
+ISOLATE := 10.0f32
+END_ISOLATE := 11.0f32
 
 # Paint kinds.
 SOLID := 0.0f32
@@ -91,6 +85,27 @@ fn push_paint(out: &mut List[f32], paint: Paint) -> void:
             out.extend([RADIAL, f32(center.x), f32(center.y), f32(radius)])
             push_stops(out, stops)
 
+fn push_tint(out: &mut List[f32], color: Color?) -> void:
+    match color:
+        .Some(c) =>
+            out.push(1.0)
+            push_color(out, c)
+        .None => out.extend([0.0f32, 0.0, 0.0, 0.0, 0.0])
+
+## The resolver only isolates blur, glow and shadow; it reports the rest as unsupported.
+fn push_effect(out: &mut List[f32], fx: Fx) -> void:
+    match fx:
+        .Blur(radius) =>
+            out.extend([0.0f32, f32(radius), 1.0, 0.0, 0.0])
+            push_tint(out, .None)
+        .Glow(radius, strength, color) =>
+            out.extend([1.0f32, f32(radius), f32(strength), 0.0, 0.0])
+            push_tint(out, color)
+        .Shadow(offset, radius, color) =>
+            out.extend([2.0f32, f32(radius), 1.0, f32(offset.x), f32(offset.y)])
+            push_tint(out, .Some(color))
+        other => panic("an effect the GPU can't run: ${debug(other)}")
+
 fn push_transform(out: &mut List[f32], t: Affine) -> void:
     out.extend([f32(t.a), f32(t.b), f32(t.c), f32(t.d), f32(t.e), f32(t.f)])
 
@@ -105,12 +120,16 @@ fn push_transform(out: &mut List[f32], t: Affine) -> void:
 ##   - `5` pop layer
 ##   - `7` push clip: `transform(6) n path(n)`
 ##   - `8` image: `transform(6) id width height`
+##   - `9` push mask: `invert` (1 or 0)
+##   - `10` isolate: `x y width height scale transform(6) effect(10)`, then
+##     the scope's operations, in its units, until
+##   - `11` end isolate
 ##
 ## A transform is `a b c d e f`; a path is as `Outline.encode` writes it. A
 ## paint is a kind, then: `0` solid `color(4)`; `1` linear `x1 y1 x2 y2`
 ## stops; `2` radial `cx cy radius` stops. Stops are a count, then
-## `offset color(4)` each. Offscreen ops (isolation, masks, samples) come
-## with issue #1; the resolver doesn't emit them yet.
+## `offset color(4)` each. An effect is `kind radius strength ox oy
+## tinted r g b a` in the scope's units: kind 0 blur, 1 glow, 2 shadow.
 pub fn encode(program: &Program) -> List[f32]:
     let mut out: List[f32] = []
     push_color(&mut out, program.background)
@@ -148,7 +167,23 @@ pub fn encode(program: &Program) -> List[f32]:
                 out.push(f32(path.len()))
                 out.extend(path)
             .PopLayer => out.push(POP_LAYER)
-            other => panic("todo(#1): encode ${debug(other)}")
+            .PushMask(invert) =>
+                out.extend([PUSH_MASK, if invert: 1.0 else: 0.0])
+            .Isolate(region, scale, transform, fx) =>
+                out.extend(
+                    [
+                        ISOLATE,
+                        f32(region.x),
+                        f32(region.y),
+                        f32(region.width),
+                        f32(region.height),
+                        f32(scale),
+                    ],
+                )
+                push_transform(&mut out, transform)
+                push_effect(&mut out, fx)
+            .EndIsolate => out.push(END_ISOLATE)
+            other => panic("todo(#7): encode ${debug(other)}")
     out
 
 tests:

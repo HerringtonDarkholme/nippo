@@ -190,8 +190,21 @@ impl Fx:
     pub fn film_finish(preset: FilmPreset, seed: u64) -> Fx $ Frame:
         .FilmFinish(preset, now(), seed)
     ## How far the effect's pixels reach past the source's, on each side.
+    ## A radius is about two standard deviations of the blur; the blur
+    ## reaches three, so one and a half radii.
     pub fn reach(&self) -> f64:
-        panic("todo")
+        match *self:
+            .Glow(radius, _, _) => radius * 1.5
+            .Blur(radius) => radius * 1.5
+            .Shadow(offset, radius, _) => radius * 1.5 + offset.x.abs().max(offset.y.abs())
+            _ => 0.0
+    ## True for the effects the GPU path runs today.
+    pub fn runs(&self) -> bool:
+        match *self:
+            .Glow(_, _, _) => true
+            .Blur(_) => true
+            .Shadow(_, _, _) => true
+            _ => false
 
 ## What a mask keeps.
 @derive(Eq, Debug)
