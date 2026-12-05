@@ -11,6 +11,7 @@ use pkg.examples.gate
 use pkg.examples.explainer
 use pkg.examples.sentence
 use pkg.examples.transitions
+use pkg.examples.costs
 use pkg.examples.social
 use pkg.examples.surfaces
 use pkg.examples.walkthrough
@@ -67,6 +68,11 @@ pub fn projects() -> List[Project]:
             build: build_footage,
         },
         Project { name: "formula", about: "Typst math as outlines", build: build_formula },
+        Project {
+            name: "costs",
+            about: "one variant per recipe over the same frame, for the cost table",
+            build: build_costs,
+        },
         Project {
             name: "surfaces",
             about: "glass, patterns and audio-reactive drivers",
@@ -147,6 +153,9 @@ fn build_footage!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_formula!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([formula.video(formula.prepare!()?)])
+
+fn build_costs!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok(costs.videos())
 
 fn build_surfaces!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([surfaces.video(surfaces.prepare!()?)])

@@ -83,13 +83,27 @@ A `Look` is `fn(Node) -> Node`, applied with `node.look(look)` or `clip.look(loo
 
 | Recipe | Contract |
 |---|---|
-| `smear(dx, dy)` | Directional blur along a vector in units, up to 96 taps; identity at zero; grows paint by half the vector |
+| `smear(dx, dy)` | A directional box blur along a vector in units, as two passes: about `2√L` samples for a streak `L` pixels long; identity at zero; grows paint by half the vector |
 | `whip_pan(toward, distance, streak)` | Both samples translate together, eased; `smear` peaks at the middle |
 | `film_burn(seed, x, y)` | One two-input shader: a seeded fbm front from `(x, y)`, warm overexposure ahead, a hot rim |
 | `prism(amount, angle)`, `prism_transition(amount, angle)` | Eight hue-weighted taps along a segment, normalized per channel; alpha is the taps' maximum |
 | `page_curl(radius, angle)` | The outgoing sample rolled on a cylinder sweeping corner to corner; the back shows as paper; a soft shadow on the incoming sample |
 
 Looks that need two copies of their source (glow, shadow) draw it twice; identical scopes in a frame share one result, so the copy costs only vector drawing. Library versions, defaults and seeds are part of render identity.
+
+## Quality and cost
+
+`Video.effect_scale(scale)` draws every effect scope and geometry layer at `scale` of full resolution. GPU cost falls by about `scale²`; vector drawing outside the scopes stays sharp. `nippo render --draft` (and `still`, `sheet`) uses 0.5. Kernels see the scale as `SCALE` and keep their sizes in units, so a draft keeps the final layout.
+
+The `costs` project has one variant per recipe over the same 1080p frame (`COSTS` names them). The table below comes from `nippo render costs --variant N`: 120 frames, x264 `veryfast`, best of three, on an M3 Max under load. The bare frame is encoder-bound at 260–290 fps, so a recipe within that range costs less than the run-to-run noise.
+
+| Tier | Recipes | Final | Draft |
+|---|---|---|---|
+| Below noise on a card-sized subject | blur, glow, shadow, light sweep, card flip, ink and liquid reveals, wipe, smear, prism, echo ×4, motion blur ×8 | 210–270 fps | same |
+| One full-frame pass | glass panel, aurora, film finish, prism and page-curl transitions | 205–225 fps | 170–250 fps |
+| Two full frames streaked | whip pan, film burn | 155–200 fps | 200–230 fps |
+
+Measure on the target machine before relying on a tier. Readback is double-buffered, so the report's GPU wait shows only the GPU time the CPU couldn't hide. Per-pass GPU time would need timestamp queries.
 
 ## A coherent effect library
 

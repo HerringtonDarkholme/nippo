@@ -4,6 +4,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 ## Built
 
+- Quality and cost: `effect_scale` and `--draft` draw effects at reduced resolution (`social` 167 → about 205 fps); the `costs` project measures every recipe over one frame (chapter 4's table). `smear` became a two-pass box, which took the whip pan from 88 to 155–194 fps.
 - Glass, patterns and audio-reactive drivers (`surfaces`: glass over an aurora, a ring stepping on onsets, a seeded scatter rippling in, beads along a path, a level meter; 110–146 fps). Scope regions honor clips.
 - Transitions (`transitions`): whip pan over a directional `smear`, film burn, prism split and page curl, each a `Transition.With` in `pkg.transitions` (202 fps over the lab).
 - Linear light for effects: with `ColorPipeline::LinearToSdr`, load decodes sRGB, effects (blur, glow, masks, shaders) work in linear light, and store encodes it again; `working(c)` converts color parameters and `display(c)` grades as displayed (the film finish). Vello's own vector blending stays sRGB. fx-1 309–321 fps.
@@ -25,7 +26,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 - The integration gate (`gate`): chapter 1's `headline` and chapter 3's `emphasized_headline`, reused with other props and clocks, retimed by a speed ramp and echoed, glow and mask in both orders, a particle assembly from the title's fill, a film finish under captions that stay sharp. Shuffled-order sampling gives identical programs.
 
-All fourteen projects render and pass their checks.
+All fifteen projects render and pass their checks.
 
 ## In progress
 

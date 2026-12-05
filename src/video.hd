@@ -132,6 +132,8 @@ pub struct Video:
     pub markers: List[Marker] = []
     pub color: ColorPipeline = .SrgbDirect
     pub checks: List[Check] = []
+    ## Effects render at this fraction of full resolution (`effect_scale`).
+    pub effect_scale: f64 = 1.0
 
 impl Video:
     pub fn new(
@@ -174,6 +176,11 @@ impl Video:
         Video { ...self, color: pipeline }
     pub fn verify(self, checks: List[Check]) -> Video:
         Video { ...self, checks }
+    ## Draws effect scopes and geometry at `scale` of full resolution:
+    ## about `scale²` of their GPU cost. Vector drawing outside them stays
+    ## sharp. 1 for final output; 0.5 is a quick draft.
+    pub fn effect_scale(self, scale: f64) -> Video:
+        Video { ...self, effect_scale: scale }
 
 ## A named project the CLI can build: preparation, then one video per variant.
 pub struct Project:

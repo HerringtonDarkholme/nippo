@@ -39,6 +39,8 @@ struct Options:
     preset: string = "veryfast"
     ## where recorded speech is kept
     speech: string = "speech"
+    ## draw effects at half resolution, for quick looks
+    draft: bool = false
 
 pub fn main!() -> ExitCode $ Args + Console + FsRead + Http + Shaper + Gpu + Media + Output + Clock:
     options := match Options::parse_args():
@@ -77,7 +79,7 @@ pub fn main!() -> ExitCode $ Args + Console + FsRead + Http + Shaper + Gpu + Med
             .Err(error) =>
                 eprintln("nippo: the fonts of ${project.name}: $error")
                 return ExitCode(1)
-    run!(options, video)
+    run!(options, if options.draft: video.effect_scale(0.5) else: video)
 
 fn run!(
     options: Options,

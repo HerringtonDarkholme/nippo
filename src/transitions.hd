@@ -12,27 +12,45 @@ use pkg.node.{Edge, Look, Node, group, shader}
 
 # ---------------------------------------------------------------- smear
 
-## A directional blur: every pixel averages the source along a segment
-## `param(0), param(1)` units long, centered on it.
+## One pass of a directional box blur `param(2)` units long along the
+## unit direction `param(0), param(1)`. In pixels that's a box `L` long;
+## pass 0 (`param(3)`) averages `√L` neighbours, pass 1 averages `L/√L`
+## of those runs end to end: about `2√L` samples instead of `L`.
 pub let SMEAR: string = """
 fn kernel(p: vec2<f32>) -> vec4<f32> {
-    let d = vec2<f32>(param(0), param(1)) * SCALE;
-    let taps = min(i32(ceil(length(d))), 96);
-    if taps <= 1 { return source(p); }
-    var sum = vec4<f32>(0.0);
-    for (var k = 0; k <= taps; k++) {
-        sum += source(p + d * (f32(k) / f32(taps) - 0.5));
+    let length = param(2) * SCALE;
+    if length < 1.0 { return source(p); }
+    let run = max(ceil(sqrt(length)), 1.0);
+    var n = i32(run);
+    var step = 1.0;
+    if param(3) > 0.5 {
+        n = i32(ceil(length / run));
+        step = run;
     }
-    return sum / f32(taps + 1);
+    if n <= 1 { return source(p); }
+    let d = vec2<f32>(param(0), param(1)) * step;
+    var sum = vec4<f32>(0.0);
+    let middle = f32(n - 1) / 2.0;
+    for (var k = 0; k < n; k++) {
+        sum += source(p + d * (f32(k) - middle));
+    }
+    return sum / f32(n);
 }
 """
 
 ## Motion blur along `(dx, dy)` units: the streak a fast move leaves.
-## Identity for a zero vector; grows the paint by half the streak.
+## Identity for a zero vector; grows the paint by half the streak. Two
+## box passes, about `2√L` samples for a streak `L` pixels long.
 pub fn smear(dx: f64, dy: f64) -> Look:
     fn(node: Node) -> Node:
         length := (dx * dx + dy * dy).sqrt()
-        if length < 0.5: node else: node.shade(SMEAR, params=[dx, dy], reach=length / 2.0)
+        if length < 0.5:
+            node
+        else:
+            ux := dx / length
+            uy := dy / length
+            node.shade(SMEAR, params=[ux, uy, length, 0.0], reach=length / 2.0)
+                .shade(SMEAR, params=[ux, uy, length, 1.0])
 
 fn direction(toward: Edge) -> Point:
     match toward:

@@ -87,6 +87,9 @@ pub struct Resolver:
     path: List[string] = []
     ## Above 0 inside a shader's own input walks, which inspection ignores.
     quiet: usize = 0
+    ## Effect scopes and geometry render at this fraction of full
+    ## resolution: 1 for final output, less for drafts.
+    effect_scale: f64 = 1.0
     ## Above 0 while inspection walks a shader's inputs where they really
     ## sit: what they hold counts only if nothing draws it directly.
     effect: usize = 0
@@ -101,6 +104,10 @@ impl Resolver:
 
     pub fn with_pictures(pictures: Map[string, Picture]) -> Resolver:
         Resolver { pictures }
+
+    ## The same resolver drawing effects at `scale` of full resolution.
+    pub fn at_effect_scale(self, scale: f64) -> Resolver:
+        Resolver { ...self, effect_scale: scale.max(0.1).min(1.0) }
 
     pub fn resolve(
         &mut self,
@@ -364,7 +371,14 @@ impl Resolver:
                         ),
                     )
                 if g.count > 0 && g.bounds.width > 0.0 && g.bounds.height > 0.0:
-                    ops.push(.Draw(g.bounds, pixel_scale(transform, g.bounds), transform, g))
+                    ops.push(
+                        .Draw(
+                            g.bounds,
+                            pixel_scale(transform, g.bounds) * self.effect_scale,
+                            transform,
+                            g,
+                        ),
+                    )
             .Samples(layers) =>
                 for layer in layers:
                     if layer.weight <= 0.0:
@@ -451,7 +465,15 @@ impl Resolver:
                         return .Ok(())
         if region.width <= 0.0 || region.height <= 0.0:
             return .Ok(())
-        ops.push(.Isolate(region, pixel_scale(transform, region), transform, inputs.len(), passes))
+        ops.push(
+            .Isolate(
+                region,
+                pixel_scale(transform, region) * self.effect_scale,
+                transform,
+                inputs.len(),
+                passes,
+            ),
+        )
         for inner in drawn:
             ops.extend(inner)
             ops.push(.EndInput)
