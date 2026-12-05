@@ -47,7 +47,7 @@ pub(crate) struct WgpuEngine {
     /// batch can't write into a buffer an earlier one still reads.
     pub(crate) batch: Option<Vec<wgpu::CommandBuffer>>,
     deferred_bufs: Vec<(BufferProperties, Buffer)>,
-    deferred_textures: Vec<Texture>,
+    deferred_textures: Vec<(Texture, TextureView)>,
 }
 
 enum PipelineState {
@@ -115,6 +115,8 @@ struct BindMapBuffer {
 struct BindMap {
     buf_map: HashMap<ResourceId, BindMapBuffer>,
     image_map: HashMap<ResourceId, (Texture, TextureView)>,
+    /// nippo: textures freed by earlier renders, by size, format and usage.
+    texture_pool: HashMap<(u32, u32, wgpu::TextureFormat, TextureUsages), Vec<(Texture, TextureView)>>,
     pending_clears: HashSet<ResourceId>,
 }
 
@@ -401,7 +403,102 @@ impl WgpuEngine {
             device.create_command_encoder(&CommandEncoderDescriptor { label: Some(label) });
         #[cfg(feature = "wgpu-profiler")]
         let query = profiler.begin_query(label, &mut encoder);
-        for command in &recording.commands {
+        // nippo: consecutive GPU dispatches share one compute pass. wgpu
+        // splits a command buffer at every pass, and on Metal each piece
+        // (plus an empty one for its barriers) is a command buffer the
+        // driver submits one by one, about 0.1 ms each: a pass per
+        // dispatch kept the GPU waiting on submission. Bind groups for the
+        // run are made first, since making one may record a buffer clear,
+        // which can't go inside a pass; a buffer cleared there is new to
+        // this recording, so no earlier dispatch of the run touches it.
+        // wgpu orders the dispatches within the pass as it does passes.
+        let mut at = 0;
+        while at < recording.commands.len() {
+            let gpu_dispatch = |command: &Command| match command {
+                Command::Dispatch(shader_id, _, _) | Command::DispatchIndirect(shader_id, _, _, _) => {
+                    matches!(self.shaders[shader_id.0].select(), ShaderKind::Wgpu(_))
+                }
+                _ => false,
+            };
+            if gpu_dispatch(&recording.commands[at]) {
+                let mut end = at;
+                while end < recording.commands.len() && gpu_dispatch(&recording.commands[end]) {
+                    end += 1;
+                }
+                let mut work = Vec::with_capacity(end - at);
+                for command in &recording.commands[at..end] {
+                    match command {
+                        Command::Dispatch(shader_id, (x, y, z), bindings) => {
+                            if *x == 0 || *y == 0 || *z == 0 {
+                                continue; // https://github.com/linebender/vello/issues/637
+                            }
+                            let ShaderKind::Wgpu(wgpu_shader) = self.shaders[shader_id.0].select() else { unreachable!() };
+                            let bind_group = transient_map.create_bind_group(
+                                &mut self.bind_map,
+                                &mut self.pool,
+                                device,
+                                queue,
+                                &mut encoder,
+                                &wgpu_shader.bind_group_layout,
+                                bindings,
+                            );
+                            work.push((shader_id.0, bind_group, Ok((*x, *y, *z))));
+                        }
+                        Command::DispatchIndirect(shader_id, proxy, offset, bindings) => {
+                            let ShaderKind::Wgpu(wgpu_shader) = self.shaders[shader_id.0].select() else { unreachable!() };
+                            let bind_group = transient_map.create_bind_group(
+                                &mut self.bind_map,
+                                &mut self.pool,
+                                device,
+                                queue,
+                                &mut encoder,
+                                &wgpu_shader.bind_group_layout,
+                                bindings,
+                            );
+                            transient_map.materialize_gpu_buf_for_indirect(
+                                &mut self.bind_map,
+                                &mut self.pool,
+                                device,
+                                queue,
+                                proxy,
+                            );
+                            work.push((shader_id.0, bind_group, Err((*proxy, *offset))));
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                {
+                    let mut cpass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
+                    for (shader, bind_group, size) in &work {
+                        let ShaderKind::Wgpu(wgpu_shader) = self.shaders[*shader].select() else { unreachable!() };
+                        #[cfg_attr(
+                            not(feature = "debug_layers"),
+                            expect(
+                                irrefutable_let_patterns,
+                                reason = "Render shaders are only enabled if we have the debug pipeline"
+                            )
+                        )]
+                        let PipelineState::Compute(pipeline) = &wgpu_shader.pipeline else {
+                            panic!("cannot issue a dispatch with a render pipeline");
+                        };
+                        cpass.set_pipeline(pipeline);
+                        cpass.set_bind_group(0, bind_group, &[]);
+                        match size {
+                            Ok((x, y, z)) => cpass.dispatch_workgroups(*x, *y, *z),
+                            Err((proxy, offset)) => {
+                                let buf = self.bind_map.get_gpu_buf(proxy.id).ok_or(
+                                    Error::UnavailableBufferUsed(proxy.name, "indirect dispatch"),
+                                )?;
+                                cpass.dispatch_workgroups_indirect(buf, *offset);
+                            }
+                        }
+                    }
+                }
+                at = end;
+                continue;
+            }
+            let command = &recording.commands[at];
+            at += 1;
             match command {
                 Command::Upload(buf_proxy, bytes) => {
                     transient_map
@@ -437,31 +534,7 @@ impl WgpuEngine {
                     let block_size = format
                         .block_copy_size(None)
                         .expect("ImageFormat must have a valid block size");
-                    let texture = device.create_texture(&wgpu::TextureDescriptor {
-                        label: None,
-                        size: wgpu::Extent3d {
-                            width: image_proxy.width,
-                            height: image_proxy.height,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                        format,
-                        view_formats: &[],
-                    });
-                    let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
-                        label: None,
-                        dimension: Some(TextureViewDimension::D2),
-                        usage: None,
-                        aspect: TextureAspect::All,
-                        mip_level_count: None,
-                        base_mip_level: 0,
-                        base_array_layer: 0,
-                        array_layer_count: None,
-                        format: Some(format),
-                    });
+                    let (texture, texture_view) = take_texture(&mut self.bind_map.texture_pool, device, image_proxy.width, image_proxy.height, format);
                     queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: &texture,
@@ -781,8 +854,8 @@ impl WgpuEngine {
             }
         }
         for id in free_images {
-            if let Some((texture, _view)) = self.bind_map.image_map.remove(&id) {
-                self.deferred_textures.push(texture);
+            if let Some(image) = self.bind_map.image_map.remove(&id) {
+                self.deferred_textures.push(image);
             }
         }
         if !batching {
@@ -797,9 +870,20 @@ impl WgpuEngine {
         for (props, buf) in self.deferred_bufs.drain(..) {
             self.pool.bufs.entry(props).or_default().push(buf);
         }
-        for texture in self.deferred_textures.drain(..) {
-            // TODO: have a pool to avoid needless re-allocation
-            texture.destroy();
+        // nippo: freed images go back to a pool. A new texture costs the
+        // driver a fresh mapping and wgpu a zero fill on the GPU, and
+        // Vello frees its image atlas and ramps after every render.
+        for (texture, view) in self.deferred_textures.drain(..) {
+            let key = (texture.width(), texture.height(), texture.format(), texture.usage());
+            self.bind_map.texture_pool.entry(key).or_default().push((texture, view));
+        }
+        let pooled: usize = self.bind_map.texture_pool.values().map(Vec::len).sum();
+        if pooled > MAX_POOLED_TEXTURES {
+            for (_, textures) in self.bind_map.texture_pool.drain() {
+                for (texture, _) in textures {
+                    texture.destroy();
+                }
+            }
         }
     }
 
@@ -965,31 +1049,7 @@ impl BindMap {
             Entry::Occupied(occupied) => occupied.into_mut(),
             Entry::Vacant(vacant) => {
                 let format = proxy.format.to_wgpu();
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d {
-                        width: proxy.width,
-                        height: proxy.height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                    format,
-                    view_formats: &[],
-                });
-                let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
-                    label: None,
-                    usage: None,
-                    dimension: Some(TextureViewDimension::D2),
-                    aspect: TextureAspect::All,
-                    mip_level_count: None,
-                    base_mip_level: 0,
-                    base_array_layer: 0,
-                    array_layer_count: None,
-                    format: Some(proxy.format.to_wgpu()),
-                });
+                let (texture, texture_view) = take_texture(&mut self.texture_pool, device, proxy.width, proxy.height, format);
                 vacant.insert((texture, texture_view))
             }
         }
@@ -997,6 +1057,48 @@ impl BindMap {
 }
 
 const SIZE_CLASS_BITS: u32 = 1;
+
+/// nippo: the most freed textures kept for reuse; past it the pool is
+/// emptied, so sizes no longer drawn don't hold memory.
+const MAX_POOLED_TEXTURES: usize = 24;
+
+/// nippo: a sampled, copyable 2D texture and its view, from `pool` when one
+/// of the same size and format was freed. A reused texture keeps its old
+/// pixels: Vello writes every part of an image it reads.
+fn take_texture(
+    pool: &mut HashMap<(u32, u32, wgpu::TextureFormat, TextureUsages), Vec<(Texture, TextureView)>>,
+    device: &Device,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+) -> (Texture, TextureView) {
+    let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+    if let Some(found) = pool.get_mut(&(width, height, format, usage)).and_then(Vec::pop) {
+        return found;
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        usage,
+        format,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        label: None,
+        usage: None,
+        dimension: Some(TextureViewDimension::D2),
+        aspect: TextureAspect::All,
+        mip_level_count: None,
+        base_mip_level: 0,
+        base_array_layer: 0,
+        array_layer_count: None,
+        format: Some(format),
+    });
+    (texture, view)
+}
 
 impl ResourcePool {
     /// Get a buffer from the pool or create one.
@@ -1154,31 +1256,7 @@ impl<'a> TransientBindMap<'a> {
                     }
                     if let Entry::Vacant(v) = bind_map.image_map.entry(proxy.id) {
                         let format = proxy.format.to_wgpu();
-                        let texture = device.create_texture(&wgpu::TextureDescriptor {
-                            label: None,
-                            size: wgpu::Extent3d {
-                                width: proxy.width,
-                                height: proxy.height,
-                                depth_or_array_layers: 1,
-                            },
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                            format,
-                            view_formats: &[],
-                        });
-                        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
-                            label: None,
-                            usage: None,
-                            dimension: Some(TextureViewDimension::D2),
-                            aspect: TextureAspect::All,
-                            mip_level_count: None,
-                            base_mip_level: 0,
-                            base_array_layer: 0,
-                            array_layer_count: None,
-                            format: Some(proxy.format.to_wgpu()),
-                        });
+                        let (texture, texture_view) = take_texture(&mut bind_map.texture_pool, device, proxy.width, proxy.height, format);
                         v.insert((texture, texture_view));
                     }
                 }
