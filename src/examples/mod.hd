@@ -1,6 +1,7 @@
 ## The example projects, by name: the CLI's registry.
 
 use pkg.examples.assembly
+use pkg.examples.bench_showcase
 use pkg.examples.data_story
 use pkg.examples.diagram
 use pkg.examples.effects
@@ -112,6 +113,11 @@ pub fn projects() -> List[Project]:
             name: "showcase",
             about: "every part of nippo in one piece, cut to a score written in code",
             build: build_showcase,
+        },
+        Project {
+            name: "bench-showcase",
+            about: "the showcase's first cut (42 s), kept for benchmarks against bench/remotion",
+            build: build_bench_showcase,
         },
         Project {
             name: "wall",
@@ -236,3 +242,6 @@ fn build_wall!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_showcase!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([showcase.video(showcase.prepare!()?)])
+
+fn build_bench_showcase!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([bench_showcase.video(bench_showcase.prepare!()?)])

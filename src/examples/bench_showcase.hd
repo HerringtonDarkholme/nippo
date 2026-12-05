@@ -1,0 +1,671 @@
+## The showcase's first cut, kept unchanged as the piece `bench/remotion`
+## rebuilds, for benchmarks.
+##
+## The showcase: every part of nippo in one 42-second piece, cut to a score
+## written in code. Seven scenes joined by the transitions library, each
+## starting on a bar of a 120 BPM track that `pkg.synth` renders at
+## preparation; the same notes, analyzed, drive the beat-reactive parts.
+##
+## 1 gather: a particle assembly, sparks, a neon glow and a light sweep
+## 2 words: a staggered word reveal, emphasis, then a text morph
+## 3 surfaces: glass over an aurora, a ring stepping on each beat, a
+##   seeded scatter rippling in, beads along a wave
+## 4 data: a bar chart and counter, a code morph, Typst math, card flips
+## 5 footage: one file on three clocks: forward, half speed and reversed
+## 6 depth: a lathed, labeled bottle on a turntable
+## 7 finale: an extruded title swinging in, a comet trail, confetti and
+##   the feature list
+##
+## Every scene runs under a film finish; the score is leveled to -14 LUFS.
+
+use pkg.prelude.{
+    BarChart,
+    Check,
+    Child,
+    Clip,
+    CodeMatching,
+    CodeMorphPlan,
+    CodeStyle,
+    Color,
+    ColorPipeline,
+    Column,
+    Drawing,
+    FontSet,
+    Node,
+    NumberFormat,
+    ParticleAssembly,
+    ParticleEffect,
+    PrepareError,
+    Rate,
+    Spring,
+    Table,
+    Target,
+    Time,
+    Video,
+    at,
+    canvas,
+    card_flip,
+    circle,
+    column,
+    film_finish,
+    glow,
+    hex,
+    light_sweep,
+    ms,
+    now,
+    parallel,
+    prepare_code_morph,
+    prepare_particle_assembly,
+    progress,
+    rect,
+    sec,
+    shadow,
+    text,
+}
+use pkg.footage.{Footage, prepare_footage}
+use pkg.geom.{Outline, Point, Size, polyline, rounded_rect}
+use pkg.looks.Background
+use pkg.loudness.Loudness
+use pkg.math.{Math, prepare_math}
+use pkg.node.{Build, add, group, node}
+use pkg.patterns.{along, grid, ring, scatter, spread}
+use pkg.prepare.{AudioClip, Preparing, analyze_samples}
+use pkg.reactive.{Reactive, reactive}
+use pkg.solid.{Material, Mesh, lathe, prepare_extruded, swing_in, turntable}
+use pkg.surface.glass
+use pkg.synth.{Track, midi}
+use pkg.text_morph.{TextMorph, prepare_text_morph}
+use pkg.transitions.{film_burn, page_curl, prism_transition, whip_pan}
+
+let INK: string = "#05060f"
+let BEAT: f64 = 0.5
+# Where each scene starts, in seconds: every one on a bar line.
+let STARTS: List[f64] = [0.0, 6.0, 12.0, 18.0, 24.0, 28.0, 34.0]
+let LENGTH: f64 = 42.0
+
+let CODE_BEFORE: string = "fn total(items: List[f64]) -> f64:\n    let sum = 0.0\n    for item in items:\n        sum += item\n    sum"
+let CODE_AFTER: string = "fn total(items: List[f64]) -> f64:\n    items.iter().fold(0.0, fn(sum, item): sum + item)"
+
+pub struct Prepared:
+    pub score: AudioClip
+    pub drive: Reactive
+    pub gather: ParticleAssembly
+    pub words: TextMorph
+    pub code: CodeMorphPlan
+    pub euler: Math
+    pub clip: Footage
+    pub bottle: Mesh
+    pub title: Mesh
+    pub dots: List[Point]
+    pub reach: List[f64]
+
+# ---------------------------------------------------------------- the score
+
+## Am, F, C, G: a root and a triad (MIDI notes) for each bar.
+fn chord(bar: i64) -> (i64, List[i64]):
+    match bar % 4:
+        0 => (45, [57, 60, 64])
+        1 => (41, [57, 60, 65])
+        2 => (48, [55, 60, 64])
+        _ => (43, [55, 59, 62])
+
+fn compose() -> Track:
+    let mut t = Track::new(LENGTH)
+    bars := i64(LENGTH / (4.0 * BEAT))
+    for bar in 0..bars:
+        start := f64(bar) * 4.0 * BEAT
+        let (root, triad) = chord(bar)
+        # Pads all the way, softer in the intro and the outro.
+        level := if bar == 0 || bar >= bars - 1: 0.05 else: 0.08
+        for note in triad:
+            t.tone(
+                start,
+                4.0 * BEAT + 0.05,
+                midi(note),
+                level,
+                attack=0.35,
+                decay=3.0,
+                harmonics=3,
+                detune=0.004,
+            )
+        if bar == 0 || bar >= bars - 1:
+            continue
+        for beat in 0..4:
+            at := start + f64(beat) * BEAT
+            t.kick(at)
+            t.noise(at + BEAT / 2.0, 0.025, 0.16, u64(bar * 4 + beat))
+            if beat % 2 == 1:
+                t.snare(at, seed=u64(bar * 8 + beat))
+            # Bass in eighths, an octave down on the off-beats.
+            for half in 0..2:
+                note := if half == 0: root else: root + 12
+                t.tone(
+                    at + f64(half) * BEAT / 2.0,
+                    BEAT / 2.0,
+                    midi(note - 12),
+                    0.22,
+                    attack=0.004,
+                    decay=0.16,
+                    harmonics=6,
+                )
+        # An arpeggio in sixteenths from the third scene on.
+        if start >= STARTS[2] - 0.01 && start < STARTS[6] + 4.0:
+            for k in 0..16:
+                note := triad[k % 3] + 12 * i64(k % 2 + 1)
+                t.tone(
+                    start + f64(k) * BEAT / 4.0,
+                    BEAT / 4.0,
+                    midi(note),
+                    0.05,
+                    attack=0.002,
+                    decay=0.09,
+                    harmonics=2,
+                )
+    # A riser into every cut and a crash on it.
+    for (k, cut) in STARTS.iter().enumerate():
+        if k > 0:
+            t.riser(cut - 1.0, 1.0, gain=0.12, seed=u64(40 + k))
+            t.noise(cut, 0.5, 0.2, u64(70 + k), bright=0.5)
+    # The final hit, ringing out.
+    for note in [45, 57, 60, 64, 69]:
+        t.tone(
+            LENGTH - 4.0,
+            4.0,
+            midi(note),
+            0.09,
+            attack=0.01,
+            decay=1.6,
+            harmonics=4,
+            detune=0.003,
+        )
+    t.kick(LENGTH - 4.0, gain=1.0, decay=0.6)
+    t
+
+# ---------------------------------------------------------------- preparation
+
+fn bottle_profile() -> List[Point]:
+    let mut points: List[Point] = [
+        Point { x: 0.0, y: 200.0 },
+        Point { x: 70.0, y: 200.0 },
+        Point { x: 78.0, y: 194.0 },
+        Point { x: 80.0, y: 182.0 },
+    ]
+    for k in 1..72:
+        points.push(Point { x: 80.0, y: 182.0 - 2.0 * f64(k) })
+    for k in 1..17:
+        u := f64(k) / 16.0
+        s := u * u * (3.0 - 2.0 * u)
+        points.push(Point { x: 80.0 - 52.0 * s, y: 40.0 - 100.0 * u })
+    points.extend(
+        [
+            Point { x: 28.0, y: -110.0 },
+            Point { x: 33.0, y: -112.0 },
+            Point { x: 33.0, y: -126.0 },
+            Point { x: 0.0, y: -126.0 },
+        ],
+    )
+    points
+
+fn bottle_paint(x: f64, y: f64, z: f64) -> Color:
+    on_label := y > 70.0 && y < 172.0 && z.atan2(x).abs() < 1.9
+    if !on_label:
+        return hex("#1d4ed8")
+    if y > 112.0 && y < 128.0: hex("#f472b6") else: hex("#f8fafc")
+
+fn sentence(words: string) -> Node:
+    Node::text(
+        words,
+        size=96.0,
+        weight=800.0,
+        color=Color::white(),
+        max_width=1600.0,
+        align=.Center,
+    )
+
+pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
+    track := compose()
+    analysis := analyze_samples(&track.mono(), 48000)
+    gather := prepare_particle_assembly!(
+        Node::text("nippo", size=330.0, weight=900.0, color=hex("#e0f2fe")).translate(530.0, 300.0),
+        3200,
+        700.0,
+        17,
+    )?
+    words := prepare_text_morph!(
+        sentence("Every frame is a function of time"),
+        sentence("Every pixel is a shader away"),
+    )?
+    fonts := FontSet::bundled()
+    code := prepare_code_morph!(
+        CODE_BEFORE,
+        CODE_AFTER,
+        "hd",
+        fonts,
+        CodeStyle::dark(size=27.0),
+        830.0,
+        matching=CodeMatching::tokens_with_context(),
+        unmatched=.Fade,
+    )?
+    dots := scatter(70, 700.0, 220.0, 34.0, seed=5)
+    reach := spread(&dots, Point { x: 350.0, y: 110.0 })
+    .Ok(
+        Prepared {
+            score: track.clip("pkg.synth: showcase score"),
+            drive: reactive(&analysis, release=ms(160)),
+            gather,
+            words,
+            code,
+            euler: prepare_math!("e^(i pi) + 1 = 0")?,
+            clip: prepare_footage!("assets/footage.mp4")?,
+            bottle: lathe(bottle_profile(), segments=128).paint(bottle_paint).fitted(),
+            title: prepare_extruded!(
+                Node::text("NIPPO", size=220.0, weight=900.0, color=Color::white()),
+                64.0,
+            )?,
+            dots,
+            reach,
+        },
+    )
+
+# ---------------------------------------------------------------- shared parts
+
+fn ease(u: f64) -> f64:
+    v := u.max(0.0).min(1.0)
+    1.0 - (1.0 - v) * (1.0 - v) * (1.0 - v)
+
+## The scene's number and name, top left, sliding in.
+fn chapter(number: string, name: string) -> Child $ Drawing:
+    shown := ease(now().seconds() / 0.6)
+    label := group:
+        rect(0.0, 0.0, 6.0, 44.0, hex("#f472b6"), radius=3.0)
+        text(number, size=24.0, weight=800.0, color=hex("#f472b6")).translate(22.0, 8.0)
+        text(name, size=24.0, weight=600.0, color=Color::white().fade(0.85)).translate(70.0, 8.0)
+    label.translate(120.0 - 40.0 * (1.0 - shown), 96.0).opacity(shown)
+
+## A scene's frame: its art under the film finish, the chapter on top.
+fn finished(art: Node, number: string, name: string, seed: u64) -> Child $ Drawing:
+    canvas(1920.0, 1080.0):
+        add(art.look(film_finish(.CleanCinematic, seed)))
+        chapter(number, name)
+
+## The beat pulse at a scene's local time.
+fn kick(p: &Prepared, scene: usize) -> f64:
+    p.drive.pulse(now() + Time::from_seconds(STARTS[scene]), decay=ms(220))
+
+# ---------------------------------------------------------------- 1 gather
+
+fn gather(p: Prepared) -> Child $ Drawing:
+    t := now().seconds()
+    pulse := kick(&p, 0)
+    landed := t >= 2.0
+    art := node:
+        canvas(1920.0, 1080.0):
+            rect(0.0, 0.0, 1920.0, 1080.0, hex(INK))
+            Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 4)
+                .opacity(0.35 + 0.4 * ease((t - 1.6) / 1.0))
+            ParticleEffect::dust(9, .Normal, 1920.0, 1080.0, hex("#a5b4fc"))
+            title := p.gather.sample(ms(200), ms(1800), hex("#e0f2fe"), 2.4)
+            if landed:
+                title.look(glow(18.0 + 14.0 * pulse, 0.55 + 0.45 * pulse, .Some(hex("#38bdf8"))))
+                    .look(light_sweep(progress(ms(2100), ms(3100), ease=.EaseInOut), 0.6))
+            ParticleEffect::sparks(
+                ms(2000),
+                ms(300),
+                ms(1500),
+                23,
+                .Lavish,
+                Point { x: 960.0, y: 470.0 },
+                hex("#7dd3fc"),
+            )
+            text("motion graphics, written in code", size=46.0, weight=500.0, color=hex("#bae6fd"))
+                .reveal_words(ms(2600), ms(110), ms(450), rise=30.0)
+                .center_in(1920.0, 80.0)
+                .translate(0.0, 760.0)
+    finished(art, "01", "particles", 3)
+
+# ---------------------------------------------------------------- 2 words
+
+fn words(p: Prepared) -> Child $ Drawing:
+    t := now().seconds()
+    pulse := kick(&p, 1)
+    morph := progress(ms(3200), ms(4400), ease=.EaseInOut)
+    art := node:
+        canvas(1920.0, 1080.0):
+            rect(0.0, 0.0, 1920.0, 1080.0, hex("#0b1020"))
+            Background::grid(
+                Size { width: 1920.0, height: 1080.0 },
+                Color::white().fade(0.05),
+                spacing=80.0,
+            )
+                .translate(-40.0 * t, -20.0 * t)
+            let line: Child = if morph <= 0.0:
+                add(sentence("Every frame is a function of time"))
+                    .reveal_words(ms(250), ms(140), ms(500), rise=70.0)
+                    .style_words(
+                        .Word("function"),
+                        color=.Some(hex("#f472b6")),
+                        scale=1.0 + 0.06 * pulse,
+                    )
+                    .style_words(.Word("time"), color=.Some(hex("#38bdf8")))
+                    .translate((1920.0 - p.words.width) / 2.0, 0.0)
+            else:
+                p.words.sample(morph).translate((1920.0 - p.words.width) / 2.0, 0.0)
+            if morph >= 1.0:
+                line.style_words(.Word("shader"), color=.Some(hex("#a78bfa")))
+                    .look(glow(14.0, 0.5 + 0.5 * pulse))
+            line.translate(0.0, 430.0).id("words")
+            text(
+                "text that knows its words: reveal, emphasize, morph",
+                size=34.0,
+                weight=500.0,
+                color=hex("#94a3b8"),
+            )
+                .center_in(1920.0, 60.0)
+                .translate(0.0, 760.0)
+                .opacity(ease((t - 1.6) / 0.6))
+    finished(art, "02", "text", 5)
+
+# ---------------------------------------------------------------- 3 surfaces
+
+fn tick(lit: bool, pulse: f64) -> Child $ Build:
+    color := if lit: hex("#fde68a") else: hex("#67e8f9").fade(0.5)
+    rect(-7.0, -34.0, 14.0, 68.0, color, radius=7.0).scale(if lit: 1.0 + 0.6 * pulse else: 1.0)
+
+fn bead(i: usize) -> Child $ Build:
+    rect(-11.0, -4.0, 22.0, 8.0, hex(["#34d399", "#38bdf8", "#f472b6"][i % 3]), radius=4.0)
+
+fn surfaces(p: Prepared) -> Child $ Drawing:
+    t := now().seconds()
+    global := now() + Time::from_seconds(STARTS[2])
+    pulse := kick(&p, 2)
+    beat := p.drive.beats(global)
+    wave := polyline(
+        [for k in 0..41 => Point { x: f64(k) * 40.0, y: 50.0 * (f64(k) * 0.35 + t * 2.0).sin() }],
+    )
+    back := node:
+        Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 3)
+        ticks := ring(24, 190.0, fn(i): tick(i == beat % 24, pulse))
+        ticks.rotate(t * 0.2).translate(1450.0, 560.0).look(glow(10.0, 0.4 + 0.6 * pulse))
+        field := group:
+            for (i, d) in p.dots.iter().enumerate():
+                circle(d.x, d.y, 9.0, hex("#a78bfa"))
+                    .opacity(ease((t - 0.3 - p.reach[i] * 1.2) / 0.4))
+        field.translate(1090.0, 120.0)
+        along(wave, 30, fn(i): bead(i)).translate(160.0, 940.0)
+    card := rounded_rect(150.0, 260.0, 780.0, 480.0, 44.0)
+    level := p.drive.level(global)
+    art := node:
+        canvas(1920.0, 1080.0):
+            add(back)
+            glass(back, card, frost=26.0, refraction=20.0)
+            text(
+                "Glass over a live backdrop",
+                size=58.0,
+                weight=750.0,
+                color=Color::white(),
+                max_width=640.0,
+            )
+                .translate(220.0, 330.0)
+            text(
+                "The ring steps on every beat of the score, which nippo wrote too.",
+                size=30.0,
+                color=Color::white().fade(0.85),
+                max_width=640.0,
+            )
+                .translate(222.0, 500.0)
+            rect(222.0, 640.0, 636.0, 18.0, Color::white().fade(0.15), radius=9.0)
+            rect(222.0, 640.0, 18.0 + 618.0 * level, 18.0, hex("#fde68a"), radius=9.0)
+    finished(art, "03", "surfaces and sound", 7)
+
+# ---------------------------------------------------------------- 4 data
+
+## A dark card `width` by `height` with a drop shadow, around what
+## `content` draws.
+fn panel(width: f64, height: f64, content: fn() -> void $ Drawing) -> Child $ Drawing:
+    card := group:
+        rect(0.0, 0.0, width, height, hex("#0f172a"), radius=28.0)
+        content()
+    card.look(shadow(Point { x: 0.0, y: 18.0 }, 36.0, hex("#00000099")))
+
+fn data(p: Prepared) -> Child $ Drawing:
+    table := Table::columns(
+        [
+            Column::text("day", ["Mon", "Tue", "Wed", "Thu", "Fri"]),
+            Column::numbers("frames", [42.0, 68.0, 95.0, 120.0, 148.0]),
+        ],
+    )
+    chart := BarChart::new(table, "day", "frames", "day")
+        .domain(0.0, 160.0)
+        .size(680.0, 380.0)
+        .value_labels(NumberFormat::integer())
+        .color(hex("#22d3ee"))
+        .reveal(progress(ms(500), ms(2200), ease=.EaseOut))
+    counter := Node::number(
+        340.0 * progress(ms(800), ms(2600), ease=.EaseOut),
+        format=NumberFormat::integer(),
+        size=64.0,
+        weight=800.0,
+        color=hex("#86efac"),
+    )
+    art := node:
+        canvas(1920.0, 1080.0):
+            rect(0.0, 0.0, 1920.0, 1080.0, hex("#070b15"))
+            Background::grid(
+                Size { width: 1920.0, height: 1080.0 },
+                Color::white().fade(0.04),
+                spacing=60.0,
+            )
+            left := panel(780.0, 580.0):
+                charts := column(gap=18.0):
+                    text("Charts", size=34.0, weight=700.0, color=Color::white())
+                    chart.draw()
+                    row_of(counter)
+                charts.pad(36.0)
+            left.look(card_flip(progress(ms(100), ms(800), ease=.EaseOut), .Left))
+                .translate(110.0, 200.0)
+            right := panel(900.0, 580.0):
+                morph := column(gap=24.0):
+                    text("Code that morphs", size=34.0, weight=700.0, color=Color::white())
+                    code := p.code.sample(progress(ms(1800), ms(3400), ease=.EaseInOut))
+                        .focus_source(.After, "fold", progress(ms(3800), ms(4400)), dim=0.35)
+                    code.translate(0.0, 40.0)
+                    text(
+                        "tokens keep their identity through the edit",
+                        size=26.0,
+                        color=hex("#94a3b8"),
+                    )
+                        .translate(0.0, 110.0)
+                        .opacity(progress(ms(3800), ms(4400)))
+                morph.pad(36.0)
+            right.look(card_flip(progress(ms(350), ms(1050), ease=.EaseOut), .Right))
+                .translate(910.0, 200.0)
+            p.euler.draw(size=72.0, color=hex("#f9a8d4"))
+                .translate((1920.0 - p.euler.width(72.0)) / 2.0, 860.0)
+                .look(glow(16.0, 0.6, .Some(hex("#f472b6"))))
+                .opacity(progress(ms(2400), ms(3000)))
+    finished(art, "04", "charts, code and math", 11)
+
+fn row_of(counter: Node) -> Child $ Build:
+    group:
+        add(counter)
+        text("frames rendered", size=28.0, color=hex("#94a3b8")).translate(150.0, 26.0)
+
+# ---------------------------------------------------------------- 5 footage
+
+fn tile(clip: Footage, source: Time, label: string, k: usize) -> Child $ Drawing:
+    w := 520.0
+    h := 292.5
+    flip := progress(ms(150 + 200 * i64(k)), ms(850 + 200 * i64(k)), ease=.EaseOut)
+    card := group:
+        clip.at(source, width=w, height=h).clip_path(rounded_rect(0.0, 0.0, w, h, 22.0))
+        text(label, size=28.0, weight=700.0, color=Color::white()).translate(4.0, h + 22.0)
+    card.look(card_flip(flip, .Top))
+
+fn footage(p: Prepared) -> Child $ Drawing:
+    t := now().seconds()
+    forward := Time::from_seconds(t % 5.9)
+    slow := Time::from_seconds((t * 0.5) % 5.9)
+    back := Time::from_seconds(5.8 - t % 5.8)
+    art := node:
+        canvas(1920.0, 1080.0):
+            rect(0.0, 0.0, 1920.0, 1080.0, hex("#0c0a1d"))
+            Background::aurora(Size { width: 1920.0, height: 1080.0 }, .Ember, 8).opacity(0.45)
+            text("One file, three clocks", size=72.0, weight=800.0, color=Color::white())
+                .center_in(1920.0, 100.0)
+                .translate(0.0, 200.0)
+            tile(p.clip, forward, "forward", 0).translate(140.0, 400.0)
+            tile(p.clip, slow, "half speed", 1).translate(700.0, 400.0)
+            tile(p.clip, back, "reversed", 2).translate(1260.0, 400.0)
+    finished(art, "05", "footage", 13)
+
+# ---------------------------------------------------------------- 6 depth
+
+fn depth(p: Prepared) -> Child $ Drawing:
+    t := now().seconds()
+    glossy := Material { color: Color::white(), gloss: 0.9, shininess: 110.0, rim: 0.55 }
+    shown := ease((t - 0.4) / 0.7)
+    art := node:
+        canvas(1920.0, 1080.0):
+            rect(0.0, 0.0, 1920.0, 1080.0, hex("#060914"))
+            Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 21)
+                .opacity(0.5)
+            turntable(
+                &p.bottle,
+                glossy,
+                Point { x: 680.0, y: 520.0 },
+                420.0,
+                period=sec(5),
+                tilt=0.2,
+            )
+            text("Depth, when it helps", size=76.0, weight=800.0, color=Color::white())
+                .translate(1120.0 + 40.0 * (1.0 - shown), 400.0)
+                .opacity(shown)
+            text(
+                "lathed and extruded meshes, lit in WGSL, framed so they never leave their circle",
+                size=32.0,
+                color=hex("#bfdbfe"),
+                max_width=640.0,
+            )
+                .translate(1124.0 + 40.0 * (1.0 - shown), 510.0)
+                .opacity(shown)
+    finished(art, "06", "depth", 17)
+
+# ---------------------------------------------------------------- 7 finale
+
+let FEATURES: List[string] = [
+    "particles",
+    "text morphs",
+    "glass",
+    "transitions",
+    "charts",
+    "code",
+    "math",
+    "footage",
+    "3D",
+    "a score in code",
+]
+
+fn chip(i: usize, t: f64) -> Child $ Build:
+    grow := Spring { stiffness: 260.0, damping: 18.0 }.at(
+        Time::from_seconds(t - 2.6 - 0.07 * f64(i)),
+    )
+    pill := group:
+        rect(0.0, 0.0, 300.0, 64.0, hex("#111827").fade(0.9), radius=32.0)
+        text(FEATURES[i], size=28.0, weight=650.0, color=Color::white()).center_in(300.0, 64.0)
+    pill.scale(grow.max(0.0), about=.Some(Point { x: 150.0, y: 32.0 }))
+        .opacity((grow * 1.5).min(1.0).max(0.0))
+
+fn orbit() -> Outline:
+    Outline {}.move_to(260.0, 640.0).cubic_to(500.0, 120.0, 1420.0, 120.0, 1660.0, 520.0)
+
+fn comet() -> Child $ Drawing:
+    u := ease(now().seconds() / 1.6)
+    let (q, _) = orbit().point_at(u)
+    head := group:
+        circle(q.x, q.y, 18.0, hex("#fde68a"))
+        circle(q.x, q.y, 8.0, Color::white())
+    head.opacity(1.0 - ease((now().seconds() - 1.6) / 0.4))
+
+fn finale_art(p: Prepared) -> Child $ Drawing:
+    t := now().seconds()
+    pulse := kick(&p, 6)
+    blue := Material {
+        color: hex("#38bdf8"),
+        gloss: 0.7,
+        shininess: 70.0,
+        rim: 0.5,
+        light_around: -0.9,
+    }
+    canvas(1920.0, 1080.0):
+        rect(0.0, 0.0, 1920.0, 1080.0, hex(INK))
+        Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 31)
+            .opacity(0.6 + 0.3 * pulse)
+        swing_in(&p.title, blue, Point { x: 960.0, y: 400.0 }, 560.0, ms(300))
+        ParticleEffect::confetti(
+            ms(1000),
+            ms(400),
+            ms(2600),
+            77,
+            .Lavish,
+            Point { x: 960.0, y: 380.0 },
+        )
+        text("write motion · render video", size=48.0, weight=600.0, color=hex("#e0f2fe"))
+            .reveal_words(ms(1700), ms(120), ms(450), rise=26.0)
+            .center_in(1920.0, 70.0)
+            .translate(0.0, 690.0)
+        grid(10, 5, 330.0, 90.0, fn(i): chip(i, t)).translate(145.0, 800.0)
+
+fn finale_frame(p: Prepared) -> Child $ Drawing:
+    t := now().seconds()
+    out := 1.0 - ease((t - 7.0) / 1.0)
+    art := node:
+        finale_art(p)
+    finished(art, "07", "all of it", 19).opacity(out)
+
+fn finale(p: Prepared) -> Clip:
+    length := sec(8)
+    parallel(
+        [
+            at(Time::zero(), Clip::from_view(length, fn(): finale_frame(p))),
+            at(
+                Time::zero(),
+                Clip::from_view(ms(2000), fn(): comet())
+                    .trail(ms(320), samples=14)
+                    .look(glow(16.0, 0.9))
+            )
+        ]
+    )
+
+# ---------------------------------------------------------------- the video
+
+pub fn video(p: Prepared) -> Video:
+    one := Clip::from_view(ms(6500), fn(): gather(p))
+    two := Clip::from_view(ms(6600), fn(): words(p))
+    three := Clip::from_view(ms(6600), fn(): surfaces(p))
+    four := Clip::from_view(ms(6800), fn(): data(p))
+    five := Clip::from_view(ms(4500), fn(): footage(p))
+    six := Clip::from_view(ms(6600), fn(): depth(p))
+    show := one.then(two, overlap=ms(500), transition=whip_pan())
+        .then(three, overlap=ms(600), transition=prism_transition())
+        .then(four, overlap=ms(600), transition=film_burn())
+        .then(five, overlap=ms(800), transition=page_curl(radius=120.0))
+        .then(six, overlap=ms(500), transition=whip_pan(toward=.Right))
+        .then(finale(p), overlap=ms(600), transition=prism_transition(amount=120.0))
+    Video::new(
+        Target::landscape_1080p(),
+        Rate::new(30, 1),
+        show.duration,
+        hex(INK),
+        FontSet::bundled(),
+    )
+        .picture(show)
+        .audio(p.score)
+        .loudness(Loudness::streaming())
+        .color(ColorPipeline::linear_working_to_sdr())
+        .verify(
+            [
+                Check::no_missing_glyphs(),
+                Check::text_inside_safe_area(),
+                Check::same_result_for_shuffled_frames(),
+            ],
+        )
