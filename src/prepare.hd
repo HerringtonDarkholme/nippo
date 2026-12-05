@@ -11,6 +11,7 @@ use std.encoding.json.decode
 use std.fs.{FsRead, read_bytes}
 use std.http.Http
 use std.path.Path
+use pkg.math.Typesetter
 use pkg.native.{Media, Shaper}
 use pkg.node.{Node, image}
 use pkg.style.{MONO, SANS}
@@ -45,7 +46,7 @@ pub type Reading = $ AssetRead + FsRead
 pub type Speaking = $ Speech + Http + FsRead
 ## Everything a project's preparation may use: speech, assets, and the
 ## shaper, for layouts measured once (particle assemblies).
-pub type Preparing = $ Speech + Http + FsRead + AssetRead + Shaper + Media
+pub type Preparing = $ Speech + Http + FsRead + AssetRead + Shaper + Media + Typesetter
 
 ## Reads assets from the project folder.
 pub struct FsAssets:

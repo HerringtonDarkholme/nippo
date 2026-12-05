@@ -6,6 +6,7 @@ use pkg.examples.diagram
 use pkg.examples.effects
 use pkg.examples.first_light
 use pkg.examples.footage
+use pkg.examples.formula
 use pkg.examples.gate
 use pkg.examples.explainer
 use pkg.examples.social
@@ -62,6 +63,7 @@ pub fn projects() -> List[Project]:
             about: "a video file on its own clock, with onsets",
             build: build_footage,
         },
+        Project { name: "formula", about: "Typst math as outlines", build: build_formula },
         Project {
             name: "gate",
             about: "the integration gate: one title through the whole model",
@@ -124,6 +126,9 @@ fn build_diagram!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_footage!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([footage.video(footage.prepare!()?)])
+
+fn build_formula!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([formula.video(formula.prepare!()?)])
 
 fn build_gate!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([gate.video(gate.prepare!()?)])

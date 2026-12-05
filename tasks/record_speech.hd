@@ -11,7 +11,8 @@ use std.http.Http
 use std.path.Path
 use std.process.{Command, Process}
 use pkg.examples.projects
-use pkg.native.Shaper
+use pkg.math.{CollectedMath, Typesetter}
+use pkg.native.{Media, Shaper}
 use pkg.prepare.{AssetRead, FsAssets, Recording, Speech, Spoken, TimedWord, speech_key}
 use pkg.time.Time
 use pkg.wav.{Pcm, decode}
@@ -30,10 +31,14 @@ impl Speech for Collector:
         silence := Pcm { rate: 24000, channels: 1, data: [] }.then_silence(1.0)
         .Ok(Spoken { audio: silence.encode(), duration: Time::from_seconds(1.0), words: [] })
 
-pub fn main!() -> void $ Console + FsRead + FsWrite + Http + Process + Shaper:
+pub fn main!() -> void $ Console + FsRead + FsWrite + Http + Process + Shaper + Media:
     collector := box(Collector {})
     for project in projects():
-        _ := $.with(AssetRead=box(FsAssets { root: "." }), Speech=collector):
+        _ := $.with(
+            AssetRead=box(FsAssets { root: "." }),
+            Speech=collector,
+            Typesetter=box(CollectedMath {}),
+        ):
             (project.build)!()
     _ := create_dir_all!(Path(ROOT))
     let recorded = 0

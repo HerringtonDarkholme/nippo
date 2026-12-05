@@ -4,6 +4,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 ## Built
 
+- Math: Typst formulas typeset by a dev task into retained SVGs, imported as outlines (`formula`).
 - Still images: PNG and JPEG prepared with header sizes, registered once per render.
 - Footage: probe once, decode forward per draw slot through ffmpeg, upload into a texture; picture on any clock (retime, slow motion, several times of one file in a frame); sound as an audio clip; onset analysis from the file's sound (`footage`: 213–243 fps with two 960×540 decodes a frame).
 - SVG import in hd: shapes, paths, transforms, `use`, gradients and ids; draw-on by path length; per-part edits by id (`diagram`).
@@ -20,7 +21,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 - The integration gate (`gate`): chapter 1's `headline` and chapter 3's `emphasized_headline`, reused with other props and clocks, retimed by a speed ramp and echoed, glow and mask in both orders, a particle assembly from the title's fill, a film finish under captions that stay sharp. Shuffled-order sampling gives identical programs.
 
-All ten projects render and pass their checks.
+All eleven projects render and pass their checks.
 
 ## In progress
 

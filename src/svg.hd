@@ -760,10 +760,10 @@ impl Importer:
         if !self.skipped.contains(&what):
             self.skipped.push(what)
 
-    fn children(&mut self, e: &Element, style: Style) -> List[Node]:
+    fn children(&mut self, e: &Element, style: Style, depth: usize = 0) -> List[Node]:
         let mut out: List[Node] = []
         for child in e.children:
-            match self.draw(&child, &style, 0):
+            match self.draw(&child, &style, depth):
                 .Some(node) => out.push(node)
                 .None => pass
         out
@@ -781,10 +781,12 @@ impl Importer:
                 return .None
         style := cascade(e, parent)
         let node: Node? = match e.name:
-            "g" => .Some(group(self.children(e, style)))
-            "a" => .Some(group(self.children(e, style)))
-            "svg" => .Some(group(self.children(e, style)))
-            "switch" => .Some(group(self.children(e, style)))
+            "g" => .Some(group(self.children(e, style, depth=depth)))
+            "a" => .Some(group(self.children(e, style, depth=depth)))
+            "svg" => .Some(group(self.children(e, style, depth=depth)))
+            "switch" => .Some(group(self.children(e, style, depth=depth)))
+            # Only reached through `use`: `defs` draws nothing.
+            "symbol" => .Some(group(self.children(e, style, depth=depth)))
             "path" => self.shape(e, path_data(attr(e, "d").unwrap_or("")), &style)
             "rect" =>
                 x := length(attr(e, "x"), 0.0)
@@ -873,11 +875,13 @@ impl Importer:
         for (key, _) in props:
             if key == "filter" || key == "mask" || key == "clip-path":
                 self.skip("the $key attribute")
+        # Content drawn through `use` is an instance: its ids name the
+        # original, so they would repeat.
         match attr(e, "id"):
-            .Some(id) =>
+            .Some(id) if depth == 0 =>
                 self.ids.push(id)
                 .Some(shown.id(id))
-            .None => .Some(shown)
+            _ => .Some(shown)
 
     ## A fill and then a stroke of `outline`, by `style`.
     fn shape(&mut self, e: &Element, outline: Outline, style: &Style) -> Node?:
@@ -1045,3 +1049,10 @@ tests:
         assert_equal(color("#f00"), .Some(Color { r: 1.0, g: 0.0, b: 0.0 }))
         assert_equal(color("rgb(255, 0, 0)"), .Some(Color { r: 1.0, g: 0.0, b: 0.0 }))
         assert_equal(color("red"), .Some(Color { r: 1.0, g: 0.0, b: 0.0 }))
+
+    it("names an element once, not each copy drawn through use"):
+        source := """<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">
+  <defs><g id="mark"><rect id="inner" width="2" height="2"/></g></defs>
+  <use xlink:href="#mark"/><use xlink:href="#mark" x="5"/>
+</svg>"""
+        assert_equal(svg(source).unwrap().ids, [])

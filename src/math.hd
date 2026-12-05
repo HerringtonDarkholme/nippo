@@ -1,0 +1,100 @@
+## Math (design §3 "Typography, math and captions"): Typst as a
+## preparation adapter. A formula's Typst source is typeset once, by the
+## `typeset_math` task, into an SVG retained under `math/` by a hash of
+## the source; preparation reads that file and imports it with `pkg.svg`,
+## so rendering needs neither Typst nor a process. Glyphs arrive as
+## outlines, so a formula scales, recolors, traces and morphs like any
+## other drawing.
+
+use std.crypto.sha256.sha256
+use std.fs.{FsRead, read_bytes}
+use std.path.Path
+use pkg.node.Node
+use pkg.prepare.PrepareError
+use pkg.style.{Color, Paint}
+use pkg.svg.{Svg, svg}
+use pkg.geom.Affine
+
+## Where typeset formulas come from: retained files for renders, a
+## collector for the task that typesets them.
+pub trait Typesetter:
+    ## The SVG of Typst math `source`.
+    fn typeset!(&mut self, source: string) -> Result[string, string] $ FsRead
+
+## Reads formulas the `typeset_math` task retained under `root`.
+pub struct RetainedMath:
+    pub root: string
+
+impl Typesetter for RetainedMath:
+    fn typeset!(&mut self, source: string) -> Result[string, string] $ FsRead:
+        path := Path(self.root).join("${math_key(source)}.svg")
+        match read_bytes!(path):
+            .Ok(bytes) =>
+                match string::from_utf8(bytes):
+                    .Ok(text) => .Ok(text)
+                    .Err(_) => .Err("$path isn't UTF-8")
+            .Err(_) => .Err("$path is missing; run `hd run typeset_math` to typeset it")
+
+## The file name a formula is retained under.
+pub fn math_key(source: string) -> string:
+    sha256("typst\n$source".to_utf8()).to_hex().slice(0, 16)
+
+## The text size formulas are typeset at, in points: 32 output units.
+pub let TYPESET_SIZE: f64 = 24.0
+
+## The Typst document for one formula, typeset by the task.
+pub fn typst_document(source: string) -> string:
+    "#set page(width: auto, height: auto, margin: 2pt, fill: none)\n#set text(size: ${TYPESET_SIZE}pt)\n$ $source $\n"
+
+## A typeset formula.
+@derive(Debug)
+pub struct Math:
+    pub source: string
+    pub drawing: Svg
+
+impl Math:
+    ## The formula with text `size` units high, filled with `color`.
+    pub fn node(&self, size: f64 = 64.0, color: Color = Color { r: 1.0, g: 1.0, b: 1.0 }) -> Node:
+        scale := size / (TYPESET_SIZE * 96.0 / 72.0)
+        recolor(self.drawing.node, color).transform(Affine::scale(scale, scale))
+
+    ## Its size at text `size`.
+    pub fn width(&self, size: f64 = 64.0) -> f64:
+        self.drawing.width * size / (TYPESET_SIZE * 96.0 / 72.0)
+
+    pub fn height(&self, size: f64 = 64.0) -> f64:
+        self.drawing.height * size / (TYPESET_SIZE * 96.0 / 72.0)
+
+## Typesets Typst math `source` (what goes between `$ $`), or reads it
+## where it was retained.
+pub fn prepare_math!(source: string) -> Result[Math, PrepareError] $ Typesetter + FsRead:
+    text := match $.use(Typesetter).typeset!(source):
+        .Ok(t) => t
+        .Err(reason) => return .Err(.Invalid("math \"$source\": $reason"))
+    match svg(text):
+        .Ok(drawing) => .Ok(Math { source, drawing })
+        .Err(reason) => .Err(.Invalid("math \"$source\": its SVG didn't import: $reason"))
+
+## Every solid fill and stroke painted `color`.
+fn recolor(node: Node, color: Color) -> Node:
+    match node:
+        .Canvas(size, children) => .Canvas(size, [for c in children => recolor(c, color)])
+        .Group(children, opacity, transform, centered) =>
+            .Group([for c in children => recolor(c, color)], opacity, transform, centered)
+        .Named(child, id) => recolor(*child, color).id(id.name)
+        .Fill(outline, .Solid(_)) => .Fill(outline, Paint.Solid(color))
+        .Stroke(outline, style, .Solid(_)) => .Stroke(outline, style, Paint.Solid(color))
+        other => other
+
+## Records every formula asked for and answers with a small placeholder,
+## so a task can build every project before anything is typeset.
+pub struct CollectedMath:
+    pub asked: List[string] = []
+
+impl Typesetter for CollectedMath:
+    fn typeset!(&mut self, source: string) -> Result[string, string] $ FsRead:
+        if !self.asked.contains(&source):
+            self.asked.push(source)
+        .Ok(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\"/></svg>",
+        )
