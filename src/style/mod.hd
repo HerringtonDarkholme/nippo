@@ -92,3 +92,32 @@ tests:
             .Linear(_, _, stops) =>
                 assert_equal([for stop in stops => stop.offset], [0.0, 0.5, 1.0])
             _ => panic("expected a linear gradient")
+
+## How a stroke ends.
+@derive(Eq, Debug)
+pub enum Cap:
+    Butt
+    Round
+    Square
+
+## How a stroke turns a corner.
+@derive(Eq, Debug)
+pub enum Join:
+    Miter
+    Round
+    Bevel
+
+## How an outline is stroked. `dashes` alternate on and off lengths,
+## starting `dash_offset` along the path; empty draws it solid.
+@derive(Eq, Debug)
+pub struct StrokeStyle:
+    pub width: f64
+    pub cap: Cap = .Round
+    pub join: Join = .Round
+    pub miter: f64 = 4.0
+    pub dashes: List[f64] = []
+    pub dash_offset: f64 = 0.0
+
+impl StrokeStyle:
+    pub fn new(width: f64) -> StrokeStyle:
+        StrokeStyle { width }

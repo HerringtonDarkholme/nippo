@@ -10,8 +10,9 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 ## In progress
 
-- **Shaders as the one pixel primitive.** `shader(wgsl, inputs, params, extent)` replaces `Fx`; blur, wipes and luma masks become library shaders; transitions become `.With` functions; vector gaps close (stroke styles, fill rules, path clips).
-- **Thin native.** Scope planning, batching, reuse, pooling, the kernel frame and the load, store and blur passes move from Rust into hd; native keeps the command list of chapter 5.
+- **Shaders are the one pixel primitive** (done): `shader(wgsl, inputs, params, extent)` replaced `Fx`. Blur, wipes, luma masks and transitions are library code. Stroke styles, fill rules and path clips are in.
+- **Thin native** (done): `pkg.plan` orders scopes, reuses identical ones, packs atlases and pools textures; `pkg.shading` holds the kernel frame and the load and store passes. Native runs the command list of chapter 5.
+- **Next decision:** whether Vello stays as the compositor or becomes one rasterizer leaf under an hd compositor (see chapter 5).
 
 ## Performance gates
 
@@ -19,10 +20,12 @@ Measured at 1,320 frames of 1080p with x264 `veryfast` on an M3 Max. Every rende
 
 | Project | Current |
 |---|---|
-| `fx-0` (no effects) | 342–354 fps, encoder-bound |
-| `fx-1` (one glow) | 332–349 fps |
-| `fx-3` | 322–343 fps |
-| `fx-nested` (glow inside shadow) | 317–327 fps |
+| `fx-0` (no effects) | 328–342 fps, encoder-bound |
+| `fx-1` (one glow) | 310–313 fps |
+| `fx-3` | 306–333 fps |
+| `fx-nested` (glow inside shadow) | 291–322 fps |
+
+Planning in hd costs about 0.05–0.1 ms a frame more than the Rust version did (317–327 fps nested); runs vary by about 5%.
 
 Scenes without effects stay within 5% of the vector-only path. Measure preparation, hd evaluation, GPU passes, readback, encoding, finalization, worst-frame latency and peak memory separately as well as the full export.
 

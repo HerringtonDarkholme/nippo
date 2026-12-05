@@ -4,7 +4,7 @@
 ## effect requests) and cached by structure. Build clips once, when
 ## assembling a video, never inside a view.
 
-use pkg.node.{Edge, Fx, Node, Reveal, Weighted, group}
+use pkg.node.{Look, Node, Weighted, group}
 use pkg.time.{Frame, Rate, Sample, Span, Time, TimeMap}
 
 # A map that shifts or wraps time by whole frames keeps samples on the grid.
@@ -35,7 +35,7 @@ enum ClipTree:
     ## `clip`'s source time through `map`.
     Retimed(clip: *Clip, map: TimeMap)
     ## An image operation on each sample.
-    Lifted(clip: *Clip, fx: Fx)
+    Lifted(clip: *Clip, look: Look)
     ## `count` delayed copies under the current sample, copy k at `t - k*spacing`
     ## with weight `decay^k`, composited oldest first.
     Echo(clip: *Clip, count: usize, spacing: Time, decay: f64)
@@ -71,34 +71,21 @@ pub struct Placement:
 
 ## How the incoming clip replaces the outgoing one where they overlap. A
 ## transition combines two samples already taken; the composition picks
-## both source times.
-@derive(Eq, Debug)
+## both source times. Wipes, slides and the rest are `With` functions in
+## `pkg.looks`, and a project writes its own the same way.
 pub enum Transition:
     Cut
     Fade
-    Slide(from: Edge)
-    Wipe(reveal: Reveal)
-    FilmBurn(seed: u64)
-    Whip(from: Edge)
-
-impl Transition:
-    pub fn film_burn(seed: u64) -> Transition:
-        .FilmBurn(seed)
+    ## The outgoing sample, the incoming one and the progress, 0 to 1, to
+    ## the node to show.
+    With(combine: fn(Node, Node, f64) -> Node)
 
 ## Combines the outgoing sample `a` and incoming `b` at `progress`, 0 to 1.
 pub fn transition(a: Node, b: Node, effect: Transition, progress: f64) -> Node:
-    group([a, enter(b, effect, progress)])
-
-## The incoming sample `b` as `effect` shows it at `progress`.
-fn enter(b: Node, effect: Transition, progress: f64) -> Node:
     match effect:
-        .Cut => b
-        .Fade => b.opacity(progress)
-        other =>
-            .Invalid(
-                "the transition ${debug(other)} isn't implemented yet",
-                "use .Fade or .Cut for now",
-            )
+        .Cut => group([a, b])
+        .Fade => group([a, b.opacity(progress)])
+        .With(combine) => combine(a, b, progress)
 
 impl Clip:
     pub fn from_view(
@@ -141,7 +128,7 @@ impl Clip:
                 # except when it is only shifted.
                 grid := if on_grid(&map, base.grid): base.grid else: .None
                 clip.draw(map.source(t), Sample { ...base, grid })
-            .Lifted(clip, effect) => clip.draw(t, base).fx(effect)
+            .Lifted(clip, look) => look(clip.draw(t, base))
             .Echo(clip, count, spacing, decay) =>
                 let mut layers: List[Weighted] = []
                 for back in 0..count:
@@ -183,7 +170,8 @@ impl Clip:
                     entering := child.overlap > Time::zero() && local < child.overlap
                     if entering:
                         u := Span { start: Time::zero(), end: child.overlap }.progress(local)
-                        shown.push(enter(node, child.enter, u))
+                        # What's showing so far is the outgoing side.
+                        shown = [transition(group(shown), node, child.enter, u)]
                     else:
                         shown.push(node)
                 group(shown)
@@ -212,8 +200,9 @@ impl Clip:
 
     # Effects.
     ## An image operation on every sample.
-    pub fn fx(self, effect: Fx) -> Clip:
-        Clip { duration: self.duration, tree: .Lifted(box(self), effect) }
+    ## Every sample through `look`: an effect from `pkg.looks`, or your own.
+    pub fn look(self, look: Look) -> Clip:
+        Clip { duration: self.duration, tree: .Lifted(box(self), look) }
     ## Echo needs other times, so it takes a clip, never a sampled node.
     pub fn echo(self, count: usize, spacing: Time, decay: f64, tail: Tail = .Preserve) -> Clip:
         extra := match tail:
@@ -239,7 +228,7 @@ impl Clip:
         kind := match self.tree:
             .View(_, _) => "view"
             .Retimed(clip, map) => "retimed ${debug(map)} of ${clip.describe()}"
-            .Lifted(clip, effect) => "${debug(effect)} over ${clip.describe()}"
+            .Lifted(clip, _) => "a look over ${clip.describe()}"
             .Echo(clip, count, _, _) => "echo x$count of ${clip.describe()}"
             .Blur(clip, _, samples) => "motion blur x$samples of ${clip.describe()}"
             .Placed(children) =>

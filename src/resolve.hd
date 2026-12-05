@@ -1,15 +1,20 @@
 ## Resolves a sampled node into a display program: shapes text, lays boxes
 ## out, applies text treatments, and flattens groups, keeping isolation
-## only where an image operation needs it.
+## only where a shader needs it.
 
-use pkg.display.{Op, Program}
+use pkg.display.{Op, Pass, Program}
 use pkg.geom.{Affine, Point, Rect, Size, rounded_rect}
 use pkg.layout.{Arranged, Flex, Insets, Item, arrange}
 use pkg.native.{SHORT, Shaper, describe}
-use pkg.node.{Edge, Fx, Node, TextNode}
-use pkg.style.{Color, Paint, Stop}
+use pkg.node.{Extent, Node, Shader, TextNode}
+use pkg.style.{Color, StrokeStyle}
 use pkg.time.Time
 use pkg.typeset.{Shaped, decode, extent, line_count, place}
+
+# What one shader pass may take: the native uniform record holds 16
+# parameters, and binds input 0 plus three more.
+MAX_PARAMS := 16
+MAX_INPUTS := 4
 
 @error
 @derive(Eq, Debug)
@@ -100,7 +105,7 @@ impl Resolver:
         match node:
             .Empty => pass
             .Fill(outline, paint) => ops.push(.Fill(outline, paint, transform))
-            .Stroke(outline, width, paint) => ops.push(.Stroke(outline, width, paint, transform))
+            .Stroke(outline, style, paint) => ops.push(.Stroke(outline, style, paint, transform))
             .Text(text) =>
                 shaped := self.shape(&text)?
                 for run in place(&shaped, &text):
@@ -158,7 +163,12 @@ impl Resolver:
                         (backdrop.radius - inset).max(0.0),
                     )
                     ops.push(
-                        .Stroke(edge, backdrop.border, .Solid(backdrop.border_color), transform),
+                        .Stroke(
+                            edge,
+                            StrokeStyle::new(backdrop.border),
+                            .Solid(backdrop.border_color),
+                            transform,
+                        ),
                     )
                 self.walk(&*child, transform, given, ops)?
             .Clipped(child, size) =>
@@ -166,69 +176,22 @@ impl Resolver:
                 self.walk(&*child, transform, size, ops)?
                 ops.push(.PopLayer)
             .Named(child, _) => self.walk(&*child, transform, given, ops)?
-            .Effect(_, _) =>
-                # Effects written in a row share one scope: drawn once, then each pass in order.
-                let mut passes: List[Fx] = []
-                let mut inner_node = *node
-                while true:
-                    match inner_node:
-                        .Effect(child, effect) =>
-                            passes.insert(0, effect)
-                            inner_node = *child
-                        _ => break
-                let reach = 0.0
-                for step in passes:
-                    match step:
-                        .Kernel(kernel) if kernel.params.len() > 16 =>
-                            return .Err(
-                                .Invalid(
-                                    "a kernel has ${kernel.params.len()} parameters",
-                                    "pass at most 16; pack more into fewer, or split the kernel",
-                                ),
-                            )
-                        _ => pass
-                    reach += step.reach()
-                # The child is drawn in the scope's own units, so effect sizes are
-                # too, and the scope draws back under `transform`.
-                let mut inner: List[Op] = []
-                self.walk(&inner_node, Affine::identity(), given, &mut inner)?
-                match paint_bounds(&inner):
-                    .Some(painted) =>
-                        region := painted.grow(reach, reach, reach, reach)
-                        ops.push(
-                            .Isolate(region, pixel_scale(transform, region), transform, passes),
-                        )
-                        ops.extend(inner)
-                        ops.push(.EndIsolate)
-                    .None => pass
+            .Shaded(shader) => self.shade(&shader, transform, given, ops)?
             .Blended(child, blend) =>
                 ops.push(.PushBlend(blend))
                 self.walk(&*child, transform, given, ops)?
                 ops.push(.PopLayer)
-            .Masked(child, mask) =>
-                match mask:
-                    .Alpha(shape, invert) =>
-                        ops.push(.PushLayer(1.0))
-                        self.walk(&*child, transform, given, ops)?
-                        ops.push(.PushMask(invert))
-                        self.walk(&*shape, transform, given, ops)?
-                        ops.push(.PopLayer)
-                        ops.push(.PopLayer)
-                    .Reveal(.Wipe(progress, from, feather)) =>
-                        if progress >= 1.0:
-                            self.walk(&*child, transform, given, ops)?
-                        else if progress > 0.0:
-                            let mut inner: List[Op] = []
-                            self.walk(&*child, Affine::identity(), given, &mut inner)?
-                            match paint_bounds(&inner):
-                                .Some(painted) =>
-                                    ops.push(.PushLayer(1.0))
-                                    ops.extend(moved(inner, transform))
-                                    ops.push(.PushMask(false))
-                                    ops.push(wipe(painted, progress, from, feather, transform))
-                                    ops.push(.PopLayer)
-                                    ops.push(.PopLayer)
-                                .None => pass
+            .ClipPath(child, outline) =>
+                ops.push(.PushClip(outline, transform))
+                self.walk(&*child, transform, given, ops)?
+                ops.push(.PopLayer)
+            .Masked(child, shape, invert) =>
+                ops.push(.PushLayer(1.0))
+                self.walk(&*child, transform, given, ops)?
+                ops.push(.PushMask(invert))
+                self.walk(&*shape, transform, given, ops)?
+                ops.push(.PopLayer)
+                ops.push(.PopLayer)
             .Particles(_) => return .Err(.Unsupported("particles", "#7"))
             .Samples(layers) =>
                 for layer in layers:
@@ -243,13 +206,89 @@ impl Resolver:
             .Invalid(message, fix) => return .Err(.Invalid(message, fix))
         .Ok(())
 
+    ## Draws a shader node as one offscreen scope. Single-input shaders
+    ## written one over another fuse into it: their passes run in order
+    ## over the innermost input, without drawing back between them.
+    fn shade(
+        &mut self,
+        shader: &Shader,
+        transform: Affine,
+        given: Size,
+        ops: &mut List[Op],
+    ) -> Result[void, ResolveError] $ Shaper:
+        let mut passes: List[Pass] = [Pass { wgsl: shader.wgsl, params: shader.params }]
+        let mut inputs = shader.inputs
+        let mut reach = 0.0
+        match shader.extent:
+            .FromInputs(r) =>
+                reach = r
+                passes[0].reach = r
+                # Fuse while input 0 is itself a one-input shader over its inputs.
+                while !inputs.is_empty():
+                    match inputs[0]:
+                        .Shaded(inner) if inner.inputs.len() == 1 =>
+                            match inner.extent:
+                                .FromInputs(r) =>
+                                    passes.insert(0, Pass { wgsl: inner.wgsl, params: inner.params, reach: r })
+                                    reach += r
+                                    inputs[0] = inner.inputs[0]
+                                _ => break
+                        _ => break
+            .Fixed(_, _) => pass
+        for step in passes:
+            if step.params.len() > MAX_PARAMS:
+                return .Err(
+                    .Invalid(
+                        "a shader has ${step.params.len()} parameters",
+                        "pass at most $MAX_PARAMS; pack more into fewer, or split the shader",
+                    ),
+                )
+        if inputs.len() > MAX_INPUTS:
+            return .Err(
+                .Invalid(
+                    "a shader has ${inputs.len()} inputs",
+                    "pass at most $MAX_INPUTS; combine some inputs into one first",
+                ),
+            )
+        # Inputs are drawn in the scope's own units, so shader sizes are too,
+        # and the scope draws back under `transform`.
+        let mut drawn: List[List[Op]] = []
+        let mut painted: Rect? = .None
+        for input in inputs:
+            let mut inner: List[Op] = []
+            self.walk(&input, Affine::identity(), given, &mut inner)?
+            painted = joined_maybe(painted, paint_bounds(&inner))
+            drawn.push(inner)
+        region := match shader.extent:
+            .Fixed(width, height) => Rect { width, height }
+            .FromInputs(_) =>
+                match painted:
+                    .Some(area) => area.grow(reach, reach, reach, reach)
+                    .None =>
+                        if inputs.is_empty():
+                            return .Err(
+                                .Invalid(
+                                    "a shader with no inputs has nothing to size it by",
+                                    "give it extent=.Fixed(width, height)",
+                                ),
+                            )
+                        # Nothing paints: nothing to shade.
+                        return .Ok(())
+        if region.width <= 0.0 || region.height <= 0.0:
+            return .Ok(())
+        ops.push(.Isolate(region, pixel_scale(transform, region), transform, inputs.len(), passes))
+        for inner in drawn:
+            ops.extend(inner)
+            ops.push(.EndInput)
+        .Ok(())
+
     ## The box `node` takes in its own coordinates, in a slot `given`.
     fn bounds(&mut self, node: &Node, given: Size) -> Result[Rect, ResolveError] $ Shaper:
         match node:
             .Empty => .Ok(Rect {})
             .Fill(outline, _) => .Ok(outline.bounds())
-            .Stroke(outline, width, _) =>
-                half := width / 2.0
+            .Stroke(outline, style, _) =>
+                half := style.width / 2.0
                 .Ok(outline.bounds().grow(half, half, half, half))
             .Text(text) => .Ok(extent(&self.shape(&text)?, &text))
             .Code(code) => .Ok(Rect { width: code.size.width, height: code.size.height })
@@ -268,9 +307,15 @@ impl Resolver:
             .Behind(child, _) => self.bounds(&*child, given)
             .Clipped(_, size) => .Ok(Rect { width: size.width, height: size.height })
             .Named(child, _) => self.bounds(&*child, given)
-            # Effects grow paint bounds, never the layout box.
-            .Effect(child, _) => self.bounds(&*child, given)
-            .Masked(child, _) => self.bounds(&*child, given)
+            # Shaders, masks and clips change paint, never the layout box. A
+            # shader takes its first input's box, or its fixed one.
+            .Shaded(shader) =>
+                match shader.extent:
+                    .Fixed(width, height) => .Ok(Rect { width, height })
+                    .FromInputs(_) if shader.inputs.is_empty() => .Ok(Rect {})
+                    .FromInputs(_) => self.bounds(&shader.inputs[0], given)
+            .Masked(child, _, _) => self.bounds(&*child, given)
+            .ClipPath(child, _) => self.bounds(&*child, given)
             .Blended(child, _) => self.bounds(&*child, given)
             .Samples(layers) => self.union(&[for layer in layers => layer.node], given)
             .Particles(_) => .Ok(Rect {})
@@ -374,6 +419,11 @@ fn transformed(rect: Rect, t: Affine) -> Rect:
         high = Point { x: high.x.max(p.x), y: high.y.max(p.y) }
     Rect { x: low.x, y: low.y, width: high.x - low.x, height: high.y - low.y }
 
+fn joined_maybe(so_far: Rect?, more: Rect?) -> Rect?:
+    match more:
+        .Some(rect) => joined(so_far, rect)
+        .None => so_far
+
 fn joined(so_far: Rect?, more: Rect) -> Rect?:
     match so_far:
         .Some(r) => .Some(r.union(more))
@@ -386,16 +436,16 @@ pub fn paint_bounds(ops: &List[Op]) -> Rect?:
     let depth = 0
     for op in ops:
         match op:
-            .Isolate(region, _, transform, _) =>
+            .Isolate(region, _, transform, inputs, _) =>
                 if depth == 0:
                     found = joined(found, transformed(region, transform))
-                depth += 1
-            .EndIsolate => depth -= 1
+                depth += inputs
+            .EndInput => depth -= 1
             _ if depth > 0 => pass
             .Fill(outline, _, transform) =>
                 found = joined(found, transformed(outline.bounds(), transform))
-            .Stroke(outline, width, _, transform) =>
-                half := width / 2.0
+            .Stroke(outline, style, _, transform) =>
+                half := style.width / 2.0
                 found = joined(
                     found,
                     transformed(outline.bounds().grow(half, half, half, half), transform),
@@ -413,33 +463,6 @@ pub fn paint_bounds(ops: &List[Op]) -> Rect?:
             _ => pass
     found
 
-## `ops` drawn under `t` as well: every transform at the top level gets `t`
-## first. Ops inside an isolated scope stay in the scope's units.
-fn moved(ops: List[Op], t: Affine) -> List[Op]:
-    let mut out: List[Op] = []
-    let depth = 0
-    for op in ops:
-        let next = op
-        match op:
-            .Isolate(region, scale, transform, passes) =>
-                depth += 1
-                if depth == 1:
-                    next = .Isolate(region, scale, t.then(transform), passes)
-            .EndIsolate => depth -= 1
-            _ if depth > 0 => pass
-            .Fill(outline, paint, transform) => next = .Fill(outline, paint, t.then(transform))
-            .Stroke(outline, width, paint, transform) =>
-                next = .Stroke(outline, width, paint, t.then(transform))
-            .Glyphs(font, size, glyphs, color, transform) =>
-                next = .Glyphs(font, size, glyphs, color, t.then(transform))
-            .Image(id, width, height, transform) =>
-                next = .Image(id, width, height, t.then(transform))
-            .Particles(data, transform) => next = .Particles(data, t.then(transform))
-            .PushClip(outline, transform) => next = .PushClip(outline, t.then(transform))
-            _ => pass
-        out.push(next)
-    out
-
 ## Pixels per unit for a scope drawn under `t`: the transform's area scale,
 ## kept to textures no larger than 4096 pixels a side.
 fn pixel_scale(t: Affine, region: Rect) -> f64:
@@ -450,39 +473,9 @@ fn pixel_scale(t: Affine, region: Rect) -> f64:
         scale = 4096.0 / longest
     scale
 
-## The mask a wipe draws: opaque behind the edge, clear ahead of it, a
-## `feather` wide ramp between. At 0 the edge is before the box; at 1 the
-## ramp is past it.
-fn wipe(painted: Rect, progress: f64, from: Edge, feather: f64, transform: Affine) -> Op:
-    soft := feather.max(0.5)
-    margin := soft * 2.0 + 1.0
-    area := painted.grow(margin, margin, margin, margin)
-    middle := painted.center()
-    let (start, end) = match from:
-        .Left =>
-            edge := painted.x + progress * (painted.width + soft)
-            (Point { x: edge - soft, y: middle.y }, Point { x: edge, y: middle.y })
-        .Right =>
-            edge := painted.x + painted.width - progress * (painted.width + soft)
-            (Point { x: edge + soft, y: middle.y }, Point { x: edge, y: middle.y })
-        .Top =>
-            edge := painted.y + progress * (painted.height + soft)
-            (Point { x: middle.x, y: edge - soft }, Point { x: middle.x, y: edge })
-        .Bottom =>
-            edge := painted.y + painted.height - progress * (painted.height + soft)
-            (Point { x: middle.x, y: edge + soft }, Point { x: middle.x, y: edge })
-    paint := Paint::Linear(
-        start,
-        end,
-        [
-            Stop { offset: 0.0, color: Color::white() },
-            Stop { offset: 1.0, color: Color::white().fade(0.0) },
-        ],
-    )
-    .Fill(rounded_rect(area.x, area.y, area.width, area.height), paint, transform)
-
 tests:
-    use pkg.node.{Fx, Reveal, column, group, rect, row, text}
+    use pkg.geom.ellipse
+    use pkg.node.{Extent, column, group, rect, row, shader, text}
 
     ## A shaper for tests: every byte is its own glyph, 10 wide, in font 0.
     struct MonoShaper:
@@ -542,38 +535,68 @@ tests:
                 [Affine::identity(), Affine::translate(25.0, 0.0), Affine::translate(40.0, 0.0)],
             )
 
-    it("draws effects written in a row in one scope, in order"):
+    fn keep() -> string:
+        "fn kernel(p: vec2<f32>) -> vec4<f32> { return source(p); }"
+
+    fn other() -> string:
+        "fn kernel(p: vec2<f32>) -> vec4<f32> { return input(1, p); }"
+
+    it("fuses one-input shaders written in a row into one scope, in order"):
         $.with(Shaper=box(MonoShaper {})):
-            tint := Fx::kernel(
-                "fn kernel(p: vec2<f32>) -> vec4<f32> { return source(p); }",
-                reach=2.0,
-            )
-            scene := square(10.0).fx(Fx::blur(4.0)).fx(tint)
+            scene := square(10.0).shade(keep(), params=[1.0], reach=6.0).shade(other(), reach=2.0)
             program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
             match program.ops[0]:
-                .Isolate(region, _, _, passes) =>
-                    assert_equal(passes, [Fx::blur(4.0), tint])
-                    # Reaches add up: 6 for the blur, 2 for the kernel.
+                .Isolate(region, _, _, inputs, passes) =>
+                    assert_equal(
+                        passes,
+                        [Pass { wgsl: keep(), params: [1.0], reach: 6.0 }, Pass { wgsl: other(), reach: 2.0 }],
+                    )
+                    assert_equal(inputs, 1)
+                    # Reaches add up: 6 and 2.
                     assert_equal(region, Rect { x: -8.0, y: -8.0, width: 26.0, height: 26.0 })
                 _ => panic("expected one isolated scope")
             assert_equal(program.ops.len(), 3)
 
-    it("rejects a kernel with more parameters than the GPU takes"):
+    it("draws every input of a shader, over the union of where they paint"):
         $.with(Shaper=box(MonoShaper {})):
-            many := Fx::kernel("", params=[for _ in 0..17 => 0.0])
-            match Resolver::new().resolve(&square(10.0).fx(many), Color::black()):
+            scene := shader(other(), [square(10.0), square(4.0).translate(20.0, 0.0)])
+            program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            match program.ops[0]:
+                .Isolate(region, _, _, inputs, _) =>
+                    assert_equal(inputs, 2)
+                    assert_equal(region, Rect { width: 24.0, height: 10.0 })
+                _ => panic("expected one isolated scope")
+            assert_equal(program.ops.filter(fn(op): op == .EndInput).len(), 2)
+
+    it("sizes a shader with no inputs by its fixed extent"):
+        $.with(Shaper=box(MonoShaper {})):
+            noise := shader(keep(), [], extent=.Fixed(30.0, 20.0))
+            program := Resolver::new().resolve(&noise, Color::black()).expect("resolves")
+            match program.ops[0]:
+                .Isolate(region, _, _, inputs, _) =>
+                    assert_equal(inputs, 0)
+                    assert_equal(region, Rect { width: 30.0, height: 20.0 })
+                _ => panic("expected one isolated scope")
+            match Resolver::new().resolve(&shader(keep(), []), Color::black()):
+                .Err(.Invalid(_, _)) => pass
+                _ => panic("a shader with nothing to size it by is Invalid")
+
+    it("rejects a shader with more parameters than the GPU takes"):
+        $.with(Shaper=box(MonoShaper {})):
+            many := square(10.0).shade(keep(), params=[for _ in 0..17 => 0.0])
+            match Resolver::new().resolve(&many, Color::black()):
                 .Err(.Invalid(_, _)) => pass
                 _ => panic("expected Invalid")
 
-    it("isolates an effect in the scope's own units, grown by its reach"):
+    it("isolates a shader in its own units, grown by its reach"):
         $.with(Shaper=box(MonoShaper {})):
             scene := square(10.0)
-                .fx(Fx::blur(4.0))
+                .shade(keep(), reach=6.0)
                 .transform(Affine::scale(2.0, 2.0))
                 .translate(100.0, 0.0)
             program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
             match program.ops[0]:
-                .Isolate(region, scale, transform, _) =>
+                .Isolate(region, scale, transform, _, _) =>
                     assert_equal(region, Rect { x: -6.0, y: -6.0, width: 22.0, height: 22.0 })
                     assert_equal(scale, 2.0)
                     assert_equal(
@@ -583,32 +606,28 @@ tests:
                 _ => panic("expected an isolated scope first")
             # The square inside is drawn as if nothing moved it.
             assert_equal(fills(program), [Affine::identity()])
-            assert_equal(program.ops[program.ops.len() - 1], .EndIsolate)
+            assert_equal(program.ops[program.ops.len() - 1], .EndInput)
 
-    it("applies effects in written order: glow then mask is not mask then glow"):
+    it("applies operations in written order: shade then mask is not mask then shade"):
         $.with(Shaper=box(MonoShaper {})):
-            wiped := Reveal::wipe(0.5)
-            glow_first := square(10.0).fx(Fx::blur(4.0)).reveal(wiped)
-            mask_first := square(10.0).reveal(wiped).fx(Fx::blur(4.0))
-            a := Resolver::new().resolve(&glow_first, Color::black()).expect("resolves")
+            shape := square(5.0)
+            shade_first := square(10.0).shade(keep()).mask(shape)
+            mask_first := square(10.0).mask(shape).shade(keep())
+            a := Resolver::new().resolve(&shade_first, Color::black()).expect("resolves")
             b := Resolver::new().resolve(&mask_first, Color::black()).expect("resolves")
             assert_equal(a.ops[0], .PushLayer(1.0))
             match b.ops[0]:
-                .Isolate(_, _, _, _) => pass
-                _ => panic("expected the glow outside the mask")
+                .Isolate(_, _, _, _, _) => pass
+                _ => panic("expected the shader outside the mask")
 
-    it("skips a wipe at 0 and draws the plain source at 1"):
+    it("clips to any outline"):
         $.with(Shaper=box(MonoShaper {})):
-            hidden := square(10.0).reveal(Reveal::wipe(0.0))
-            shown := square(10.0).reveal(Reveal::wipe(1.0))
-            assert_equal(
-                Resolver::new().resolve(&hidden, Color::black()).expect("resolves").ops,
-                [],
-            )
-            assert_equal(
-                Resolver::new().resolve(&shown, Color::black()).expect("resolves").ops,
-                Resolver::new().resolve(&square(10.0), Color::black()).expect("resolves").ops,
-            )
+            star := ellipse(5.0, 5.0, 5.0, 5.0)
+            program := Resolver::new()
+                .resolve(&square(10.0).clip_path(star), Color::black())
+                .expect("resolves")
+            assert_equal(program.ops[0], .PushClip(star, Affine::identity()))
+            assert_equal(program.ops[program.ops.len() - 1], .PopLayer)
 
     it("rejects text over its line limit"):
         $.with(Shaper=box(MonoShaper {})):

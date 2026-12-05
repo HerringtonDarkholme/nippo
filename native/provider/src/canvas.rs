@@ -1,18 +1,16 @@
-//! `native.Gpu`: decodes the display program hd encodes into a Vello scene,
-//! draws it on the GPU, and writes the pixels into the open output.
-//! Effect scopes go through `effects`: drawn offscreen, processed by a
-//! compute pass, and drawn back as images.
+//! `native.Gpu`: runs the command list hd encodes for a frame, draws the
+//! frame with Vello, and writes the pixels into the open output. Offscreen
+//! work is hd's plan (`pkg.plan`); this file only executes it, through
+//! `resources`: textures, Vello renders into them, and compute dispatches.
 //!
 //! Drawing is pipelined: `draw` submits its frame and then reads back the
 //! frame before it, so the GPU draws one frame while hd builds the next.
 //! Two readback buffers take turns; `flush` reads back the last one.
 //!
-//! The encoding is `pkg.display.encode`'s: a background `r g b a`, then
-//! operations, each an opcode and its numbers.
+//! The encoding is `pkg.display`'s and `pkg.plan`'s: a background `r g b a`,
+//! then commands, each an opcode and its numbers.
 
-use std::collections::HashMap;
 use std::ffi::c_void;
-use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
@@ -20,7 +18,7 @@ use vello::peniko::{Blob, BlendMode, Brush, Color, Compose, Fill, Gradient, Imag
 use vello::wgpu;
 use vello::{AaConfig, AaSupport, Glyph, RenderParams, Renderer, RendererOptions, Scene};
 
-use crate::effects::{bucket, Effects, Pass, Scope};
+use crate::resources::Resources;
 use crate::{text, BAD_KERNEL, bytes, floats, instance, release, shared, Shared, BAD_INPUT, ENCODER_FAILED, GPU_FAILED, NOT_OPEN, NO_GPU, OK};
 
 struct Gpu {
@@ -58,15 +56,13 @@ struct Canvas {
     images: Vec<ImageBrush>,
     /// Nanoseconds spent inside `draw`, `repeat` and `flush`.
     in_calls: f64,
-    /// Effect pipelines and textures, made when a frame first needs them.
-    effects: Option<Effects>,
-    /// The last frame's scope table, kept for its allocations.
-    seen: HashMap<u64, Vec<Seen>>,
+    /// Textures and pipelines hd made, by its numbers.
+    resources: Resources,
 }
 
 #[no_mangle]
 pub extern "C" fn canvas_create() -> *mut c_void {
-    instance(Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), in_calls: 0.0, effects: None, seen: HashMap::new() })
+    instance(Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), in_calls: 0.0, resources: Resources::new() })
 }
 
 #[no_mangle]
@@ -189,6 +185,42 @@ impl<'a> Reader<'a> {
         (0..count).map(|_| Some((self.one()?, self.color()?))).collect()
     }
 
+    /// A fill rule: 0 nonzero, 1 even-odd.
+    fn rule(&mut self) -> Option<Fill> {
+        match self.one()? as u32 {
+            0 => Some(Fill::NonZero),
+            1 => Some(Fill::EvenOdd),
+            _ => None,
+        }
+    }
+
+    /// A stroke style: `width cap join miter dash_offset k dashes(k)`.
+    fn stroke(&mut self) -> Option<Stroke> {
+        let s = self.take(6)?;
+        let cap = match s[1] as u32 {
+            0 => Cap::Butt,
+            1 => Cap::Round,
+            2 => Cap::Square,
+            _ => return None,
+        };
+        let join = match s[2] as u32 {
+            0 => Join::Miter,
+            1 => Join::Round,
+            2 => Join::Bevel,
+            _ => return None,
+        };
+        let (offset, count) = (s[4] as f64, s[5] as usize);
+        let mut stroke = Stroke::new(s[0] as f64).with_caps(cap).with_join(join).with_miter_limit(s[3] as f64);
+        if count > 0 {
+            let dashes: Vec<f64> = self.take(count)?.iter().map(|&d| d as f64).collect();
+            // A pattern with no length would never advance.
+            if dashes.iter().all(|&d| d >= 0.0) && dashes.iter().sum::<f64>() > 0.0 {
+                stroke = stroke.with_dashes(offset, dashes);
+            }
+        }
+        Some(stroke)
+    }
+
     /// A path: its length, then verbs, each followed by its points.
     fn path(&mut self) -> Option<BezPath> {
         let len = self.one()? as usize;
@@ -214,77 +246,42 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// What decoding needs besides the numbers: the GPU, for effect passes.
+/// What decoding needs besides the numbers: the GPU and hd's resources.
 struct Context<'a> {
     gpu: &'a mut Gpu,
-    effects: &'a mut Option<Effects>,
+    resources: &'a mut Resources,
     shared: &'a Shared,
     images: &'a [ImageBrush],
-    /// This frame's effect scopes, by a hash of what makes them look the
-    /// way they do, so an identical scope reuses the first one's result.
-    seen: HashMap<u64, Vec<Seen>>,
 }
 
-/// A scope already met this frame: where its numbers are, its result, its
-/// height and the pending entry that draws it.
-struct Seen {
-    start: usize,
-    end: usize,
-    image: ImageBrush,
-    height: u32,
-    pending: usize,
-}
-
-/// A scope's identity: its region, scale, passes and contents, but not the
-/// transform it's drawn under. `start` is just past the opcode.
-fn identity<'a>(numbers: &'a [f32], start: usize, end: usize) -> impl Iterator<Item = &'a f32> {
-    numbers[start..start + 5].iter().chain(&numbers[start + 11..end])
-}
-
-fn fingerprint(numbers: &[f32], start: usize, end: usize) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for n in identity(numbers, start, end) {
-        n.to_bits().hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-/// Builds `scene` from an encoded display program; returns its background.
-/// Effect scopes are collected while decoding and drawn at the end, leaves
-/// first, so their passes are queued before the frame that shows them.
+/// Builds `scene` from a frame's commands; returns its background. Renders
+/// into textures and dispatches run as they come, in order; the frame's
+/// own scene is rendered after.
 fn decode(scene: &mut Scene, list: &[f32], full: Rect, context: &mut Context) -> Option<Color> {
     let mut r = Reader { numbers: list, at: 0 };
     let background = r.color()?;
     scene.reset();
-    if let Some(effects) = context.effects.as_mut() {
-        effects.reset();
+    if ops(scene, &mut r, full, context)? {
+        return None; // an end of render with no render open
     }
-    context.seen.clear();
-    if ops(scene, &mut r, Affine::IDENTITY, full, context)?.0 {
-        return None; // an end of scope with no scope open
-    }
-    // Draw the scopes the frame collected, before the frame that shows them.
-    if let Some(effects) = context.effects.as_mut() {
-        let gpu = &mut *context.gpu;
-        effects.run(&gpu.device, &gpu.queue, &mut gpu.renderer)?;
-    }
+    let gpu = &mut *context.gpu;
+    context.resources.flush(&gpu.device, &gpu.queue, &mut gpu.renderer)?;
     Some(background)
 }
 
-/// Decodes operations into `scene`, each transform after `base`, until the
-/// list ends (false) or an end-of-scope op (true). Also returns the height
-/// of the tallest effect scope met: 0 for one with none inside, -1 for none.
-fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, context: &mut Context) -> Option<(bool, i64)> {
-    let mut tallest: i64 = -1;
+/// Decodes commands into `scene` until the list ends (false) or an end of
+/// render (true). Transforms apply after the innermost pushed transform.
+fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> Option<bool> {
+    let mut stack = vec![Affine::IDENTITY];
     while r.at < r.numbers.len() {
+        let base = *stack.last()?;
         match r.one()? as u32 {
             1 => {
-                let (transform, paint, path) = (r.transform()?, r.paint()?, r.path()?);
-                scene.fill(Fill::NonZero, base * transform, &paint, None, &path);
+                let (transform, paint, rule, path) = (r.transform()?, r.paint()?, r.rule()?, r.path()?);
+                scene.fill(rule, base * transform, &paint, None, &path);
             }
             2 => {
-                let (transform, paint, width, path) = (r.transform()?, r.paint()?, r.one()?, r.path()?);
-                let stroke = Stroke::new(width as f64).with_caps(Cap::Round).with_join(Join::Round);
+                let (transform, paint, stroke, path) = (r.transform()?, r.paint()?, r.stroke()?, r.path()?);
                 scene.stroke(&stroke, base * transform, &paint, None, &path);
             }
             3 => {
@@ -306,8 +303,8 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, context: &mu
             }
             5 => scene.pop_layer(),
             7 => {
-                let (transform, path) = (r.transform()?, r.path()?);
-                scene.push_clip_layer(Fill::NonZero, base * transform, &path);
+                let (transform, rule, path) = (r.transform()?, r.rule()?, r.path()?);
+                scene.push_clip_layer(rule, base * transform, &path);
             }
             8 => {
                 let transform = r.transform()?;
@@ -320,77 +317,6 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, context: &mu
                 // What follows until the layer's end keeps (or, inverted, removes) the layer below.
                 let compose = if r.one()? != 0.0 { Compose::DestOut } else { Compose::DestIn };
                 scene.push_layer(Fill::NonZero, BlendMode::new(Mix::Normal, compose), 1.0, Affine::IDENTITY, &full);
-            }
-            10 => {
-                let start = r.at;
-                let region = r.take(4)?;
-                let scale = r.one()? as f64;
-                let transform = r.transform()?;
-                let px = scale as f32;
-                let mut passes = Vec::new();
-                for _ in 0..r.one()? as usize {
-                    match r.one()? as u32 {
-                        0 => passes.push(Pass::Blur(r.one()? * px)),
-                        1 => {
-                            let id = r.one()? as usize;
-                            let count = r.one()? as usize;
-                            let values = r.take(count)?;
-                            let mut params = [0f32; 16];
-                            params.get_mut(..count)?.copy_from_slice(values);
-                            passes.push(Pass::Kernel(id, params));
-                        }
-                        _ => return None,
-                    }
-                }
-                let (x, y, w, h) = (region[0] as f64, region[1] as f64, region[2] as f64, region[3] as f64);
-                let width = bucket((w * scale).ceil() as u32);
-                let height = bucket((h * scale).ceil() as u32);
-                let inner = Affine::scale(scale) * Affine::translate((-x, -y));
-                let mut sub = Scene::new();
-                let own = Rect::new(0.0, 0.0, width as f64, height as f64);
-                let mark = context.effects.as_ref().map_or(0, |e| e.pending());
-                let (ended, inside) = ops(&mut sub, r, inner, own, context)?;
-                if !ended {
-                    return None; // the scope never ended
-                }
-                let place = base * transform * Affine::translate((x, y)) * Affine::scale(1.0 / scale);
-                let key = fingerprint(r.numbers, start, r.at);
-                let numbers = r.numbers;
-                let found = context.seen.get(&key).and_then(|list| {
-                    list.iter().find(|o| identity(numbers, o.start, o.end).eq(identity(numbers, start, r.at)))
-                });
-                if let Some(found) = found {
-                    // Drawn already this frame: drop what this copy queued, and reuse.
-                    let (image, h) = (found.image.clone(), found.height);
-                    if let Some(effects) = context.effects.as_mut() {
-                        effects.discard(mark);
-                    }
-                    for list in context.seen.values_mut() {
-                        list.retain(|o| o.pending < mark);
-                    }
-                    scene.draw_image(&image, place);
-                    tallest = tallest.max(h as i64);
-                    continue;
-                }
-                let height_of_scope = (inside + 1) as u32;
-                tallest = tallest.max(height_of_scope as i64);
-                let gpu = &mut *context.gpu;
-                if context.effects.is_none() {
-                    *context.effects = Some(Effects::new(&gpu.device).ok()?);
-                }
-                let effects = context.effects.as_mut()?;
-                for pass in &passes {
-                    if let Pass::Kernel(id, _) = pass {
-                        if !effects.has_kernel(*id) {
-                            return None;
-                        }
-                    }
-                }
-                let scope = Scope { region: [region[0], region[1], region[2], region[3]], scale: px };
-                let pending = effects.pending();
-                let image = effects.scope(&gpu.device, &mut gpu.renderer, height_of_scope, sub, (width, height), scope, passes);
-                context.seen.entry(key).or_default().push(Seen { start, end: r.at, image: image.clone(), height: height_of_scope, pending });
-                scene.draw_image(&image, place);
             }
             12 => {
                 let mix = match r.one()? as u32 {
@@ -414,11 +340,61 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, context: &mu
                 };
                 scene.push_layer(Fill::NonZero, BlendMode::new(mix, Compose::SrcOver), 1.0, Affine::IDENTITY, &full);
             }
-            11 => return Some((true, tallest)),
+            13 => {
+                let transform = r.transform()?;
+                let id = r.one()? as u32;
+                let gpu = &mut *context.gpu;
+                let image = context.resources.image(&mut gpu.renderer, id)?;
+                scene.draw_image(&image, base * transform);
+            }
+            15 => {
+                let transform = r.transform()?;
+                stack.push(base * transform);
+            }
+            16 => {
+                if stack.len() < 2 {
+                    return None;
+                }
+                stack.pop();
+            }
+            20 => {
+                let t = r.take(4)?;
+                let gpu = &mut *context.gpu;
+                context.resources.texture(&gpu.device, &mut gpu.renderer, t[0] as u32, t[1] as u32, t[2] as u32, t[3] as u32)?;
+            }
+            21 => {
+                let id = r.one()? as u32;
+                let gpu = &mut *context.gpu;
+                context.resources.free(&mut gpu.renderer, id);
+            }
+            22 => {
+                let id = r.one()? as u32;
+                let (width, height) = context.resources.view(id).map(|(_, w, h)| (w, h))?;
+                let mut sub = Scene::new();
+                if !ops(&mut sub, r, Rect::new(0.0, 0.0, width as f64, height as f64), context)? {
+                    return None; // the render never ended
+                }
+                let gpu = &mut *context.gpu;
+                // Dispatches queued before this render run before it.
+                context.resources.flush(&gpu.device, &gpu.queue, &mut gpu.renderer)?;
+                let (view, _, _) = context.resources.view(id)?;
+                let params = RenderParams { base_color: Color::TRANSPARENT, width, height, antialiasing_method: AaConfig::Area };
+                gpu.renderer.render_to_texture(&gpu.device, &gpu.queue, &sub, view, &params).ok()?;
+                context.resources.touched(&mut gpu.renderer, id);
+            }
+            23 => return Some(true),
+            24 => {
+                let head = r.take(4)?;
+                let (pipeline, groups, n) = (head[0] as usize, (head[1] as u32, head[2] as u32), head[3] as usize);
+                let textures: Vec<u32> = r.take(n)?.iter().map(|&id| id as u32).collect();
+                let count = r.one()? as usize;
+                let values = r.take(count)?;
+                context.resources.dispatch(pipeline, groups, textures, values)?;
+            }
             _ => return None,
         }
     }
-    Some((false, tallest))
+    Some(false)
 }
 
 /// Queues one frame of pixels for the writer thread of encoder `session`.
@@ -478,11 +454,8 @@ unsafe fn draw(canvas: &mut Canvas, list: *const f32, list_len: usize) -> i32 {
     let full = Rect::new(0.0, 0.0, target.width as f64, target.height as f64);
     let background = {
         let shared = shared();
-        let seen = std::mem::take(&mut canvas.seen);
-        let mut context = Context { gpu, effects: &mut canvas.effects, shared: &shared, images: &canvas.images, seen };
-        let decoded = decode(&mut canvas.scene, floats(list, list_len), full, &mut context);
-        canvas.seen = std::mem::take(&mut context.seen);
-        match decoded {
+        let mut context = Context { gpu, resources: &mut canvas.resources, shared: &shared, images: &canvas.images };
+        match decode(&mut canvas.scene, floats(list, list_len), full, &mut context) {
             Some(background) => background,
             None => return BAD_INPUT,
         }
@@ -592,8 +565,8 @@ pub unsafe extern "C" fn canvas_image(this: *mut c_void, data: *const u8, data_l
     (canvas.images.len() - 1) as i32
 }
 
-/// Compiles a user kernel; its id, or `BAD_KERNEL` with the compiler's
-/// message in `message`, cut to fit and padded with zeros.
+/// Compiles a compute shader from complete WGSL; its id, or `BAD_KERNEL`
+/// with the compiler's message in `message`, cut to fit and padded with zeros.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_compile(this: *mut c_void, wgsl: *const u8, wgsl_len: usize, message: *mut u8, message_len: usize) -> i32 {
     let canvas = &mut *(this as *mut Canvas);
@@ -601,13 +574,7 @@ pub unsafe extern "C" fn canvas_compile(this: *mut c_void, wgsl: *const u8, wgsl
         canvas.gpu = gpu();
     }
     let Some(gpu) = canvas.gpu.as_ref() else { return NO_GPU };
-    let result = match canvas.effects.as_mut() {
-        Some(effects) => effects.compile(&gpu.device, text(wgsl, wgsl_len)),
-        None => match Effects::new(&gpu.device) {
-            Ok(effects) => canvas.effects.insert(effects).compile(&gpu.device, text(wgsl, wgsl_len)),
-            Err(error) => Err(format!("the built-in effect passes failed to build: {error}")),
-        },
-    };
+    let result = canvas.resources.compile(&gpu.device, text(wgsl, wgsl_len));
     match result {
         Ok(id) => id as i32,
         Err(error) => {

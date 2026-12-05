@@ -1,0 +1,410 @@
+## Plans a frame's GPU work and encodes the frame as the command list
+## native runs. Native executes; every decision is here:
+##
+## - **Order.** Scopes go by height, leaves first: a scope's height is one
+##   more than the tallest scope inside it. Height depends only on a
+##   scope's contents, so identical scopes share a level.
+## - **Reuse.** A scope identical to one met earlier in the frame (same
+##   region, scale, passes and inputs; its placement may differ) reuses
+##   that one's result.
+## - **Batching.** Each level's inputs are packed into shared atlases, each
+##   drawn by one Vello render. A scope's inputs share one atlas.
+## - **Textures.** Pooled across frames by size and format.
+##
+## A scope's passes: `LOAD` input 0 from the atlas into half floats, each
+## kernel ping-ponging between two textures, `STORE` into an 8-bit result
+## the frame draws as an image (see `pkg.shading`).
+
+use pkg.display.{
+    DISPATCH,
+    DRAW_TEXTURE,
+    END_RENDER,
+    FREE,
+    Op,
+    POP_TRANSFORM,
+    PUSH_TRANSFORM,
+    Pass,
+    Program,
+    RENDER,
+    TEXTURE,
+    encode_op,
+    push_color,
+    push_transform,
+}
+use pkg.geom.{Affine, Rect, rounded_rect}
+
+
+## The pipelines a plan dispatches, as native numbered them.
+pub struct Pipelines:
+    pub load: u32
+    pub store: u32
+    ## User kernels, by their source (before framing).
+    pub kernels: Map[string, u32] = {}
+
+## One thing a scene draws: an operation, or a scope's result.
+enum Item:
+    Draw(op: Op)
+    Use(scope: usize, transform: Affine)
+
+## A scope, once per frame however often it's drawn.
+struct Scope:
+    region: Rect
+    scale: f64
+    passes: List[Pass]
+    ## Each input's operations as the program had them: what makes scopes identical.
+    raw: List[List[Op]]
+    inputs: List[List[Item]]
+    height: usize
+    width: u32
+    tall: u32
+    result: u32 = 0
+
+## A texture native holds for the planner.
+struct Pooled:
+    id: u32
+    width: u32
+    height: u32
+    format: u32
+    used: bool = true
+
+# Formats, as native numbers them.
+RGBA8 := 0u32
+HALF := 1u32
+# The longest atlas side, and how many pooled textures to keep before
+# dropping the ones a frame didn't use.
+MAX_SIDE := 8192u32
+MAX_POOLED := 64usize
+GROUP := 16u32
+
+## Rounds a side up to 64 pixels, so a scope that grows a little from frame
+## to frame keeps its textures.
+fn larger(a: usize, b: usize) -> usize:
+    if a > b: a else: b
+
+fn bucket(side: f64) -> u32:
+    steps := (side.max(1.0) / 64.0).ceil()
+    u32(steps) * 64u32
+
+## Reads operations from `start` until an `EndInput` or the end: the items
+## to draw, and where reading stopped (just past the `EndInput`).
+fn parse(ops: &List[Op], start: usize, scopes: &mut List[Scope]) -> (List[Item], usize):
+    let mut items: List[Item] = []
+    let mut at = start
+    while at < ops.len():
+        op := ops[at]
+        at += 1
+        match op:
+            .EndInput => return (items, at)
+            .Isolate(region, scale, transform, count, passes) =>
+                let mut raw: List[List[Op]] = []
+                let mut inputs: List[List[Item]] = []
+                let mut height = 0
+                for _ in 0..count:
+                    begin := at
+                    let (inner, next) = parse(ops, at, scopes)
+                    raw.push(ops.slice(begin, next - 1))
+                    for item in inner:
+                        match item:
+                            .Use(s, _) => height = larger(height, scopes[s].height + 1)
+                            _ => pass
+                    inputs.push(inner)
+                    at = next
+                let found: usize? = .None
+                for i in 0..scopes.len():
+                    s := &scopes[i]
+                    if s.region == region && s.scale == scale && s.passes == passes && s.raw == raw:
+                        found = .Some(i)
+                        break
+                index := match found:
+                    .Some(i) => i
+                    .None =>
+                        scopes.push(
+                            Scope {
+                                region,
+                                scale,
+                                passes,
+                                raw,
+                                inputs,
+                                height,
+                                width: bucket(region.width * scale),
+                                tall: bucket(region.height * scale),
+                            },
+                        )
+                        scopes.len() - 1
+                items.push(.Use(index, transform))
+            other => items.push(.Draw(other))
+    (items, at)
+
+## Where a scope's results go, by atlas.
+struct Spot:
+    scope: usize
+    input: usize
+    x: u32
+    y: u32
+
+## Rows of rectangles in one atlas.
+struct Shelf:
+    x: u32 = 0
+    y: u32 = 0
+    row: u32 = 0
+    width: u32 = 0
+
+impl Shelf:
+    ## Places a `w` by `h` rectangle; its corner, or nothing when it doesn't fit.
+    fn place(&mut self, w: u32, h: u32) -> (u32, u32)?:
+        if self.x + w > MAX_SIDE:
+            self.y += self.row
+            self.x = 0
+            self.row = 0
+        if self.y + h > MAX_SIDE || w > MAX_SIDE:
+            return .None
+        corner := (self.x, self.y)
+        self.x += w
+        self.row = if h > self.row: h else: self.row
+        self.width = if self.x > self.width: self.x else: self.width
+        .Some(corner)
+
+## Textures native holds for the planner, reused across frames.
+pub struct Planner:
+    pool: List[Pooled] = []
+    next: u32 = 0
+
+impl Planner:
+    pub fn new() -> Planner:
+        Planner {}
+
+    ## The frame's commands: offscreen work first, then the frame itself.
+    pub fn plan(&mut self, program: &Program, pipelines: &Pipelines) -> List[f32]:
+        let mut out: List[f32] = []
+        push_color(&mut out, program.background)
+        let mut scopes: List[Scope] = []
+        let (main, _) = parse(&program.ops, 0, &mut scopes)
+        if !scopes.is_empty():
+            self.begin(&mut out)
+            let tallest = 0
+            for i in 0..scopes.len():
+                tallest = larger(tallest, scopes[i].height)
+            for level in 0..tallest + 1:
+                let mut batch: List[usize] = []
+                for i in 0..scopes.len():
+                    if scopes[i].height == level:
+                        batch.push(i)
+                self.level(&mut out, &mut scopes, &batch, pipelines)
+        for item in main:
+            draw(&mut out, item, &scopes)
+        out
+
+    ## Starts a frame: every pooled texture is free again, and if the pool
+    ## has grown large, the ones the last frame didn't use are dropped.
+    fn begin(&mut self, out: &mut List[f32]) -> void:
+        if self.pool.len() > MAX_POOLED:
+            let mut kept: List[Pooled] = []
+            for t in self.pool:
+                if t.used:
+                    kept.push(t)
+                else:
+                    out.extend([FREE, f32(t.id)])
+            self.pool = kept
+        for i in 0..self.pool.len():
+            self.pool[i].used = false
+
+    fn texture(&mut self, out: &mut List[f32], width: u32, height: u32, format: u32) -> u32:
+        for i in 0..self.pool.len():
+            t := self.pool[i]
+            if !t.used && t.width == width && t.height == height && t.format == format:
+                self.pool[i].used = true
+                return t.id
+        id := self.next
+        self.next += 1
+        self.pool.push(Pooled { id, width, height, format })
+        out.extend([TEXTURE, f32(id), f32(width), f32(height), f32(format)])
+        id
+
+    ## Draws one level's scopes: their inputs into atlases, then their passes.
+    fn level(
+        &mut self,
+        out: &mut List[f32],
+        scopes: &mut List[Scope],
+        batch: &List[usize],
+        pipelines: &Pipelines,
+    ) -> void:
+        # Pack: a scope's inputs go into one atlas together.
+        let mut atlases: List[List[Spot]] = [[]]
+        let mut shelves: List[Shelf] = [Shelf {}]
+        let mut home: List[usize] = []
+        for s in batch:
+            scope := &scopes[s]
+            let mut tried = shelves[shelves.len() - 1]
+            let mut spots: List[Spot] = []
+            let fits = true
+            for k in 0..scope.inputs.len():
+                match tried.place(scope.width, scope.tall):
+                    .Some((x, y)) => spots.push(Spot { scope: s, input: k, x, y })
+                    .None =>
+                        fits = false
+                        break
+            if !fits:
+                atlases.push([])
+                tried = Shelf {}
+                spots = []
+                for k in 0..scope.inputs.len():
+                    match tried.place(scope.width, scope.tall):
+                        .Some((x, y)) => spots.push(Spot { scope: s, input: k, x, y })
+                        .None => panic("a shader scope is larger than the largest texture")
+                shelves.push(tried)
+            else:
+                shelves[shelves.len() - 1] = tried
+            atlases[atlases.len() - 1].extend(spots)
+            home.push(atlases.len() - 1)
+        # Draw each atlas with one render.
+        let mut ids: List[u32] = []
+        for a in 0..atlases.len():
+            shelf := shelves[a]
+            id := self.texture(out, bucket(f64(shelf.width)), bucket(f64(shelf.y + shelf.row)), RGBA8)
+            ids.push(id)
+            out.extend([RENDER, f32(id)])
+            for spot in atlases[a]:
+                scope := &scopes[spot.scope]
+                corner := Affine::translate(f64(spot.x), f64(spot.y))
+                encode_op(
+                    out,
+                    .PushClip(rounded_rect(0.0, 0.0, f64(scope.width), f64(scope.tall)), corner),
+                )
+                out.push(PUSH_TRANSFORM)
+                push_transform(
+                    out,
+                    corner
+                        .then(Affine::scale(scope.scale, scope.scale))
+                        .then(Affine::translate(-scope.region.x, -scope.region.y)),
+                )
+                for item in scope.inputs[spot.input]:
+                    draw(out, item, scopes)
+                out.push(POP_TRANSFORM)
+                encode_op(out, .PopLayer)
+            out.push(END_RENDER)
+        # Run each scope's passes.
+        for (n, s) in batch.iter().enumerate():
+            a := home[n]
+            let mut origins: List[f64] = [for _ in 0..16 => 0.0]
+            for spot in atlases[a]:
+                if spot.scope == s && spot.input < 4:
+                    origins[spot.input * 4] = f64(spot.x)
+                    origins[spot.input * 4 + 1] = f64(spot.y)
+            scope := scopes[s]
+            atlas := ids[a]
+            let mut current = self.texture(out, scope.width, scope.tall, HALF)
+            let mut spare = self.texture(out, scope.width, scope.tall, HALF)
+            result := self.texture(out, scope.width, scope.tall, RGBA8)
+            groups := ((scope.width + GROUP - 1) / GROUP, (scope.tall + GROUP - 1) / GROUP)
+            dispatch(out, pipelines.load, groups, [atlas, current], record(&scope, [], &origins, scope.region))
+            let total = 0.0
+            for step in scope.passes:
+                total += step.reach
+            let grown = 0.0
+            for step in scope.passes:
+                grown += step.reach
+                # Each pass sees its own region, as if it ran alone.
+                # In whole pixels, so `texel` lines up exactly.
+                inset := ((total - grown) * scope.scale).round() / scope.scale
+                bounds := scope.region.grow(-inset, -inset, -inset, -inset)
+                kernel := match pipelines.kernels.get(step.wgsl):
+                    .Some(id) => id
+                    .None => panic("a shader was planned before it was compiled")
+                dispatch(out, kernel, groups, [current, atlas, spare], record(&scope, step.params, &origins, bounds))
+                let swap = current
+                current = spare
+                spare = swap
+            dispatch(out, pipelines.store, groups, [current, result], record(&scope, [], &origins, scope.region))
+            scopes[s].result = result
+
+## One item into the scene being built.
+fn draw(out: &mut List[f32], item: Item, scopes: &List[Scope]) -> void:
+    match item:
+        .Draw(op) => encode_op(out, op)
+        .Use(s, transform) =>
+            scope := &scopes[s]
+            out.push(DRAW_TEXTURE)
+            push_transform(
+                out,
+                transform
+                    .then(Affine::translate(scope.region.x, scope.region.y))
+                    .then(Affine::scale(1.0 / scope.scale, 1.0 / scope.scale)),
+            )
+            out.push(f32(scope.result))
+
+fn dispatch(out: &mut List[f32], pipeline: u32, groups: (u32, u32), textures: List[u32], uniforms: List[f32]) -> void:
+    out.extend([DISPATCH, f32(pipeline), f32(groups._0), f32(groups._1), f32(textures.len())])
+    for id in textures:
+        out.push(f32(id))
+    out.push(f32(uniforms.len()))
+    out.extend(uniforms)
+
+## The uniform record `pkg.shading` describes.
+fn record(scope: &Scope, params: List[f64], origins: &List[f64], bounds: Rect) -> List[f32]:
+    let mut out: List[f32] = [
+        f32(scope.width),
+        f32(scope.tall),
+        f32(scope.scale),
+        f32(scope.inputs.len()),
+        f32(scope.region.x),
+        f32(scope.region.y),
+        f32(scope.region.width),
+        f32(scope.region.height),
+    ]
+    for i in 0..16:
+        out.push(if i < params.len(): f32(params[i]) else: 0.0)
+    for value in origins:
+        out.push(f32(value))
+    out.extend([f32(bounds.x), f32(bounds.y), f32(bounds.width), f32(bounds.height)])
+    out
+
+tests:
+    use pkg.style.{Color, Paint}
+
+    fn square() -> Op:
+        .Fill(rounded_rect(0.0, 0.0, 10.0, 10.0), .Solid(Color::white()), Affine::identity())
+
+    fn scope(transform: Affine) -> List[Op]:
+        [
+            .Isolate(
+                Rect { width: 10.0, height: 10.0 },
+                1.0,
+                transform,
+                1,
+                [Pass { wgsl: "k" }],
+            ),
+            square(),
+            .EndInput,
+        ]
+
+    fn count(list: &List[f32], opcode: f32) -> usize:
+        # Opcodes only: good enough for small, known programs.
+        let n = 0
+        for value in list:
+            if value == opcode:
+                n += 1
+        n
+
+    fn pipelines() -> Pipelines:
+        Pipelines { load: 0, store: 1, kernels: { "k": 2u32 } }
+
+    it("draws a vector-only program with no offscreen work"):
+        program := Program { background: Color::black(), ops: [square()] }
+        out := Planner::new().plan(&program, &pipelines())
+        assert_equal(count(&out, RENDER), 0)
+
+    it("draws an identical scope once and reuses its result"):
+        ops := [scope(Affine::identity())..., scope(Affine::translate(50.0, 0.0))...]
+        program := Program { background: Color::black(), ops }
+        out := Planner::new().plan(&program, &pipelines())
+        # One atlas, one render, and one scope's three textures.
+        assert_equal(count(&out, RENDER), 1)
+        assert_equal(count(&out, TEXTURE), 4)
+
+    it("reuses textures across frames"):
+        program := Program { background: Color::black(), ops: scope(Affine::identity()) }
+        let mut planner = Planner::new()
+        first := planner.plan(&program, &pipelines())
+        second := planner.plan(&program, &pipelines())
+        assert(count(&first, TEXTURE) > 0)
+        assert_equal(count(&second, TEXTURE), 0)

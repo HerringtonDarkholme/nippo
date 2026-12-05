@@ -1,12 +1,13 @@
-## Finished looks: named recipes over the core operations (blur, pixel
-## kernels, blend modes, masks), with a small set of artistic controls.
+## Finished looks: named recipes over the core operations (shaders, blend
+## modes, masks, clips), with a small set of artistic controls.
 ## Nothing here is special: each is ordinary hd and WGSL to read, copy and
 ## change, and a project's own looks are written the same way. A look is a
 ## `Look`, applied in a chain with `node.look(...)`.
 
 use pkg.geom.{Point, Size}
 use pkg.style.Color
-use pkg.node.{Edge, Fx, Look, Mask, Node, group}
+use pkg.clip.Transition
+use pkg.node.{Edge, Look, Node, group, shader}
 use pkg.time.{Frame, Time, now}
 
 # ---------------------------------------------------------------- shared WGSL
@@ -43,6 +44,35 @@ fn fbm(p: vec2<f32>) -> f32 {
 }
 """
 
+# ---------------------------------------------------------------- blur
+
+## Half of a separable gaussian, along x when `param(1)` is 0, along y
+## when 1. `param(0)` is the radius in units: about two standard
+## deviations, with taps reaching three.
+pub let BLUR: string = """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let taps = min(i32(ceil(param(0) * SCALE * 1.5)), 191);
+    if taps <= 0 { return source(p); }
+    let sigma = max(f32(taps) / 3.0, 0.01);
+    var step = vec2<i32>(1, 0);
+    if param(1) > 0.5 { step = vec2<i32>(0, 1); }
+    let q = vec2<i32>(floor(p));
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var k = -taps; k <= taps; k++) {
+        let w = exp(-f32(k * k) / (2.0 * sigma * sigma));
+        sum += w * texel(0, q + step * k);
+        total += w;
+    }
+    return sum / total;
+}
+"""
+
+## A gaussian blur of `radius` units; grows the node's paint by 1.5 radii.
+pub fn blur(radius: f64) -> Look:
+    fn(node: Node) -> Node:
+        node.shade(BLUR, params=[radius, 0.0], reach=radius * 1.5).shade(BLUR, params=[radius, 1.0])
+
 # ---------------------------------------------------------------- color
 
 ## Multiplies the source by `strength`; with `color`, replaces its color
@@ -59,33 +89,23 @@ fn kernel(p: vec2<f32>) -> vec4<f32> {
 }
 """
 
-pub fn tint(color: Color?, strength: f64 = 1.0) -> Fx:
-    match color:
-        .Some(c) => Fx::kernel(TINT, params=[c.r, c.g, c.b, c.a, strength, 1.0])
-        .None => Fx::kernel(TINT, params=[0.0, 0.0, 0.0, 0.0, strength, 0.0])
-
-## Luminance as alpha: white where the source is bright.
-pub let LUMA: string = """
-fn kernel(p: vec2<f32>) -> vec4<f32> {
-    let s = source(p);
-    let l = dot(s.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    return vec4<f32>(l, l, l, l);
-}
-"""
+pub fn tint(color: Color?, strength: f64 = 1.0) -> Look:
+    values := match color:
+        .Some(c) => [c.r, c.g, c.b, c.a, strength, 1.0]
+        .None => [0.0, 0.0, 0.0, 0.0, strength, 0.0]
+    fn(node: Node) -> Node: node.shade(TINT, params=values)
 
 # ---------------------------------------------------------------- halos
 
 ## A soft halo under the source. Without `color`, the halo takes the
 ## source's own colors.
 pub fn glow(radius: f64, strength: f64 = 1.0, color: Color? = .None) -> Look:
-    fn(node: Node) -> Node: group([node.fx(Fx::blur(radius)).fx(tint(color, strength)), node])
+    fn(node: Node) -> Node: group([node.look(blur(radius)).look(tint(color, strength)), node])
 
 ## A soft shadow under the source, moved by `offset`.
 pub fn shadow(offset: Point, radius: f64, color: Color) -> Look:
     fn(node: Node) -> Node:
-        group(
-            [node.fx(Fx::blur(radius)).fx(tint(.Some(color))).translate(offset.x, offset.y), node],
-        )
+        group([node.look(blur(radius)).look(tint(.Some(color))).translate(offset.x, offset.y), node])
 
 # ---------------------------------------------------------------- light
 
@@ -105,7 +125,7 @@ fn kernel(p: vec2<f32>) -> vec4<f32> {
 ## One bright band across the source, kept to its alpha. Identity at 0 and
 ## 1. `width` is a fraction of the source's width; `slant` tilts the band.
 pub fn light_sweep(progress: f64, strength: f64, width: f64 = 0.16, slant: f64 = 0.3) -> Look:
-    fn(node: Node) -> Node: node.fx(Fx::kernel(SWEEP, params=[progress, strength, width, slant]))
+    fn(node: Node) -> Node: node.shade(SWEEP, params=[progress, strength, width, slant])
 
 # ---------------------------------------------------------------- space
 
@@ -154,7 +174,7 @@ fn edge_code(edge: Edge) -> f64:
 ## The source swinging into view about its `from` edge, in perspective.
 ## Invisible at 0, the exact source at 1; its layout box doesn't change.
 pub fn card_flip(progress: f64, from: Edge = .Left) -> Look:
-    fn(node: Node) -> Node: node.fx(Fx::kernel(FLIP, params=[progress, edge_code(from)]))
+    fn(node: Node) -> Node: node.shade(FLIP, params=[progress, edge_code(from)])
 
 # ---------------------------------------------------------------- reveals
 
@@ -176,7 +196,7 @@ pub fn ink_reveal(progress: f64, seed: u64, detail: f64 = 4.0) -> Look:
         else if progress >= 1.0:
             node
         else:
-            node.fx(Fx::kernel(NOISE + INK, params=[progress, f64(seed % 1000), detail]))
+            node.shade(NOISE + INK, params=[progress, f64(seed % 1000), detail])
 
 pub let LIQUID: string = """
 fn kernel(p: vec2<f32>) -> vec4<f32> {
@@ -197,11 +217,53 @@ pub fn liquid_reveal(progress: f64, seed: u64) -> Look:
         else if progress >= 1.0:
             node
         else:
-            node.fx(Fx::kernel(NOISE + LIQUID, params=[progress, f64(seed % 1000)]))
+            node.shade(NOISE + LIQUID, params=[progress, f64(seed % 1000)])
+
+pub let WIPE: string = """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let u = unit(p);
+    let soft = max(param(2), 0.5);
+    let edge = i32(param(1));
+    var along = u.x - REGION.x;
+    var length = REGION.z;
+    if edge == 1 { along = REGION.x + REGION.z - u.x; }
+    if edge == 2 { along = u.y - REGION.y; length = REGION.w; }
+    if edge == 3 { along = REGION.y + REGION.w - u.y; length = REGION.w; }
+    let front = param(0) * (length + soft);
+    return source(p) * clamp((front - along) / soft, 0.0, 1.0);
+}
+"""
+
+## A straight edge sweeping across the source from `from`, `feather` units
+## soft. Hidden at 0, exact at 1.
+pub fn wipe(progress: f64, from: Edge = .Left, feather: f64 = 40.0) -> Look:
+    fn(node: Node) -> Node:
+        if progress <= 0.0:
+            group([])
+        else if progress >= 1.0:
+            node
+        else:
+            node.shade(WIPE, params=[progress, edge_code(from), feather])
+
+## The incoming clip wiped in over the outgoing one.
+pub fn wipe_transition(from: Edge = .Left, feather: f64 = 40.0) -> Transition:
+    combine := fn(outgoing: Node, incoming: Node, progress: f64) -> Node:
+        group([outgoing, incoming.look(wipe(progress, from, feather))])
+    .With(combine)
+
+## Input 0 kept where input 1 is bright; `param(0)` above 0.5 inverts.
+pub let LUMA_MASK: string = """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let m = input(1, p);
+    var l = dot(m.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if param(0) > 0.5 { l = 1.0 - l; }
+    return source(p) * clamp(l, 0.0, 1.0);
+}
+"""
 
 ## The source kept where `shape` is bright (or, inverted, dark).
 pub fn luma_mask(shape: Node, invert: bool = false) -> Look:
-    fn(node: Node) -> Node: node.mask(.Alpha(box(shape.fx(Fx::kernel(LUMA))), invert))
+    fn(node: Node) -> Node: shader(LUMA_MASK, [node, shape], params=[if invert: 1.0 else: 0.0])
 
 # ---------------------------------------------------------------- finishing
 
@@ -235,7 +297,7 @@ pub fn film_finish(preset: FilmPreset, seed: u64) -> Look $ Frame:
         .CleanCinematic => (1.08, 0.95, 0.35, 0.03)
         .Analog => (1.15, 0.85, 0.55, 0.07)
     values := [contrast, saturation, vignette, grain, f64(seed % 1000), step]
-    fn(node: Node) -> Node: node.fx(Fx::kernel(NOISE + FILM, params=values))
+    fn(node: Node) -> Node: node.shade(NOISE + FILM, params=values)
 
 # ---------------------------------------------------------------- recipes
 

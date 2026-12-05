@@ -6,12 +6,13 @@ pub use pkg.captions.{CaptionStyle, captions}
 pub use pkg.chart.{BarChart, Column, Table}
 pub use pkg.clip.{Clip, Outside, Placement, Tail, Transition, at, parallel, series}
 pub use pkg.code.{CodeMatching, CodeMorphPlan, CodeStyle, Unmatched, code, prepare_code_morph}
-pub use pkg.geom.{Point, Rect, Size}
+pub use pkg.geom.{Outline, Point, Rect, Size, ellipse, rounded_rect}
 pub use pkg.looks.{
     Background,
     FilmPreset,
     Palette,
     Title,
+    blur,
     card_flip,
     film_finish,
     glow,
@@ -21,18 +22,17 @@ pub use pkg.looks.{
     luma_mask,
     shadow,
     tint,
+    wipe,
+    wipe_transition,
 }
 pub use pkg.motion.{Key, Spring, Track, mix, stagger}
 pub use pkg.node.{
     Blend,
     Edge,
-    Fx,
-    Kernel,
+    Extent,
     Look,
-    Mask,
     Node,
     NumberFormat,
-    Reveal,
     Select,
     Side,
     canvas,
@@ -40,10 +40,13 @@ pub use pkg.node.{
     column,
     image,
     number,
+    path,
     rect,
     row,
     spacer,
+    shader,
     stack,
+    stroke,
     text,
 }
 pub use pkg.particles.{
@@ -67,7 +70,7 @@ pub use pkg.prepare.{
     validate,
     voiceover,
 }
-pub use pkg.style.{Color, hex}
+pub use pkg.style.{Cap, Color, Join, Paint, StrokeStyle, hex}
 pub use pkg.time.{
     Ease,
     Frame,

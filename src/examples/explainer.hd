@@ -10,7 +10,6 @@ use pkg.prelude.{
     Color,
     FontSet,
     Frame,
-    Fx,
     Node,
     PrepareError,
     Rate,

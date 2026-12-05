@@ -11,7 +11,7 @@
 
 use pkg.geom.{Affine, Outline, Point, Rect, Size, ellipse, rounded_rect}
 use pkg.layout.{Align, Flex, Insets, Justify}
-use pkg.style.{Color, Paint}
+use pkg.style.{Color, Paint, StrokeStyle}
 use pkg.time.{Frame, Time, now}
 
 ## A name for matching and diagnostics, scoped by the component instance.
@@ -25,7 +25,7 @@ pub struct Id:
 pub enum Node:
     Empty
     Fill(outline: Outline, paint: Paint)
-    Stroke(outline: Outline, width: f64, paint: Paint)
+    Stroke(outline: Outline, style: StrokeStyle, paint: Paint)
     Text(text: TextNode)
     Code(code: CodeNode)
     ## An image or a decoded video frame the video prepared, by name.
@@ -40,12 +40,14 @@ pub enum Node:
     ## `child`, cut off outside the box from (0, 0) of `size`, which is its box.
     Clipped(child: *Node, size: Size)
     Named(child: *Node, id: Id)
-    ## An image operation over `child`'s combined pixels, isolated as needed.
-    Effect(child: *Node, fx: Fx)
+    ## Pixels computed by a WGSL program from other nodes' pixels.
+    Shaded(shader: Shader)
     ## `child` as one layer, combined with what's under it by `blend`.
     Blended(child: *Node, blend: Blend)
-    ## `child` shown through `mask`.
-    Masked(child: *Node, mask: Mask)
+    ## `child` cut to `outline`; its layout box doesn't change.
+    ClipPath(child: *Node, outline: Outline)
+    ## `child` kept where `shape` is opaque (or, inverted, where it isn't).
+    Masked(child: *Node, shape: *Node, invert: bool)
     ## Several samples composited oldest first: echo and motion blur.
     Samples(layers: List[Weighted])
     ## A batch of particles, drawn in one call.
@@ -147,38 +149,48 @@ pub struct Focus:
     pub amount: f64
     pub dim: f64
 
-# ---------------------------------------------------------------- image operations
+# ---------------------------------------------------------------- shaders
 
-## A core image operation on a scope's pixels. There are two: a gaussian
-## blur, and a pixel kernel in WGSL. Named looks (glow, shadow, film
-## finish, ...) are hd functions over these, in `pkg.looks`; write your own
-## the same way.
-@derive(Eq, Debug)
-pub enum Fx:
-    ## A gaussian blur. `radius` is about two standard deviations, in the
-    ## scope's units; the scope grows by one and a half radii.
-    Blur(radius: f64)
-    ## A pixel kernel: WGSL run once for every pixel of the scope.
-    Kernel(kernel: Kernel)
-
-## A pixel kernel. `wgsl` defines `fn kernel(p: vec2<f32>) -> vec4<f32>`,
-## returning the premultiplied color of pixel `p` (pixel centers, from the
-## scope's top left). It may call:
+## Pixels computed on the GPU: `wgsl` runs once for every pixel of the
+## node, reading the pixels of `inputs` (each drawn offscreen, aligned to
+## the node's region). This is the one pixel operation in the core; blur,
+## masks by luminance, glows, reveals and finishes are shaders in
+## `pkg.looks`, and a project writes its own the same way.
 ##
-## - `source(p)`: the scope's pixels, premultiplied, bilinear, transparent outside
+## `wgsl` defines `fn kernel(p: vec2<f32>) -> vec4<f32>`, returning the
+## premultiplied color at pixel center `p` (from the region's top left).
+## It may call:
+##
+## - `input(i, p)`: input `i`'s pixels, premultiplied, bilinear, transparent outside
+## - `source(p)`: the same as `input(0, p)`
+## - `texel(i, q)`: input `i`'s pixel at whole-pixel position `q`, unfiltered: one load, for loops over many taps
 ## - `param(i)`: `params[i]`, for `i` below 16
-## - `unit(p)`: `p` in the scope's own units, so shapes match its layout
+## - `unit(p)`: `p` in the node's own units, so shapes match its layout
 ##
-## and read `SIZE` (the scope in pixels, `vec2<f32>`), `SCALE` (pixels per
-## unit) and `REGION` (`x y width height` of the scope, in units). `reach`
-## grows the scope on every side, in units, for kernels that draw outside
-## the source. A kernel that fails to compile stops the render with the
-## compiler's message.
+## and read `SIZE` (the region in pixels), `SCALE` (pixels per unit),
+## `REGION` (`x y width height` in units) and `INPUTS` (how many). Names
+## starting `nippo` are reserved. A shader that fails to compile stops the
+## render with the WGSL compiler's message.
 @derive(Eq, Debug)
-pub struct Kernel:
+pub struct Shader:
     pub wgsl: string
+    pub inputs: List[Node] = []
     pub params: List[f64] = []
-    pub reach: f64 = 0.0
+    pub extent: Extent = .FromInputs(0.0)
+
+## The region a shader computes.
+@derive(Eq, Debug)
+pub enum Extent:
+    ## Where the inputs paint, grown by `reach` units on every side: for
+    ## shaders that spread pixels outward, like blurs.
+    FromInputs(reach: f64)
+    ## A box from (0, 0), for shaders that make pixels from nothing, like noise.
+    Fixed(width: f64, height: f64)
+
+## A shader over `inputs`. Shaders written one over another share one
+## offscreen scope: drawn once, then each shader in order.
+pub fn shader(wgsl: string, inputs: List[Node], params: List[f64] = [], extent: Extent = .FromInputs(0.0)) -> Node:
+    .Shaded(Shader { wgsl, inputs, params, extent })
 
 ## Edges for wipes and directional looks.
 @derive(Eq, Debug)
@@ -187,17 +199,6 @@ pub enum Edge:
     Right
     Top
     Bottom
-
-impl Fx:
-    pub fn blur(radius: f64) -> Fx:
-        .Blur(radius)
-    pub fn kernel(wgsl: string, params: List[f64] = [], reach: f64 = 0.0) -> Fx:
-        .Kernel(Kernel { wgsl, params, reach })
-    ## How far the effect's pixels reach past the source's, on each side.
-    pub fn reach(&self) -> f64:
-        match *self:
-            .Blur(radius) => radius * 1.5
-            .Kernel(kernel) => kernel.reach
 
 ## How a layer combines with what's under it.
 @derive(Eq, Debug)
@@ -215,22 +216,6 @@ pub enum Blend:
     Difference
     ## Adds light: colors sum, capped at white.
     Add
-
-## What a mask keeps.
-@derive(Eq, Debug)
-pub enum Mask:
-    ## Another node's alpha; inverted, its absence.
-    Alpha(node: *Node, invert: bool)
-    ## A soft-edged wipe across the source: 0 hides it, 1 shows it exactly.
-    Reveal(reveal: Reveal)
-
-@derive(Eq, Debug)
-pub enum Reveal:
-    Wipe(progress: f64, from: Edge, feather: f64)
-
-impl Reveal:
-    pub fn wipe(progress: f64, from: Edge = .Left, feather: f64 = 40.0) -> Reveal:
-        .Wipe(progress, from, feather)
 
 ## A reusable treatment: any function from a node to a node. The looks in
 ## `pkg.looks` are these; `node.look(look)` applies one in a chain.
@@ -267,6 +252,10 @@ pub fn group(children: List[Node]) -> Node:
 
 pub fn path(outline: Outline, paint: Paint) -> Node:
     .Fill(outline, paint)
+
+## `outline` stroked in `style`: width, caps, joins, miter limit, dashes.
+pub fn stroke(outline: Outline, style: StrokeStyle, paint: Paint) -> Node:
+    .Stroke(outline, style, paint)
 
 pub fn text(
     content: string,
@@ -376,12 +365,16 @@ impl Node:
         .Named(box(self), Id { name })
 
     # Image operations: these consume the node's combined pixels.
-    pub fn fx(self, effect: Fx) -> Node:
-        .Effect(box(self), effect)
-    pub fn mask(self, mask: Mask) -> Node:
-        .Masked(box(self), mask)
-    pub fn reveal(self, reveal: Reveal) -> Node:
-        .Masked(box(self), .Reveal(reveal))
+    ## This node's pixels through a shader, as its input 0. `reach` grows the
+    ## region for shaders that spread pixels outward.
+    pub fn shade(self, wgsl: string, params: List[f64] = [], reach: f64 = 0.0) -> Node:
+        shader(wgsl, [self], params=params, extent=.FromInputs(reach))
+    ## Kept where `shape` is opaque; `invert` keeps it where `shape` isn't.
+    pub fn mask(self, shape: Node, invert: bool = false) -> Node:
+        .Masked(box(self), box(shape), invert)
+    ## Cut to `outline`, any path; the layout box doesn't change.
+    pub fn clip_path(self, outline: Outline) -> Node:
+        .ClipPath(box(self), outline)
     pub fn blend(self, blend: Blend) -> Node:
         .Blended(box(self), blend)
     ## Applies a look: `text(...).look(glow(24.0, 0.8))`.
@@ -418,22 +411,23 @@ impl Node:
             .Behind(child, backdrop) => .Behind(box((*child).treat_text(treatment)), backdrop)
             .Named(child, id) => .Named(box((*child).treat_text(treatment)), id)
             .Clipped(child, size) => .Clipped(box((*child).treat_text(treatment)), size)
+            .ClipPath(child, outline) => .ClipPath(box((*child).treat_text(treatment)), outline)
             .Group(children, opacity, transform, centered) if children.len() == 1 =>
                 .Group([children[0].treat_text(treatment)], opacity, transform, centered)
-            .Effect(_, _) =>
+            .Shaded(_) =>
                 .Invalid(
-                    "a word operation came after an image effect, which turned the text into pixels",
-                    "apply reveal_words or style_words to the text before .fx",
+                    "a word operation came after a shader, which turned the text into pixels",
+                    "apply reveal_words or style_words to the text before the shader or look",
                 )
             .Blended(_, _) =>
                 .Invalid(
                     "a word operation came after a blend, which turned the text into a layer",
                     "apply reveal_words or style_words to the text before .blend",
                 )
-            .Masked(_, _) =>
+            .Masked(_, _, _) =>
                 .Invalid(
-                    "a word operation came after a mask or reveal, which turned the text into pixels",
-                    "apply reveal_words or style_words to the text before .mask or .reveal",
+                    "a word operation came after a mask, which turned the text into a layer",
+                    "apply reveal_words or style_words to the text before .mask",
                 )
             .Invalid(message, fix) => .Invalid(message, fix)
             _ =>
@@ -477,9 +471,9 @@ tests:
                                 _ => panic("expected text")
                         _ => panic("expected padding")
                 _ => panic("expected a name")
-            glowing := text("hi").fx(Fx::blur(10.0)).reveal_words(ms(0), ms(90), ms(240))
-            match glowing:
-                .Invalid(_, fix) => assert(fix.contains("before .fx"))
+            shaded := text("hi").shade("").reveal_words(ms(0), ms(90), ms(240))
+            match shaded:
+                .Invalid(_, fix) => assert(fix.contains("before the shader"))
                 _ => panic("expected an invalid node")
 
     it("formats numbers"):

@@ -2,20 +2,20 @@
 ## plus the isolated regions image operations need. Plain data: compared to
 ## skip repeated frames, hashed for caches, checked in tests without a GPU.
 ##
-## An `Isolate` renders its operations into an offscreen texture of
-## `region` (in the scope's own units, times `scale` pixels per unit),
-## applies `fx`, and draws the result back under `transform`. So a glow's
-## radius is measured in the scope's units, and scaling a finished glow
-## scales its halo, as the compositing laws require.
+## An `Isolate` draws each of its inputs into an offscreen texture of
+## `region` (in the scope's own units, times `scale` pixels per unit), runs
+## its shader passes over them, and draws the result back under
+## `transform`. So a blur's radius is measured in the scope's units, and
+## scaling a finished glow scales its halo, as the compositing laws require.
 
 use pkg.geom.{Affine, Outline, Rect}
-use pkg.style.{Color, Paint, Stop}
-use pkg.node.{Blend, Fx}
+use pkg.style.{Cap, Color, Join, Paint, Stop, StrokeStyle}
+use pkg.node.Blend
 
 @derive(Eq, Debug)
 pub enum Op:
     Fill(outline: Outline, paint: Paint, transform: Affine)
-    Stroke(outline: Outline, width: f64, paint: Paint, transform: Affine)
+    Stroke(outline: Outline, style: StrokeStyle, paint: Paint, transform: Affine)
     ## `[glyph, x, y]` triples of shaped font `font`.
     Glyphs(font: u32, size: f64, glyphs: List[f32], color: Color, transform: Affine)
     Image(id: u32, width: f64, height: f64, transform: Affine)
@@ -29,10 +29,20 @@ pub enum Op:
     PushMask(invert: bool)
     ## A layer combined with what's under it by `blend`, until `PopLayer`.
     PushBlend(blend: Blend)
-    ## Begins an offscreen scope; ends at the matching `EndIsolate`. The
-    ## ops inside are in the scope's units; `passes` run over its pixels in order.
-    Isolate(region: Rect, scale: f64, transform: Affine, passes: List[Fx])
-    EndIsolate
+    ## Begins an offscreen scope. `inputs` groups of ops follow, in the
+    ## scope's units, each ended by `EndInput`. Then `passes` run in order:
+    ## the first reads input 0 as its source, each later one the pass before;
+    ## every pass also reads inputs 1 and up.
+    Isolate(region: Rect, scale: f64, transform: Affine, inputs: usize, passes: List[Pass])
+    EndInput
+
+## One shader pass: WGSL source, its parameters, and how far it grows
+## the region (in the scope's units) past the pass before it.
+@derive(Eq, Debug)
+pub struct Pass:
+    pub wgsl: string
+    pub params: List[f64] = []
+    pub reach: f64 = 0.0
 
 ## A whole frame.
 @derive(Eq, Debug)
@@ -45,7 +55,7 @@ impl Program:
     pub fn vector_only(&self) -> bool:
         for op in self.ops:
             match op:
-                .Isolate(_, _, _, _) => return false
+                .Isolate(_, _, _, _, _) => return false
                 _ => pass
         true
 
@@ -58,16 +68,23 @@ POP_LAYER := 5.0f32
 PUSH_CLIP := 7.0f32
 IMAGE := 8.0f32
 PUSH_MASK := 9.0f32
-ISOLATE := 10.0f32
-END_ISOLATE := 11.0f32
 PUSH_BLEND := 12.0f32
+# Commands `pkg.plan` adds around the vector operations.
+pub let DRAW_TEXTURE: f32 = 13.0
+pub let PUSH_TRANSFORM: f32 = 15.0
+pub let POP_TRANSFORM: f32 = 16.0
+pub let TEXTURE: f32 = 20.0
+pub let FREE: f32 = 21.0
+pub let RENDER: f32 = 22.0
+pub let END_RENDER: f32 = 23.0
+pub let DISPATCH: f32 = 24.0
 
 # Paint kinds.
 SOLID := 0.0f32
 LINEAR := 1.0f32
 RADIAL := 2.0f32
 
-fn push_color(out: &mut List[f32], c: Color) -> void:
+pub fn push_color(out: &mut List[f32], c: Color) -> void:
     out.extend([f32(c.r), f32(c.g), f32(c.b), f32(c.a)])
 
 fn push_stops(out: &mut List[f32], stops: List[Stop]) -> void:
@@ -104,99 +121,98 @@ pub fn blend_code(blend: Blend) -> f32:
         .Difference => 10.0
         .Add => 11.0
 
-fn push_pass(out: &mut List[f32], step: Fx, kernels: &Map[string, u32]) -> void:
-    match step:
-        .Blur(radius) => out.extend([0.0f32, f32(radius)])
-        .Kernel(kernel) =>
-            match kernels.get(kernel.wgsl):
-                .Some(id) => out.extend([1.0f32, f32(id), f32(kernel.params.len())])
-                .None => panic("a kernel was encoded before it was compiled")
-            for value in kernel.params:
-                out.push(f32(value))
+fn rule(outline: &Outline) -> f32:
+    if outline.even_odd: 1.0 else: 0.0
 
-fn push_transform(out: &mut List[f32], t: Affine) -> void:
+fn push_style(out: &mut List[f32], style: StrokeStyle) -> void:
+    cap := match style.cap:
+        .Butt => 0.0f32
+        .Round => 1.0
+        .Square => 2.0
+    join := match style.join:
+        .Miter => 0.0f32
+        .Round => 1.0
+        .Bevel => 2.0
+    out.extend([f32(style.width), cap, join, f32(style.miter), f32(style.dash_offset), f32(style.dashes.len())])
+    for dash in style.dashes:
+        out.push(f32(dash))
+
+pub fn push_transform(out: &mut List[f32], t: Affine) -> void:
     out.extend([f32(t.a), f32(t.b), f32(t.c), f32(t.d), f32(t.e), f32(t.f)])
 
-## Packs a program into the one buffer the GPU host decodes per frame:
+## Packs a vector-only program (see `vector_only`) into the one buffer the
+## GPU host decodes per frame; `pkg.plan` packs the rest. The encoding:
 ##
 ## - the background: `r g b a`
 ## - then each operation, an opcode first:
-##   - `1` fill: `transform(6) paint n path(n)`
-##   - `2` stroke: `transform(6) paint width n path(n)`
+##   - `1` fill: `transform(6) paint rule n path(n)`, rule 0 nonzero, 1 even-odd
+##   - `2` stroke: `transform(6) paint style n path(n)`, a style being
+##     `width cap join miter dash_offset k dashes(k)`; caps 0 butt, 1 round,
+##     2 square; joins 0 miter, 1 round, 2 bevel
 ##   - `3` glyphs: `transform(6) color(4) font size n glyphs(n)`
 ##   - `4` push layer: `opacity`
 ##   - `5` pop layer
-##   - `7` push clip: `transform(6) n path(n)`
+##   - `7` push clip: `transform(6) rule n path(n)`
 ##   - `8` image: `transform(6) id width height`
 ##   - `9` push mask: `invert` (1 or 0)
-##   - `10` isolate: `x y width height scale transform(6) n pass(n)`, then
-##     the scope's operations, in its units, until
-##   - `11` end isolate
 ##   - `12` push blend: `mode` (see `blend_code`)
+##   - `13` draw texture: `transform(6) id`, at the texture's own size
+##   - `15` push transform: `transform(6)`, applied to what follows; `16` pops it
+##   - `20` texture: `id width height format`, format 0 8-bit RGBA, 1 half floats
+##   - `21` free: `id`
+##   - `22` render: `id`, then operations drawn into that texture, until `23`
+##   - `24` dispatch: `pipeline groups_x groups_y n textures(n) k uniforms(k)`
 ##
 ## A transform is `a b c d e f`; a path is as `Outline.encode` writes it. A
 ## paint is a kind, then: `0` solid `color(4)`; `1` linear `x1 y1 x2 y2`
 ## stops; `2` radial `cx cy radius` stops. Stops are a count, then
-## `offset color(4)` each. A pass is `0 radius` for a blur, in the
-## scope's units, or `1 id n params(n)` for a kernel, `id` from `kernels`.
-pub fn encode(program: &Program, kernels: &Map[string, u32] = &{}) -> List[f32]:
+## `offset color(4)` each.
+pub fn encode(program: &Program) -> List[f32]:
     let mut out: List[f32] = []
     push_color(&mut out, program.background)
     for op in program.ops:
-        match op:
-            .Fill(outline, paint, transform) =>
-                path := outline.encode()
-                out.push(FILL)
-                push_transform(&mut out, transform)
-                push_paint(&mut out, paint)
-                out.push(f32(path.len()))
-                out.extend(path)
-            .Stroke(outline, width, paint, transform) =>
-                path := outline.encode()
-                out.push(STROKE)
-                push_transform(&mut out, transform)
-                push_paint(&mut out, paint)
-                out.extend([f32(width), f32(path.len())])
-                out.extend(path)
-            .Glyphs(font, size, glyphs, color, transform) =>
-                out.push(GLYPHS)
-                push_transform(&mut out, transform)
-                push_color(&mut out, color)
-                out.extend([f32(font), f32(size), f32(glyphs.len())])
-                out.extend(glyphs)
-            .Image(id, width, height, transform) =>
-                out.push(IMAGE)
-                push_transform(&mut out, transform)
-                out.extend([f32(id), f32(width), f32(height)])
-            .PushLayer(opacity) => out.extend([PUSH_LAYER, f32(opacity)])
-            .PushClip(outline, transform) =>
-                path := outline.encode()
-                out.push(PUSH_CLIP)
-                push_transform(&mut out, transform)
-                out.push(f32(path.len()))
-                out.extend(path)
-            .PopLayer => out.push(POP_LAYER)
-            .PushMask(invert) =>
-                out.extend([PUSH_MASK, if invert: 1.0 else: 0.0])
-            .PushBlend(blend) => out.extend([PUSH_BLEND, blend_code(blend)])
-            .Isolate(region, scale, transform, passes) =>
-                out.extend(
-                    [
-                        ISOLATE,
-                        f32(region.x),
-                        f32(region.y),
-                        f32(region.width),
-                        f32(region.height),
-                        f32(scale),
-                    ],
-                )
-                push_transform(&mut out, transform)
-                out.push(f32(passes.len()))
-                for step in passes:
-                    push_pass(&mut out, step, kernels)
-            .EndIsolate => out.push(END_ISOLATE)
-            other => panic("todo(#7): encode ${debug(other)}")
+        encode_op(&mut out, op)
     out
+
+## One vector operation. Scopes are `pkg.plan`'s to encode.
+pub fn encode_op(out: &mut List[f32], op: Op) -> void:
+    match op:
+        .Fill(outline, paint, transform) =>
+            path := outline.encode()
+            out.push(FILL)
+            push_transform(out, transform)
+            push_paint(out, paint)
+            out.extend([rule(&outline), f32(path.len())])
+            out.extend(path)
+        .Stroke(outline, style, paint, transform) =>
+            path := outline.encode()
+            out.push(STROKE)
+            push_transform(out, transform)
+            push_paint(out, paint)
+            push_style(out, style)
+            out.push(f32(path.len()))
+            out.extend(path)
+        .Glyphs(font, size, glyphs, color, transform) =>
+            out.push(GLYPHS)
+            push_transform(out, transform)
+            push_color(out, color)
+            out.extend([f32(font), f32(size), f32(glyphs.len())])
+            out.extend(glyphs)
+        .Image(id, width, height, transform) =>
+            out.push(IMAGE)
+            push_transform(out, transform)
+            out.extend([f32(id), f32(width), f32(height)])
+        .PushLayer(opacity) => out.extend([PUSH_LAYER, f32(opacity)])
+        .PushClip(outline, transform) =>
+            path := outline.encode()
+            out.push(PUSH_CLIP)
+            push_transform(out, transform)
+            out.extend([rule(&outline), f32(path.len())])
+            out.extend(path)
+        .PopLayer => out.push(POP_LAYER)
+        .PushMask(invert) => out.extend([PUSH_MASK, if invert: 1.0 else: 0.0])
+        .PushBlend(blend) => out.extend([PUSH_BLEND, blend_code(blend)])
+        other => panic("todo(#7): encode ${debug(other)}")
 
 tests:
     use pkg.geom.Outline
@@ -214,6 +230,6 @@ tests:
             encode(&program),
             [
                 0.0f32, 0.0, 0.0, 1.0, 4.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0,
-                1.0, 1.0, 3.0, 0.0, 1.0, 2.0, 5.0,
+                1.0, 1.0, 0.0, 3.0, 0.0, 1.0, 2.0, 5.0,
             ],
         )

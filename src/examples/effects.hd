@@ -3,20 +3,24 @@
 ## matters; a row's glow isn't its children's glows). Also a benchmark
 ## video with 0, 1, 3 or nested effects a frame.
 
-use pkg.geom.{Point, rounded_rect}
+use pkg.geom.{Point, ellipse, rounded_rect}
 use pkg.looks.{
     FilmPreset,
+    blur,
     card_flip,
     film_finish,
     glow,
     ink_reveal,
     light_sweep,
     liquid_reveal,
+    luma_mask,
     shadow,
+    wipe,
 }
-use pkg.node.{Fx, Node, Reveal, column, path, rect, row, stack, text}
+use pkg.node.{Node, column, path, rect, row, stack, stroke, text}
 use pkg.prelude.{Clip, Color, FontSet, Frame, Rate, Target, Video, hex, progress, sec}
-use pkg.style.linear
+use pkg.geom.Outline
+use pkg.style.{Paint, Stop, StrokeStyle, linear}
 use pkg.time.Time
 
 INK := "#0b1020"
@@ -57,11 +61,47 @@ fn glowing(node: Node) -> Node:
 fn card(width: f64, height: f64) -> Node:
     rect(0.0, 0.0, width, height, hex("#1e293b"), radius=18.0)
 
+# A soft white disc moving across the gradient: bright keeps, dark hides.
+fn spotlight(u: f64) -> Node:
+    x := 40.0 + 160.0 * u
+    path(ellipse(x, 60.0, 70.0, 70.0), radial_spot(x))
+
+fn radial_spot(x: f64) -> Paint:
+    Paint::Radial(
+        Point { x, y: 60.0 },
+        70.0,
+        [Stop { offset: 0.0, color: Color::white() }, Stop { offset: 1.0, color: Color::black() }],
+    )
+
+# Dashed rings that turn, cut to a star-shaped path.
+fn dial(u: f64) -> Node:
+    let mut star = Outline {}.move_to(60.0, 0.0)
+    for k in 1..10:
+        angle := f64(k) * 3.14159265 / 5.0
+        reach := if k % 2 == 1: 40.0 else: 60.0
+        star = star.line_to(60.0 + reach * angle.sin(), 60.0 - reach * angle.cos())
+    rings := stack(
+        [
+            stroke(
+                ellipse(60.0, 60.0, 52.0, 52.0),
+                StrokeStyle { width: 8.0, cap: .Butt, dashes: [14.0, 8.0], dash_offset: 60.0 * u },
+                .Solid(hex(CYAN)),
+            ),
+            stroke(
+                ellipse(60.0, 60.0, 34.0, 34.0),
+                StrokeStyle { width: 6.0, cap: .Round, dashes: [1.0, 12.0] },
+                .Solid(hex(AMBER)),
+            ),
+            rect(0.0, 0.0, 120.0, 120.0, Color::white().fade(0.08)),
+        ],
+    )
+    rings.clip_path(star.close())
+
 fn lab() -> Node $ Frame:
     u := progress(Time::zero(), sec(3), ease=.EaseInOut)
     sweep := 0.2 + 0.6 * u
     halo := glow(20.0, color=.Some(hex(CYAN)))
-    wiped := Reveal::wipe(sweep, feather=30.0)
+    wiped := wipe(sweep, feather=30.0)
     gradient := path(
         rounded_rect(0.0, 0.0, 240.0, 120.0, 18.0),
         linear(0.0, 0.0, 240.0, 120.0, [hex("#f97316"), hex("#7c3aed")]),
@@ -69,8 +109,8 @@ fn lab() -> Node $ Frame:
     first := row(
         [
             panel("glow", word("Glow").look(halo)),
-            panel("glow, then wipe", word("Order").look(halo).reveal(wiped)),
-            panel("wipe, then glow", word("Order").reveal(wiped).look(halo)),
+            panel("glow, then wipe", word("Order").look(halo).look(wiped)),
+            panel("wipe, then glow", word("Order").look(wiped).look(halo)),
             panel(
                 "light sweep",
                 text("Sweep", size=64.0, weight=800.0, color=hex(AMBER)).look(light_sweep(u, 0.9)),
@@ -88,7 +128,9 @@ fn lab() -> Node $ Frame:
                 stack([card(260.0, 130.0), word("Nest").look(glow(14.0, color=.Some(hex(AMBER))))])
                     .look(shadow(Point { x: 0.0, y: 22.0 }, 32.0, Color::black().fade(0.9))),
             ),
-            panel("blur", word("Soft").fx(Fx::blur(2.0 + 10.0 * sweep))),
+            panel("blur", word("Soft").look(blur(2.0 + 10.0 * sweep))),
+            panel("luma mask", gradient.look(luma_mask(spotlight(u)))),
+            panel("dashes, path clip", dial(u)),
         ],
         gap=90.0,
         align=.End,
@@ -99,7 +141,7 @@ fn lab() -> Node $ Frame:
             panel("ink reveal", gradient.look(ink_reveal(u, 7))),
             panel("liquid reveal", gradient.look(liquid_reveal(u, 3))),
             panel("film finish", gradient.look(film_finish(.Analog, 5))),
-            panel("own kernel", word("Split").fx(Fx::kernel(CHROMATIC, params=[2.0 + 8.0 * u]))),
+            panel("own kernel", word("Split").shade(CHROMATIC, params=[2.0 + 8.0 * u])),
             panel("add blend", stack([gradient, word("Add").blend(.Add)])),
         ],
         gap=60.0,

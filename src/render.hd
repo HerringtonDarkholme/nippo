@@ -4,10 +4,12 @@
 
 use std.time.{Clock, Instant, elapsed, monotonic}
 use pkg.check.Finding
-use pkg.display.{Program, encode}
+use pkg.display.Program
 use pkg.geom.Affine
 use pkg.native.{BAD_KERNEL, Gpu, Output, Shaper, describe}
 use pkg.node.{Node, canvas, group, rect, text}
+use pkg.plan.{Pipelines, Planner}
+use pkg.shading.{LOAD, STORE, frame}
 use pkg.resolve.{ResolveError, Resolver}
 use pkg.style.{Color, hex}
 use pkg.time.{Frame, Rate, Span, Time}
@@ -168,16 +170,27 @@ pub fn encoder_args(video: &Video, profile: ExportProfile, inputs: List[i32] = [
             [input..., audio..., "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-f", "webm"]
         .Png => [input..., "-frames:v", "1", "-update", "1", "-c:v", "png", "-f", "image2"]
 
-## The kernels a program runs, each once, in order of first use.
+## Compiles complete WGSL; its pipeline id, or the compiler's message.
+fn compile_wgsl(wgsl: string) -> Result[u32, RenderError] $ Gpu:
+    let mut message: List[u8] = [for _ in 0..8192 => 0u8]
+    id := $.use(Gpu).compile(wgsl, &mut message)
+    if id == BAD_KERNEL:
+        let end = 0
+        while end < message.len() && message[end] != 0u8:
+            end += 1
+        return .Err(.Kernel(string::from_utf8(message.slice(0, end)).unwrap_or("(unreadable message)")))
+    check(id, "compile a shader")?
+    .Ok(u32(id))
+
+## The shaders a program runs, each once, in order of first use.
 fn kernel_sources(program: &Program) -> List[string]:
     let mut out: List[string] = []
     for op in program.ops:
         match op:
-            .Isolate(_, _, _, passes) =>
+            .Isolate(_, _, _, _, passes) =>
                 for step in passes:
-                    match step:
-                        .Kernel(kernel) if !out.contains(&kernel.wgsl) => out.push(kernel.wgsl)
-                        _ => pass
+                    if !out.contains(&step.wgsl):
+                        out.push(step.wgsl)
             _ => pass
     out
 
@@ -186,8 +199,9 @@ struct Painter:
     resolver: Resolver
     last: Program? = .None
     report: Report = Report {}
-    ## Compiled kernels, by source.
-    kernels: Map[string, u32] = {}
+    planner: Planner = Planner::new()
+    ## Compiled pipelines; `None` until a frame first needs one.
+    pipelines: Pipelines? = .None
 
 impl Painter:
     fn frame(&mut self, video: &Video, index: i64) -> Result[Program, RenderError] $ Shaper:
@@ -197,25 +211,26 @@ impl Painter:
             .Ok(program) => .Ok(program)
             .Err(error) => .Err(.Resolve(t.seconds(), error))
 
-    ## Compiles the kernels `program` uses that the GPU doesn't have yet.
+    ## Compiles the load and store passes and the kernels `program` uses
+    ## that the GPU doesn't have yet.
     fn compile(&mut self, program: &Program) -> Result[void, RenderError] $ Gpu:
-        for wgsl in kernel_sources(program):
-            if self.kernels.contains_key(wgsl):
-                continue
-            let mut message: List[u8] = [for _ in 0..8192 => 0u8]
-            id := $.use(Gpu).compile(wgsl, &mut message)
-            if id == BAD_KERNEL:
-                let end = 0
-                while end < message.len() && message[end] != 0u8:
-                    end += 1
-                return .Err(
-                    .Kernel(
-                        string::from_utf8(message.slice(0, end)).unwrap_or("(unreadable message)"),
-                    ),
-                )
-            check(id, "compile a kernel")?
-            _ := self.kernels.insert(wgsl, u32(id))
+        sources := kernel_sources(program)
+        if sources.is_empty() && self.pipelines.is_none():
+            return .Ok(())
+        let mut pipelines = match self.pipelines:
+            .Some(p) => p
+            .None => Pipelines { load: compile_wgsl(LOAD)?, store: compile_wgsl(STORE)? }
+        for wgsl in sources:
+            if !pipelines.kernels.contains_key(wgsl):
+                _ := pipelines.kernels.insert(wgsl, compile_wgsl(frame(wgsl))?)
+        self.pipelines = .Some(pipelines)
         .Ok(())
+
+    ## The frame's command list.
+    fn commands(&mut self, program: &Program) -> List[f32]:
+        match self.pipelines:
+            .Some(pipelines) => self.planner.plan(program, &pipelines)
+            .None => self.planner.plan(program, &Pipelines { load: 0, store: 0 })
 
     fn paint(&mut self, video: &Video, index: i64) -> Result[void, RenderError] $ Gpu + Shaper:
         program := self.frame(video, index)?
@@ -224,7 +239,7 @@ impl Painter:
             self.report.repeated += 1
             return check($.use(Gpu).repeat(), "repeat a frame")
         self.compile(&program)?
-        check($.use(Gpu).draw(&encode(&program, kernels=&self.kernels)), "draw a frame")?
+        check($.use(Gpu).draw(&self.commands(&program)), "draw a frame")?
         self.last = .Some(program)
         .Ok(())
 
@@ -364,9 +379,11 @@ pub fn build_only(video: &Video) -> Result[(i64, i64), RenderError] $ Shaper + C
     frames := video.rate.frames_in(video.duration)
     for index in 0..frames:
         program := painter.frame(video, index)?
-        # No GPU here: number the kernels as the GPU would.
+        # No GPU here: number the pipelines as the GPU would.
+        let mut pipelines = painter.pipelines.unwrap_or(Pipelines { load: 0, store: 1 })
         for wgsl in kernel_sources(&program):
-            if !painter.kernels.contains_key(wgsl):
-                _ := painter.kernels.insert(wgsl, u32(painter.kernels.len()))
-        floats += i64(encode(&program, kernels=&painter.kernels).len())
+            if !pipelines.kernels.contains_key(wgsl):
+                _ := pipelines.kernels.insert(wgsl, u32(pipelines.kernels.len() + 2))
+        painter.pipelines = .Some(pipelines)
+        floats += i64(painter.commands(&program).len())
     .Ok((elapsed(started).as_milliseconds(), frames))

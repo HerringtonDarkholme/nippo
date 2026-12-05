@@ -106,23 +106,27 @@ pub enum Segment:
     Cubic(c1: Point, c2: Point, to: Point)
     Close
 
-## An outline: a path of segments, drawn by filling or stroking it.
+## An outline: a path of segments, drawn by filling or stroking it, or
+## clipping to it. Where it crosses itself, the nonzero winding rule decides
+## what's inside, unless `even_odd`.
 @derive(Eq, Debug)
 pub struct Outline:
     pub segments: List[Segment] = []
+    pub even_odd: bool = false
 
 # How far a cubic's control points sit to draw a quarter circle.
 KAPPA := 0.5522847498307936
 
 impl Outline:
     pub fn move_to(self, x: f64, y: f64) -> Outline:
-        Outline { segments: [self.segments..., .Move(Point { x, y })] }
+        Outline { ...self, segments: [self.segments..., .Move(Point { x, y })] }
 
     pub fn line_to(self, x: f64, y: f64) -> Outline:
-        Outline { segments: [self.segments..., .Line(Point { x, y })] }
+        Outline { ...self, segments: [self.segments..., .Line(Point { x, y })] }
 
     pub fn cubic_to(self, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) -> Outline:
         Outline {
+            ...self,
             segments: [
                 self.segments...,
                 .Cubic(Point { x: x1, y: y1 }, Point { x: x2, y: y2 }, Point { x, y }),
@@ -130,7 +134,33 @@ impl Outline:
         }
 
     pub fn close(self) -> Outline:
-        Outline { segments: [self.segments..., .Close] }
+        Outline { ...self, segments: [self.segments..., .Close] }
+
+    ## A quadratic curve, as the cubic that draws it.
+    pub fn quad_to(self, cx: f64, cy: f64, x: f64, y: f64) -> Outline:
+        let from = Point { x: 0.0, y: 0.0 }
+        for segment in self.segments:
+            match segment:
+                .Move(p) => from = p
+                .Line(p) => from = p
+                .Cubic(_, _, p) => from = p
+                .Close => pass
+        self.cubic_to(
+            from.x + 2.0 / 3.0 * (cx - from.x),
+            from.y + 2.0 / 3.0 * (cy - from.y),
+            x + 2.0 / 3.0 * (cx - x),
+            y + 2.0 / 3.0 * (cy - y),
+            x,
+            y,
+        )
+
+    ## The same outline, filled and clipped by the even-odd rule.
+    pub fn with_even_odd(self) -> Outline:
+        Outline { ...self, even_odd: true }
+
+    ## Another outline's segments after this one's: several shapes as one path.
+    pub fn and(self, other: Outline) -> Outline:
+        Outline { ...self, segments: [self.segments..., other.segments...] }
 
     ## A box around every point and control point: the outline lies inside it.
     pub fn bounds(&self) -> Rect:

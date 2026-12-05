@@ -1,0 +1,170 @@
+## The WGSL around shader nodes: the frame a user kernel is compiled in,
+## and the load and store passes on either side of it. Native compiles
+## these like any WGSL; what they mean is decided here.
+##
+## Every pass reads the same uniform record, written by `pkg.plan`:
+##
+## - `size`: the scope's textures in pixels; `scale`: pixels per unit;
+##   `inputs`: how many inputs the scope has
+## - `region`: the scope in units, `x y width height`
+## - `params`: the shader's 16 parameters
+## - `origins`: where each input sits in the atlas, `x y` in pixels
+## - `bounds`: this pass's own region in units. Fused passes share a scope
+##   but each sees only its own region, as if it ran alone.
+##
+## A scope's pixels go: the atlas (straight 8-bit, from Vello), `LOAD`
+## into premultiplied half floats, each kernel in turn, `STORE` back to
+## straight 8-bit for Vello to draw.
+
+## How many floats a uniform record holds.
+pub let RECORD_FLOATS: usize = 44
+
+let UNIFORMS: string = """
+struct Nippo {
+    size: vec2<f32>,
+    scale: f32,
+    inputs: f32,
+    region: vec4<f32>,
+    params: array<vec4<f32>, 4>,
+    origins: array<vec4<f32>, 4>,
+    bounds: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> nippo: Nippo;
+
+fn nippo_inside(id: vec3<u32>) -> bool {
+    return f32(id.x) < nippo.size.x && f32(id.y) < nippo.size.y;
+}
+"""
+
+## Atlas (binding 1) to premultiplied half floats (binding 2): input 0,
+## or transparent when the scope has no inputs.
+pub let LOAD: string = UNIFORMS + """
+@group(0) @binding(1) var nippo_atlas: texture_2d<f32>;
+@group(0) @binding(2) var nippo_output: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(16, 16)
+fn nippo_load(@builtin(global_invocation_id) id: vec3<u32>) {
+    if !nippo_inside(id) { return; }
+    var c = textureLoad(nippo_atlas, vec2<i32>(nippo.origins[0].xy) + vec2<i32>(id.xy), 0);
+    if nippo.inputs < 0.5 { c = vec4<f32>(0.0); }
+    textureStore(nippo_output, vec2<i32>(id.xy), vec4<f32>(c.rgb * c.a, c.a));
+}
+"""
+
+## Premultiplied half floats (binding 1) to the straight 8-bit texture
+## Vello draws (binding 2).
+pub let STORE: string = UNIFORMS + """
+@group(0) @binding(1) var nippo_input: texture_2d<f32>;
+@group(0) @binding(2) var nippo_output: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(16, 16)
+fn nippo_store(@builtin(global_invocation_id) id: vec3<u32>) {
+    if !nippo_inside(id) { return; }
+    let c = clamp(textureLoad(nippo_input, vec2<i32>(id.xy), 0), vec4<f32>(0.0), vec4<f32>(1.0));
+    var out = vec4<f32>(0.0);
+    if c.a > 0.0 {
+        out = vec4<f32>(min(c.rgb / c.a, vec3<f32>(1.0)), c.a);
+    }
+    textureStore(nippo_output, vec2<i32>(id.xy), out);
+}
+"""
+
+# The kernel frame: bindings 1 (the previous pass, half floats), 2 (the
+# atlas, for inputs 1 and up) and 3 (the output). The user's code goes
+# where the marker is.
+let FRAME_HEAD: string = UNIFORMS + """
+@group(0) @binding(1) var nippo_source: texture_2d<f32>;
+@group(0) @binding(2) var nippo_atlas: texture_2d<f32>;
+@group(0) @binding(3) var nippo_output: texture_storage_2d<rgba16float, write>;
+
+// The scope in pixels (its textures may be a little larger), pixels per
+// unit, the scope in units (x y width height), and how many inputs.
+var<private> SIZE: vec2<f32>;
+var<private> SCALE: f32;
+var<private> REGION: vec4<f32>;
+var<private> INPUTS: i32;
+// Where this pass's pixel (0, 0) is in the scope's textures.
+var<private> nippo_offset: vec2<f32>;
+
+fn param(i: i32) -> f32 {
+    return nippo.params[i / 4][i % 4];
+}
+
+fn nippo_texel(q: vec2<i32>) -> vec4<f32> {
+    if q.x < 0 || q.y < 0 || f32(q.x) >= nippo.size.x || f32(q.y) >= nippo.size.y {
+        return vec4<f32>(0.0);
+    }
+    return textureLoad(nippo_source, q, 0);
+}
+
+fn nippo_atlas_texel(i: i32, q: vec2<i32>) -> vec4<f32> {
+    if i >= INPUTS || q.x < 0 || q.y < 0 || f32(q.x) >= nippo.size.x || f32(q.y) >= nippo.size.y {
+        return vec4<f32>(0.0);
+    }
+    let c = textureLoad(nippo_atlas, vec2<i32>(nippo.origins[i].xy) + q, 0);
+    return vec4<f32>(c.rgb * c.a, c.a);
+}
+
+// The previous pass's pixels at `p` (pixel centers at .5), premultiplied,
+// bilinear, transparent outside. The first pass reads input 0.
+fn source(p: vec2<f32>) -> vec4<f32> {
+    let q = p + nippo_offset - 0.5;
+    let i = vec2<i32>(floor(q));
+    let f = fract(q);
+    let top = mix(nippo_texel(i), nippo_texel(i + vec2<i32>(1, 0)), f.x);
+    let bottom = mix(nippo_texel(i + vec2<i32>(0, 1)), nippo_texel(i + vec2<i32>(1, 1)), f.x);
+    return mix(top, bottom, f.y);
+}
+
+// Input `i`'s pixel at whole-pixel position `q` (pixel (0, 0) is the
+// region's top left), unfiltered: one load. Transparent outside.
+fn texel(i: i32, q: vec2<i32>) -> vec4<f32> {
+    let k = q + vec2<i32>(round(nippo_offset));
+    if i <= 0 { return nippo_texel(k); }
+    return nippo_atlas_texel(i, k);
+}
+
+// Input `i`'s pixels at `p`, as `source` reads them; input 0 is `source`.
+fn input(i: i32, p: vec2<f32>) -> vec4<f32> {
+    if i <= 0 { return source(p); }
+    let q = p + nippo_offset - 0.5;
+    let k = vec2<i32>(floor(q));
+    let f = fract(q);
+    let top = mix(nippo_atlas_texel(i, k), nippo_atlas_texel(i, k + vec2<i32>(1, 0)), f.x);
+    let bottom = mix(nippo_atlas_texel(i, k + vec2<i32>(0, 1)), nippo_atlas_texel(i, k + vec2<i32>(1, 1)), f.x);
+    return mix(top, bottom, f.y);
+}
+
+// `p` in the scope's own units.
+fn unit(p: vec2<f32>) -> vec2<f32> {
+    return REGION.xy + p / SCALE;
+}
+
+"""
+
+let FRAME_TAIL: string = """
+
+@compute @workgroup_size(16, 16)
+fn nippo_main(@builtin(global_invocation_id) id: vec3<u32>) {
+    // Both textures are part of every kernel's interface, used or not.
+    _ = textureDimensions(nippo_source);
+    _ = textureDimensions(nippo_atlas);
+    if !nippo_inside(id) { return; }
+    SCALE = nippo.scale;
+    REGION = nippo.bounds;
+    SIZE = REGION.zw * SCALE;
+    INPUTS = i32(nippo.inputs);
+    nippo_offset = (REGION.xy - nippo.region.xy) * SCALE;
+    let p = vec2<f32>(id.xy) + 0.5 - nippo_offset;
+    var c = vec4<f32>(0.0);
+    if p.x >= 0.0 && p.y >= 0.0 && p.x <= SIZE.x && p.y <= SIZE.y {
+        c = kernel(p);
+    }
+    textureStore(nippo_output, vec2<i32>(id.xy), c);
+}
+"""
+
+## A user kernel inside the frame: the complete WGSL native compiles.
+pub fn frame(kernel: string) -> string:
+    FRAME_HEAD + kernel + FRAME_TAIL

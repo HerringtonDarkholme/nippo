@@ -36,6 +36,7 @@ A shader runs `wgsl` once for every pixel of its region, reading the pixels of i
 
 - `input(i, p)`: input `i`'s pixels, premultiplied, bilinear, transparent outside
 - `source(p)`: the same as `input(0, p)`
+- `texel(i, q)`: input `i`'s pixel at whole-pixel position `q`, unfiltered: one load, for loops over many taps
 - `param(i)`: `params[i]`, for `i` below 16
 - `unit(p)`: `p` in the node's own units, so shapes match its layout
 
