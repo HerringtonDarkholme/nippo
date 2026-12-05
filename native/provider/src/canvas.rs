@@ -18,8 +18,8 @@ use vello::peniko::{Blob, BlendMode, Brush, Color, Compose, Fill, Gradient, Imag
 use vello::wgpu;
 use vello::{AaConfig, AaSupport, Glyph, RenderParams, Renderer, RendererOptions, Scene};
 
-use crate::effects::{bucket, Effect, Effects};
-use crate::{bytes, floats, instance, release, shared, Shared, BAD_INPUT, ENCODER_FAILED, GPU_FAILED, NOT_OPEN, NO_GPU, OK};
+use crate::effects::{bucket, Effects, Pass, Scope};
+use crate::{text, BAD_KERNEL, bytes, floats, instance, release, shared, Shared, BAD_INPUT, ENCODER_FAILED, GPU_FAILED, NOT_OPEN, NO_GPU, OK};
 
 struct Gpu {
     device: wgpu::Device,
@@ -292,7 +292,22 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, depth: u32, 
                 let region = r.take(4)?;
                 let scale = r.one()? as f64;
                 let transform = r.transform()?;
-                let e = r.take(10)?;
+                let px = scale as f32;
+                let mut passes = Vec::new();
+                for _ in 0..r.one()? as usize {
+                    match r.one()? as u32 {
+                        0 => passes.push(Pass::Blur(r.one()? * px)),
+                        1 => {
+                            let id = r.one()? as usize;
+                            let count = r.one()? as usize;
+                            let values = r.take(count)?;
+                            let mut params = [0f32; 16];
+                            params.get_mut(..count)?.copy_from_slice(values);
+                            passes.push(Pass::Kernel(id, params));
+                        }
+                        _ => return None,
+                    }
+                }
                 let (x, y, w, h) = (region[0] as f64, region[1] as f64, region[2] as f64, region[3] as f64);
                 let width = bucket((w * scale).ceil() as u32);
                 let height = bucket((h * scale).ceil() as u32);
@@ -302,22 +317,44 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, depth: u32, 
                 if !ops(&mut sub, r, inner, own, depth + 1, context)? {
                     return None; // the scope never ended
                 }
-                let px = scale as f32;
-                let effect = Effect {
-                    kind: e[0] as u32,
-                    radius: e[1] * px,
-                    strength: e[2],
-                    offset: (e[3] * px, e[4] * px),
-                    tint: if e[5] != 0.0 { Some([e[6], e[7], e[8], e[9]]) } else { None },
-                };
                 let gpu = &mut *context.gpu;
                 if context.effects.is_none() {
-                    *context.effects = Some(Effects::new(&gpu.device)?);
+                    *context.effects = Some(Effects::new(&gpu.device).ok()?);
                 }
                 let effects = context.effects.as_mut()?;
-                let image = effects.scope(&gpu.device, &mut gpu.renderer, depth, sub, width, height, effect);
+                for pass in &passes {
+                    if let Pass::Kernel(id, _) = pass {
+                        if !effects.has_kernel(*id) {
+                            return None;
+                        }
+                    }
+                }
+                let scope = Scope { region: [region[0], region[1], region[2], region[3]], scale: px };
+                let image = effects.scope(&gpu.device, &mut gpu.renderer, depth, sub, (width, height), scope, passes);
                 let place = base * transform * Affine::translate((x, y)) * Affine::scale(1.0 / scale);
                 scene.draw_image(&image, place);
+            }
+            12 => {
+                let mix = match r.one()? as u32 {
+                    0 => Mix::Normal,
+                    1 => Mix::Multiply,
+                    2 => Mix::Screen,
+                    3 => Mix::Overlay,
+                    4 => Mix::Darken,
+                    5 => Mix::Lighten,
+                    6 => Mix::ColorDodge,
+                    7 => Mix::ColorBurn,
+                    8 => Mix::HardLight,
+                    9 => Mix::SoftLight,
+                    10 => Mix::Difference,
+                    11 => {
+                        let add = BlendMode::new(Mix::Normal, Compose::Plus);
+                        scene.push_layer(Fill::NonZero, add, 1.0, Affine::IDENTITY, &full);
+                        continue;
+                    }
+                    _ => return None,
+                };
+                scene.push_layer(Fill::NonZero, BlendMode::new(mix, Compose::SrcOver), 1.0, Affine::IDENTITY, &full);
             }
             11 => return Some(true),
             _ => return None,
@@ -492,4 +529,35 @@ pub unsafe extern "C" fn canvas_image(this: *mut c_void, data: *const u8, data_l
     out[1] = height as f32;
     canvas.images.push(ImageBrush::new(image));
     (canvas.images.len() - 1) as i32
+}
+
+/// Compiles a user kernel; its id, or `BAD_KERNEL` with the compiler's
+/// message in `message`, cut to fit and padded with zeros.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_compile(this: *mut c_void, wgsl: *const u8, wgsl_len: usize, message: *mut u8, message_len: usize) -> i32 {
+    let canvas = &mut *(this as *mut Canvas);
+    if canvas.gpu.is_none() {
+        canvas.gpu = gpu();
+    }
+    let Some(gpu) = canvas.gpu.as_ref() else { return NO_GPU };
+    let result = match canvas.effects.as_mut() {
+        Some(effects) => effects.compile(&gpu.device, text(wgsl, wgsl_len)),
+        None => match Effects::new(&gpu.device) {
+            Ok(effects) => canvas.effects.insert(effects).compile(&gpu.device, text(wgsl, wgsl_len)),
+            Err(error) => Err(format!("the built-in effect passes failed to build: {error}")),
+        },
+    };
+    match result {
+        Ok(id) => id as i32,
+        Err(error) => {
+            if !message.is_null() && message_len > 0 {
+                let out = std::slice::from_raw_parts_mut(message, message_len);
+                out.fill(0);
+                let bytes = error.as_bytes();
+                let n = bytes.len().min(message_len - 1);
+                out[..n].copy_from_slice(&bytes[..n]);
+            }
+            BAD_KERNEL
+        }
+    }
 }

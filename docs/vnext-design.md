@@ -103,7 +103,7 @@ fn headline(f: Frame, p: HeadlineProps) -> Node:
         max_width=p.width, color=p.color)
         .reveal_words(time=f.time(), start=ms(0),
             stagger=ms(90), fade=ms(240))
-        .fx(Fx::glow(radius=20.0, strength=0.3, color=p.color))
+        .look(glow(radius=20.0, strength=0.3, color=p.color))
 ```
 
 The agent supplies content, timing and appearance without calculating each word's position. `reveal_words` preserves layout. The underlying selector/motion model becomes relevant when a custom variation needs it.
@@ -178,7 +178,7 @@ Text-specific builders may infer a `TextNode` capability and convert to Node. `.
 
 ```hd
 fn neon_treatment(content: Node, color: Color) -> Node:
-    content.fx(Fx::glow(radius=20.0, strength=0.3, color=color))
+    content.look(glow(radius=20.0, strength=0.3, color=color))
 
 fn emphasized_headline(f: Frame, p: HeadlineProps) -> Node:
     accent := 1.0 + 0.12 * f.progress(ms(800), ms(1100), ease=.EaseOut)
@@ -220,7 +220,7 @@ FLIP-style animation resolves declared endpoints, not the previous rendered fram
 
 Every built-in declares source kinds, defaults/units, logical and paint bounds, alpha/color handling, time dependencies, seeds, endpoint/hold behavior and quality/cost choices. A named preset is ordinary hd composition over these operations, with a manageable artistic parameter surface. Sapphire's editable combined treatments and Particular's lifetime curves are useful precedents. [Sapphire S_Effect](https://borisfx.com/documentation/sapphire/ae/effect/), [Particular curves](https://help.maxon.net/rg/en-us/Content/html/09-Trapcode-Particular-using-curves.html).
 
-SVG import should normalize a documented supported subset of paths, fills, strokes, dashes and transforms. Path booleans and trimming are geometry operations; they do not require CPU rasterization. Arbitrary alpha/luma masks, feathering and blend modes belong in the compositing library. Custom packaged WGSL kernels are implementation tools; standard effects require no shader authoring.
+SVG import should normalize a documented supported subset of paths, fills, strokes, dashes and transforms. Path booleans and trimming are geometry operations; they do not require CPU rasterization. Arbitrary alpha/luma masks, feathering and blend modes belong in the compositing library. The core exposes a small set of image operations (blur, user WGSL pixel kernels, blend modes, alpha masks, isolated scopes). Named effects are library code over them, in a bundled library and in projects alike. Nippo's users are agents and can write shaders; the core must not be the only place a new effect can come from.
 
 ### Particle assembly is a recipe with stable correspondence
 
@@ -233,7 +233,7 @@ assembly := prepare_particle_assembly!(source=prepared_title,
     count=2400, scatter_radius=220.0, seed=41)?
 art := assembly.sample(time=f.time(), start=ms(200), duration=ms(1100),
     color=hex("#67e8f9"), radius=1.4)
-    .fx(Fx::glow(radius=12.0, strength=0.35))
+    .look(glow(radius=12.0, strength=0.35))
 ```
 
 The default handoff occupies the last 200 ms; too-short durations are diagnosed. An editable lower-level recipe demonstrates how a variation remains local:
@@ -247,7 +247,7 @@ fn gather(f: Frame, a: ParticleAssembly, word_stagger: Time) -> Node:
             u := f.progress(ms(200) + delay, ms(1100) + delay, ease=.EaseOut)
             lerp(p.start, p.target, u),
         radius=1.4, color=hex("#67e8f9"))
-        .fx(Fx::glow(radius=12.0, strength=0.35))
+        .look(glow(radius=12.0, strength=0.35))
     handoff := f.progress(settle, settle + ms(200))
     canvas(a.width, a.height, [
         motes.opacity(1.0 - handoff), a.source.opacity(handoff),
@@ -371,14 +371,13 @@ Test a fresh agent with a constrained versioned reference. Ask it to create a na
 
 The skeleton in `src/` type-checks these signatures, and `src/examples/` holds the four §10 examples rewritten against them. Writing them in real hd changed the API in these places:
 
-- **`Frame` is a requirement, not a parameter.** A view or builder that animates declares `$ Frame` and reads `now()`, `progress(start, end, ease)`, `last_sample_time()` or `clip_length()`. Views are `fn() -> Node $ Frame`, and `headline(p)` replaces `headline(f, p)`. A clip installs its own `Frame` provider for what it draws, so delayed, retimed and echoed children see their own clocks. `clip.show()` draws a nested clip at the current time. Time-aware library calls read the frame themselves: `reveal_words`, `captions`, `Background::aurora`, `Fx::film_finish` and particle emitters no longer take a `time` argument. The row also tells the renderer something: a builder without `$ Frame` can't change over time, so its result can be cached across frames. **Measured:** looking up the provider costs about 3 ns more per call than passing a struct (5.3 ns vs 2.2 ns, over 20M calls). That's about 0.6 µs for a frame making 200 `progress()` calls.
+- **`Frame` is a requirement, not a parameter.** A view or builder that animates declares `$ Frame` and reads `now()`, `progress(start, end, ease)`, `last_sample_time()` or `clip_length()`. Views are `fn() -> Node $ Frame`, and `headline(p)` replaces `headline(f, p)`. A clip installs its own `Frame` provider for what it draws, so delayed, retimed and echoed children see their own clocks. `clip.show()` draws a nested clip at the current time. Time-aware library calls read the frame themselves: `reveal_words`, `captions`, `Background::aurora`, `film_finish` and particle emitters no longer take a `time` argument. The row also tells the renderer something: a builder without `$ Frame` can't change over time, so its result can be cached across frames. **Measured:** looking up the provider costs about 3 ns more per call than passing a struct (5.3 ns vs 2.2 ns, over 20M calls). That's about 0.6 µs for a frame making 200 `progress()` calls.
 - **Retimed clips keep the frame grid only for whole-frame shifts.** Offsets, loops and ping-pongs by a whole number of frames stay on it. Speed changes and freezes drop it, and then `last_sample_time()` refuses rather than guessing.
 - **First light (2026-12-05).** `src/examples/first_light.hd` renders end to end through clips, local time, word reveals, echo, speed and fades. Looped to 1,320 frames at 1080p it renders in 3.86 s (340 fps; hd builds a frame in 0.03 ms, and about 2.4 s is spent waiting on x264). The old renderer did its 1,320-frame intro in 4.48 s (295 fps) on the same machine. The scenes differ, so this is a sanity check, not a benchmark. Both are bound by the encoder.
 - **Effects on the GPU (#1).**
-  - **How scopes work:** an `.fx` scope is drawn by Vello into a pooled offscreen texture (sides rounded up to 64 px). It goes through a two-pass separable gaussian in WGSL that also composites the halo, and is registered back into Vello as an image drawn under the scope's transform. One shader covers glow, shadow and blur.
+  - **How scopes work:** an `.fx` scope is drawn by Vello into a pooled offscreen texture (sides rounded up to 64 px). It runs its passes on the GPU and is registered back into Vello as an image drawn under the scope's transform. (The first version baked glow and shadow into the blur shader; see "Effects are library code" below.)
   - **Alpha:** Vello writes straight alpha, so the pass premultiplies on read and converts back on write.
   - **Masks:** alpha masks and wipes need no offscreen pass. They are Vello layers with `DestIn`/`DestOut` composition.
-  - **Not yet:** luminance masks, ink/liquid reveals, light sweep, card flip and film finish report "not implemented (#9)".
   - **Stills** (`nippo still effects`) show both laws. Glow-then-wipe cuts the halo, wipe-then-glow wraps the wiped edge. A row's glow differs from a glow on each child, whose halos spill over their neighbours.
   - **Measured** at 1,320 frames, 1080p, x264 `veryfast`:
 
@@ -401,6 +400,9 @@ The skeleton in `src/` type-checks these signatures, and `src/examples/` holds t
     | 4, one nested | 212–216 fps | 281–289 fps |
 
     The nested case still waits 2.4 s on the GPU, because each depth costs one render. Downsampling large radii is the next lever if a scene needs it.
+- **Effects are library code (2026-12-05).** The core keeps blur, user WGSL kernels, blend modes, alpha masks and isolation. Glow, shadow, light sweep, card flip, film finish, ink and liquid reveals and luminance masks are hd functions in `pkg.looks`. The lab shows all of them plus a kernel written in the example itself.
+  - **Passes:** a scope's passes ping-pong between half-float textures. It loads from the atlas (premultiplying), runs its blurs and kernels in order, then stores to the 8-bit straight-alpha texture Vello draws.
+  - **Timing:** the same as the built-in version for 0, 1 and 3 effects (331–357, 337–342 and 328–341 fps). The nested case drops from 281–289 to 263–268 fps. `shadow` draws its source twice, so the inner glow's scope runs twice; #10 reuses identical scopes.
 - **`Time` counts flicks** (1/705,600,000 s) as an `i64`. Every common video and audio rate, NTSC rates included, lands on whole flicks. Boundaries are exact without a general rational type, and times order, add and hash as integers.
 - **No implicit conversion.** hd has no implicit `TextNode → Node`. `text(...)` returns a `Node` with a `Text` variant. `reveal_words`, `style_words` and `focus_source` are `Node` methods that reach text or code through layout and paint wrappers. Past an image operation they give an `Invalid` node, which preflight reports with a fix. This check happens at preflight, not in the type checker.
 - **Echo is a `Clip` method** (`clip.echo(count, spacing, decay, tail)`), not `Fx::echo`. The signature alone shows that echo needs a clip. `clip.fx(effect)` lifts an image effect over every sample.
@@ -461,9 +463,9 @@ Geometry, font sizes, effect radii and offsets use pixels. Existing 2D rotation 
 
 `text(...)` may infer a refined `TextNode`, implicitly convertible to `Node`. Text-specific operations such as `reveal_words` and `style_words` act before image treatments and retain source/cluster mapping. `CodeMorphPlan.sample` similarly returns a code-capable value supporting `focus_source`. Applying `.fx` produces a general `Node`; subsequent semantic edits do not silently traverse back through that wrapper. Retain the original content value or edit the recipe's content stage.
 
-`node.fx(effect)` consumes that node's combined image, isolating it when necessary. Effects and surrounding transforms apply in written order. Glowing a row differs from glowing its children; masking before glow differs from masking afterward. Radius is measured in the input scope's pixels: scaling a completed glow also scales its halo. Glow/shadow expand paint bounds without changing layout size. Cache reuse must preserve these results.
+`node.fx(effect)` consumes that node's combined image, isolating it when necessary. Effects and surrounding transforms apply in written order. Glowing a row differs from glowing its children; masking before glow differs from masking afterward. Radius is measured in the input scope's pixels: scaling a completed glow also scales its halo. Blurs, and kernels that declare a reach, expand paint bounds without changing layout size. Cache reuse must preserve these results.
 
-`Title::neon` returns a finished general node. Its subsequent `.reveal(Reveal::ink(...))` in the social example is an image mask, not a semantic word edit. Customized word motion belongs before the neon treatment, using ordinary public hd helpers or the editable recipe source.
+`Title::neon` returns a finished general node. Its subsequent `.look(ink_reveal(...))` in the social example is an image operation, not a semantic word edit. Customized word motion belongs before the neon treatment, using ordinary public hd helpers or the editable recipe source.
 
 ### Clips and temporal effects
 
@@ -490,13 +492,29 @@ One effect catalogue has typed receiver requirements. Current-image effects such
 |---|---|
 | `Background::aurora(size,palette,time,seed)` | Opaque coverage of `size`; a direct seeded time function. |
 | `Title::neon(text,size,max_width,max_lines,color)` | Pixel font size, pinned bold face, stable wrapping and bounded glow; exceeding line limits is diagnosed. |
-| `Reveal::ink(progress,seed)` | Zero is transparent; one is the exact source; reversible spatial mask with stable seed. |
-| `Fx::light_sweep(progress,strength,width=0.16)` | One alpha-respecting sweep; endpoint identity; width is a fraction of source width. |
-| `Fx::card_flip(progress,from)` | Invisible entrance at zero, exact front-facing source at one; stable layout box and declared transformed paint bounds. |
-| `Fx::film_finish(preset,time,seed)` | Contrast/vignette/grain, preserved alpha, no extra output transform; CleanCinematic grain uses `floor(time×24 Hz)`. |
+| `ink_reveal(progress,seed)` | Zero is transparent; one is the exact source; reversible spatial mask with stable seed. |
+| `light_sweep(progress,strength,width=0.16)` | One alpha-respecting sweep; endpoint identity; width is a fraction of source width. |
+| `card_flip(progress,from)` | Invisible entrance at zero, exact front-facing source at one; stable layout box. |
+| `film_finish(preset,seed)` | Contrast/vignette/grain, preserved alpha, no extra output transform; grain uses `floor(time×24 Hz)` from the frame. |
 | `ParticleEffect::sparks(time,birth,emit_for,life,seed,amount,origin,color)` | Analytic seeded particles; `.Subtle` specifies 96 sparks. Each exists only for `0≤age<life`; all are gone by `birth+emit_for+life`. |
 
-`Fx::glow(radius,strength,color?)` adds a bounded halo; omitted color follows source color. `Fx::shadow(offset,radius,color)` places a shadow behind its source. These are image operations, not separate scene objects.
+`glow(radius,strength,color?)` adds a bounded halo; omitted color follows source color. `shadow(offset,radius,color)` places a shadow behind its source. Like every look above, they are `Look`s from `pkg.looks`, applied with `node.look(...)`: hd functions over the core operations below, not core features.
+
+### Core image operations and the kernel interface
+
+The core has five image operations. Everything else is built from them, in `pkg.looks` (bundled) or in a project:
+
+| Operation | What it does |
+|---|---|
+| `node.fx(Fx::blur(radius))` | Separable gaussian over the node's isolated pixels; grows the scope by 1.5 radii. |
+| `node.fx(Fx::kernel(wgsl, params, reach))` | A user WGSL pixel kernel over the isolated pixels. |
+| `node.blend(mode)` | The node as one layer, combined with what's under it (multiply, screen, overlay, add, ...). |
+| `node.mask(.Alpha(shape, invert))`, `node.reveal(Reveal::wipe(...))` | Alpha masks; no offscreen pass. |
+| isolation | Implied by `.fx`: effects written in a row share one scope, drawn once, then each pass in order. |
+
+A kernel's WGSL defines `fn kernel(p: vec2<f32>) -> vec4<f32>`: the premultiplied color at pixel center `p` of the scope. It may call `source(p)` (the scope's pixels, premultiplied, bilinear, transparent outside), `param(i)` (up to 16 floats from hd) and `unit(p)` (`p` in the scope's own units). It may read `SIZE` (pixels), `SCALE` (pixels per unit) and `REGION` (the scope in units). Names starting with `nippo` are reserved. The renderer compiles each distinct kernel once. A compile error stops the render with the WGSL compiler's message verbatim, so the agent that wrote it can fix it. This interface is versioned: changing it is a breaking change to every project's looks.
+
+A `Look` is `fn(Node) -> Node`. A look that needs two copies of its source (glow, shadow) draws the source twice; reusing identical scopes within a frame is tracked as an optimization (#10).
 
 ### Contracts for the four complete examples
 
@@ -524,7 +542,7 @@ The explainer duration covers both the final narrated word and the final cue-dri
 
 These are practical capability groupings, not a mandate for four exact Rust traits. Native must own in-flight resource lifetimes, safe handles, device affinity, memory validation and codec state. Those duties do not give it ownership of components, animation, layout, particles or a hidden timeline. An upload must consume/copy a Wasm buffer safely or use an explicit stable-allocation contract; queued GPU work cannot retain an unprotected pointer into movable guest memory.
 
-Batch operations across the host boundary. One frame may require several ordered submissions, but a particle effect must not make a host call per particle. Keep dense image processing on the GPU through packaged kernels selected by hd. Standard components need no shader programming from their authors.
+Batch operations across the host boundary. One frame may require several ordered submissions, but a particle effect must not make a host call per particle. Keep dense image processing on the GPU, through blurs and WGSL kernels that hd hands to native: bundled in `pkg.looks` or written by the project. Native compiles and runs kernels; it never decides which effect a frame gets.
 
 The hd evaluator discovers work through explicit source/effect requests produced by sampled nodes. It can preserve semantic text, code tokens, keyed chart marks and source geometry while creating isolated images where processing requires them. Grouping, image isolation and caching are separate decisions. Compatible transforms can be concatenated; an effect or mask that changes their meaning prevents that optimization. Professional precedents include FxPlug's separate bounds/input-region/render contracts and Nuke's transform concatenation. [FxPlug rendering](https://developer.apple.com/documentation/professional-video-applications/rendering-in-fxplug.md); [Nuke concatenation](https://learn.foundry.com/nuke/current/content/comp_environment/transforming_elements/node_concatenation.html).
 
@@ -669,7 +687,7 @@ fn scene(f: Frame, p: Props, a: Prepared, target: Target) -> Node:
             text(p.title, size=76.0, weight=700.0, color=Color::white(), max_width=1720.0),
             diagram,
             text("Stable key → reusable result", size=38.0, color=hex("#a5f3fc"))
-                .opacity(hit).fx(Fx::glow(radius=10.0, strength=0.3)),
+                .opacity(hit).look(glow(radius=10.0, strength=0.3)),
         ], gap=72.0, align=.Center).center_in(target.width, target.height - 180.0),
         captions(a.voice.words, time=f.time(), style=CaptionStyle::explainer(),
             box=Rect { x: 160.0, y: 875.0, width: 1600.0, height: 150.0 }).id("captions"),
@@ -719,7 +737,7 @@ fn scene(f: Frame, p: Props, a: Prepared) -> Node:
     panel := a.morph.sample(progress)
         .focus_source(.After, text="fold", amount=focus, dim=0.35)
         .pad(40.0).background(hex("#101a2d"), radius=28.0)
-        .id("code").fx(Fx::shadow(offset=Point { x: 0.0, y: 14.0 }, radius=30.0,
+        .id("code").look(shadow(offset=Point { x: 0.0, y: 14.0 }, radius=30.0,
             color=hex("#00000080")))
     label := if f.time() < sec(5): "Explicit iteration" else: "A single reduction"
     canvas(1920.0, 1080.0, [
@@ -848,8 +866,8 @@ fn scene(f: Frame, p: Props, a: Prepared) -> Node:
         palette=.MidnightCyan, time=f.time(), seed=7)
     title := Title::neon(p.headline, size=92.0, max_width=880.0, max_lines=3,
         color=hex("#a5f3fc"))
-        .reveal(Reveal::ink(progress=intro, seed=11))
-        .fx(Fx::light_sweep(progress=sweep, strength=0.25))
+        .look(ink_reveal(progress=intro, seed=11))
+        .look(light_sweep(progress=sweep, strength=0.25))
         .translate(100.0, 330.0).id("headline")
     card := column([
         text("YOUR NEXT CHAPTER", size=24.0, weight=700.0, color=hex("#67e8f9")),
@@ -858,7 +876,7 @@ fn scene(f: Frame, p: Props, a: Prepared) -> Node:
             max_width=736.0, color=hex("#cbd5e1")),
     ], gap=24.0).pad(52.0).background(hex("#111b38"), radius=36.0)
         .center_in(880.0, 400.0)
-        .fx(Fx::card_flip(progress=card_in, from=.Left))
+        .look(card_flip(progress=card_in, from=.Left))
         .translate(100.0, 1000.0).id("promise-card")
     sparks := ParticleEffect::sparks(time=f.time(), birth=launch + SPARK_DELAY,
         emit_for=SPARK_EMISSION, life=SPARK_LIFE, seed=42, amount=.Subtle,
@@ -869,7 +887,7 @@ fn scene(f: Frame, p: Props, a: Prepared) -> Node:
         text("NIPPO / IDEAS IN MOTION", size=26.0, weight=700.0,
             color=hex("#a5b4fc")).translate(100.0, 190.0),
         sparks, title, card,
-    ]).fx(Fx::film_finish(preset=.CleanCinematic, time=f.time(), seed=19))
+    ]).look(film_finish(preset=.CleanCinematic, seed=19))
     canvas(1080.0, 1920.0, [
         art,
         captions(a.voice.words, time=f.time(), style=CaptionStyle::social(),

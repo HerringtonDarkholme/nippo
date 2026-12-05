@@ -6,7 +6,7 @@ use std.time.{Clock, Instant, elapsed, monotonic}
 use pkg.check.Finding
 use pkg.display.{Program, encode}
 use pkg.geom.Affine
-use pkg.native.{Gpu, Output, Shaper, describe}
+use pkg.native.{BAD_KERNEL, Gpu, Output, Shaper, describe}
 use pkg.node.{Node, canvas, group, rect, text}
 use pkg.resolve.{ResolveError, Resolver}
 use pkg.style.{Color, hex}
@@ -22,6 +22,9 @@ pub enum RenderError:
     Resolve(seconds: f64, error: ResolveError)
     @error("cannot $step: $reason")
     Native(step: string, reason: string)
+    ## The WGSL compiler's own message, so the kernel's author can fix it.
+    @error("a pixel kernel didn't compile:\n$message")
+    Kernel(message: string)
 
 fn check(code: i32, step: string) -> Result[void, RenderError]:
     if code < 0: .Err(.Native(step, describe(code))) else: .Ok(())
@@ -165,11 +168,26 @@ pub fn encoder_args(video: &Video, profile: ExportProfile, inputs: List[i32] = [
             [input..., audio..., "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-f", "webm"]
         .Png => [input..., "-frames:v", "1", "-update", "1", "-c:v", "png", "-f", "image2"]
 
+## The kernels a program runs, each once, in order of first use.
+fn kernel_sources(program: &Program) -> List[string]:
+    let mut out: List[string] = []
+    for op in program.ops:
+        match op:
+            .Isolate(_, _, _, passes) =>
+                for step in passes:
+                    match step:
+                        .Kernel(kernel) if !out.contains(&kernel.wgsl) => out.push(kernel.wgsl)
+                        _ => pass
+            _ => pass
+    out
+
 ## Draws frames one after another, repeating a frame equal to the last.
 struct Painter:
     resolver: Resolver
     last: Program? = .None
     report: Report = Report {}
+    ## Compiled kernels, by source.
+    kernels: Map[string, u32] = {}
 
 impl Painter:
     fn frame(&mut self, video: &Video, index: i64) -> Result[Program, RenderError] $ Shaper:
@@ -179,13 +197,34 @@ impl Painter:
             .Ok(program) => .Ok(program)
             .Err(error) => .Err(.Resolve(t.seconds(), error))
 
+    ## Compiles the kernels `program` uses that the GPU doesn't have yet.
+    fn compile(&mut self, program: &Program) -> Result[void, RenderError] $ Gpu:
+        for wgsl in kernel_sources(program):
+            if self.kernels.contains_key(wgsl):
+                continue
+            let mut message: List[u8] = [for _ in 0..8192 => 0u8]
+            id := $.use(Gpu).compile(wgsl, &mut message)
+            if id == BAD_KERNEL:
+                let end = 0
+                while end < message.len() && message[end] != 0u8:
+                    end += 1
+                return .Err(
+                    .Kernel(
+                        string::from_utf8(message.slice(0, end)).unwrap_or("(unreadable message)"),
+                    ),
+                )
+            check(id, "compile a kernel")?
+            _ := self.kernels.insert(wgsl, u32(id))
+        .Ok(())
+
     fn paint(&mut self, video: &Video, index: i64) -> Result[void, RenderError] $ Gpu + Shaper:
         program := self.frame(video, index)?
         self.report.frames += 1
         if self.last == .Some(program):
             self.report.repeated += 1
             return check($.use(Gpu).repeat(), "repeat a frame")
-        check($.use(Gpu).draw(&encode(&program)), "draw a frame")?
+        self.compile(&program)?
+        check($.use(Gpu).draw(&encode(&program, kernels=&self.kernels)), "draw a frame")?
         self.last = .Some(program)
         .Ok(())
 
@@ -325,5 +364,9 @@ pub fn build_only(video: &Video) -> Result[(i64, i64), RenderError] $ Shaper + C
     frames := video.rate.frames_in(video.duration)
     for index in 0..frames:
         program := painter.frame(video, index)?
-        floats += i64(encode(&program).len())
+        # No GPU here: number the kernels as the GPU would.
+        for wgsl in kernel_sources(&program):
+            if !painter.kernels.contains_key(wgsl):
+                _ := painter.kernels.insert(wgsl, u32(painter.kernels.len()))
+        floats += i64(encode(&program, kernels=&painter.kernels).len())
     .Ok((elapsed(started).as_milliseconds(), frames))

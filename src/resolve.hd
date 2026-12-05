@@ -6,7 +6,7 @@ use pkg.display.{Op, Program}
 use pkg.geom.{Affine, Point, Rect, Size, rounded_rect}
 use pkg.layout.{Arranged, Flex, Insets, Item, arrange}
 use pkg.native.{SHORT, Shaper, describe}
-use pkg.node.{Edge, Node, TextNode}
+use pkg.node.{Edge, Fx, Node, TextNode}
 use pkg.style.{Color, Paint, Stop}
 use pkg.time.Time
 use pkg.typeset.{Shaped, decode, extent, line_count, place}
@@ -166,23 +166,45 @@ impl Resolver:
                 self.walk(&*child, transform, size, ops)?
                 ops.push(.PopLayer)
             .Named(child, _) => self.walk(&*child, transform, given, ops)?
-            .Effect(child, effect) =>
-                if !effect.runs():
-                    return .Err(.Unsupported("the image effect ${debug(effect)}", "#9"))
-                # The child is drawn in the scope's own units, so the effect's
-                # radius is too, and the scope draws back under `transform`.
+            .Effect(_, _) =>
+                # Effects written in a row share one scope: drawn once, then each pass in order.
+                let mut passes: List[Fx] = []
+                let mut inner_node = *node
+                while true:
+                    match inner_node:
+                        .Effect(child, effect) =>
+                            passes.insert(0, effect)
+                            inner_node = *child
+                        _ => break
+                let reach = 0.0
+                for step in passes:
+                    match step:
+                        .Kernel(kernel) if kernel.params.len() > 16 =>
+                            return .Err(
+                                .Invalid(
+                                    "a kernel has ${kernel.params.len()} parameters",
+                                    "pass at most 16; pack more into fewer, or split the kernel",
+                                ),
+                            )
+                        _ => pass
+                    reach += step.reach()
+                # The child is drawn in the scope's own units, so effect sizes are
+                # too, and the scope draws back under `transform`.
                 let mut inner: List[Op] = []
-                self.walk(&*child, Affine::identity(), given, &mut inner)?
+                self.walk(&inner_node, Affine::identity(), given, &mut inner)?
                 match paint_bounds(&inner):
                     .Some(painted) =>
-                        reach := effect.reach()
                         region := painted.grow(reach, reach, reach, reach)
                         ops.push(
-                            .Isolate(region, pixel_scale(transform, region), transform, effect),
+                            .Isolate(region, pixel_scale(transform, region), transform, passes),
                         )
                         ops.extend(inner)
                         ops.push(.EndIsolate)
                     .None => pass
+            .Blended(child, blend) =>
+                ops.push(.PushBlend(blend))
+                self.walk(&*child, transform, given, ops)?
+                ops.push(.PopLayer)
             .Masked(child, mask) =>
                 match mask:
                     .Alpha(shape, invert) =>
@@ -192,7 +214,6 @@ impl Resolver:
                         self.walk(&*shape, transform, given, ops)?
                         ops.push(.PopLayer)
                         ops.push(.PopLayer)
-                    .Luma(_, _) => return .Err(.Unsupported("luminance masks", "#9"))
                     .Reveal(.Wipe(progress, from, feather)) =>
                         if progress >= 1.0:
                             self.walk(&*child, transform, given, ops)?
@@ -208,7 +229,6 @@ impl Resolver:
                                     ops.push(.PopLayer)
                                     ops.push(.PopLayer)
                                 .None => pass
-                    .Reveal(other) => return .Err(.Unsupported("the reveal ${debug(other)}", "#9"))
             .Particles(_) => return .Err(.Unsupported("particles", "#7"))
             .Samples(layers) =>
                 for layer in layers:
@@ -251,6 +271,7 @@ impl Resolver:
             # Effects grow paint bounds, never the layout box.
             .Effect(child, _) => self.bounds(&*child, given)
             .Masked(child, _) => self.bounds(&*child, given)
+            .Blended(child, _) => self.bounds(&*child, given)
             .Samples(layers) => self.union(&[for layer in layers => layer.node], given)
             .Particles(_) => .Ok(Rect {})
             .Invalid(_, _) => .Ok(Rect {})
@@ -400,10 +421,10 @@ fn moved(ops: List[Op], t: Affine) -> List[Op]:
     for op in ops:
         let next = op
         match op:
-            .Isolate(region, scale, transform, fx) =>
+            .Isolate(region, scale, transform, passes) =>
                 depth += 1
                 if depth == 1:
-                    next = .Isolate(region, scale, t.then(transform), fx)
+                    next = .Isolate(region, scale, t.then(transform), passes)
             .EndIsolate => depth -= 1
             _ if depth > 0 => pass
             .Fill(outline, paint, transform) => next = .Fill(outline, paint, t.then(transform))
@@ -521,17 +542,33 @@ tests:
                 [Affine::identity(), Affine::translate(25.0, 0.0), Affine::translate(40.0, 0.0)],
             )
 
-    it("reports an effect it can't draw yet, rather than skipping it"):
+    it("draws effects written in a row in one scope, in order"):
         $.with(Shaper=box(MonoShaper {})):
-            scene := square(10.0).fx(Fx::light_sweep(0.5, 1.0))
-            match Resolver::new().resolve(&scene, Color::black()):
-                .Err(.Unsupported(_, issue)) => assert_equal(issue, "#9")
-                _ => panic("expected Unsupported")
+            tint := Fx::kernel(
+                "fn kernel(p: vec2<f32>) -> vec4<f32> { return source(p); }",
+                reach=2.0,
+            )
+            scene := square(10.0).fx(Fx::blur(4.0)).fx(tint)
+            program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
+            match program.ops[0]:
+                .Isolate(region, _, _, passes) =>
+                    assert_equal(passes, [Fx::blur(4.0), tint])
+                    # Reaches add up: 6 for the blur, 2 for the kernel.
+                    assert_equal(region, Rect { x: -8.0, y: -8.0, width: 26.0, height: 26.0 })
+                _ => panic("expected one isolated scope")
+            assert_equal(program.ops.len(), 3)
+
+    it("rejects a kernel with more parameters than the GPU takes"):
+        $.with(Shaper=box(MonoShaper {})):
+            many := Fx::kernel("", params=[for _ in 0..17 => 0.0])
+            match Resolver::new().resolve(&square(10.0).fx(many), Color::black()):
+                .Err(.Invalid(_, _)) => pass
+                _ => panic("expected Invalid")
 
     it("isolates an effect in the scope's own units, grown by its reach"):
         $.with(Shaper=box(MonoShaper {})):
             scene := square(10.0)
-                .fx(Fx::glow(4.0, 0.5))
+                .fx(Fx::blur(4.0))
                 .transform(Affine::scale(2.0, 2.0))
                 .translate(100.0, 0.0)
             program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
@@ -551,8 +588,8 @@ tests:
     it("applies effects in written order: glow then mask is not mask then glow"):
         $.with(Shaper=box(MonoShaper {})):
             wiped := Reveal::wipe(0.5)
-            glow_first := square(10.0).fx(Fx::glow(4.0, 0.5)).reveal(wiped)
-            mask_first := square(10.0).reveal(wiped).fx(Fx::glow(4.0, 0.5))
+            glow_first := square(10.0).fx(Fx::blur(4.0)).reveal(wiped)
+            mask_first := square(10.0).reveal(wiped).fx(Fx::blur(4.0))
             a := Resolver::new().resolve(&glow_first, Color::black()).expect("resolves")
             b := Resolver::new().resolve(&mask_first, Color::black()).expect("resolves")
             assert_equal(a.ops[0], .PushLayer(1.0))

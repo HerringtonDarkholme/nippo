@@ -29,6 +29,7 @@ pub(crate) const BAD_INPUT: i32 = -3;
 pub(crate) const GPU_FAILED: i32 = -4;
 pub(crate) const ENCODER_FAILED: i32 = -5;
 pub(crate) const SHORT: i32 = -6;
+pub(crate) const BAD_KERNEL: i32 = -7;
 
 /// What the three traits share: the fonts the shaper found, by the ids it
 /// gave hd, and the running encoders, by session. Several programs can run

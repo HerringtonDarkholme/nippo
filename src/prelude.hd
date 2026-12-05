@@ -7,12 +7,28 @@ pub use pkg.chart.{BarChart, Column, Table}
 pub use pkg.clip.{Clip, Outside, Placement, Tail, Transition, at, parallel, series}
 pub use pkg.code.{CodeMatching, CodeMorphPlan, CodeStyle, Unmatched, code, prepare_code_morph}
 pub use pkg.geom.{Point, Rect, Size}
-pub use pkg.looks.{Background, Palette, Title}
+pub use pkg.looks.{
+    Background,
+    FilmPreset,
+    Palette,
+    Title,
+    card_flip,
+    film_finish,
+    glow,
+    ink_reveal,
+    light_sweep,
+    liquid_reveal,
+    luma_mask,
+    shadow,
+    tint,
+}
 pub use pkg.motion.{Key, Spring, Track, mix, stagger}
 pub use pkg.node.{
+    Blend,
     Edge,
-    FilmPreset,
     Fx,
+    Kernel,
+    Look,
     Mask,
     Node,
     NumberFormat,

@@ -3,6 +3,10 @@
 ## a film finish, then sharp captions on top.
 
 use pkg.prelude.{
+    ink_reveal,
+    light_sweep,
+    card_flip,
+    film_finish,
     Amount,
     Background,
     CaptionStyle,
@@ -67,8 +71,8 @@ fn scene(p: Props, a: Prepared) -> Node $ Frame:
     card_in := progress(launch, launch + ms(650), ease=.EaseOut)
     background := Background::aurora(Size { width: 1080.0, height: 1920.0 }, .MidnightCyan, 7)
     title := Title::neon(p.headline, 92.0, 880.0, 3, hex("#a5f3fc"))
-        .reveal(Reveal::ink(intro, 11))
-        .fx(Fx::light_sweep(sweep, 0.25))
+        .look(ink_reveal(intro, 11))
+        .look(light_sweep(sweep, 0.25))
         .translate(100.0, 330.0)
         .id("headline")
     card := column(
@@ -87,7 +91,7 @@ fn scene(p: Props, a: Prepared) -> Node $ Frame:
         .pad(52.0)
         .background(hex("#111b38"), radius=36.0)
         .center_in(880.0, 400.0)
-        .fx(Fx::card_flip(card_in, .Left))
+        .look(card_flip(card_in, .Left))
         .translate(100.0, 1000.0)
         .id("promise-card")
     sparks := ParticleEffect::sparks(
@@ -112,7 +116,7 @@ fn scene(p: Props, a: Prepared) -> Node $ Frame:
             card,
         ],
     )
-        .fx(Fx::film_finish(.CleanCinematic, 19))
+        .look(film_finish(.CleanCinematic, 19))
     canvas(
         1080.0,
         1920.0,

@@ -3,6 +3,7 @@
 ## absolute windows. Captions and the title run the whole length.
 
 use pkg.prelude.{
+    glow,
     CaptionStyle,
     Check,
     Clip,
@@ -133,7 +134,7 @@ fn frame_around(title: string, beat: Node, summary: f64) -> Node:
                     beat,
                     text("Stable key → reusable result", size=38.0, color=hex("#a5f3fc"))
                         .opacity(summary)
-                        .fx(Fx::glow(10.0, 0.3)),
+                        .look(glow(10.0, 0.3)),
                 ],
                 gap=72.0,
                 align=.Center,

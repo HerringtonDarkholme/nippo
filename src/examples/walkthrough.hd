@@ -2,6 +2,7 @@
 ## A prepared token morph runs from 3 to 5 s, then the reduction is focused.
 
 use pkg.prelude.{
+    shadow,
     Check,
     CodeMatching,
     CodeMorphPlan,
@@ -64,7 +65,7 @@ fn scene(p: Props, a: Prepared) -> Node $ Frame:
         .pad(40.0)
         .background(hex("#101a2d"), radius=28.0)
         .id("code")
-        .fx(Fx::shadow(Point { x: 0.0, y: 14.0 }, 30.0, hex("#00000080")))
+        .look(shadow(Point { x: 0.0, y: 14.0 }, 30.0, hex("#00000080")))
     label := if now() < sec(5): "Explicit iteration" else: "A single reduction"
     canvas(
         1920.0,

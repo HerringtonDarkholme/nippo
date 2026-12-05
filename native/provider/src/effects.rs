@@ -1,25 +1,35 @@
 //! Image effects. Decoding a frame collects its effect scopes; `run` then
 //! draws them, deepest nesting first: every scope of one depth is packed
-//! into a shared atlas and drawn by one Vello render, then each is blurred
-//! and composited by two compute passes (`effects.wgsl`) into its own
-//! texture, which Vello draws as an image under the scope's transform.
-//! Textures are pooled by size, rounded up to 64 pixels, so a scope that
-//! grows a little from frame to frame reuses its textures.
+//! into a shared atlas and drawn by one Vello render. Each scope then runs
+//! its passes on the GPU: a load from the atlas into premultiplied half
+//! floats, its blurs and kernels in order (ping-ponging between two
+//! textures), and a store into an 8-bit straight-alpha texture that Vello
+//! draws as an image under the scope's transform.
+//!
+//! Kernels are user WGSL (see `kernel.wgsl` for what they may call),
+//! compiled once by `compile` and named by id after that. Textures are
+//! pooled by size, rounded up to 64 pixels, so a scope that grows a little
+//! from frame to frame reuses its textures.
+
+use std::collections::HashMap;
 
 use vello::kurbo::{Affine, Rect};
 use vello::peniko::{Fill, ImageBrush, ImageData};
 use vello::wgpu;
 use vello::{AaConfig, RenderParams, Renderer, Scene};
 
-/// What `pkg.display.encode` writes for an effect: `kind radius strength
-/// ox oy has_tint r g b a`, sizes in pixels.
+/// One pass over a scope, sizes already in pixels.
 #[derive(Clone, Copy)]
-pub struct Effect {
-    pub kind: u32,
-    pub radius: f32,
-    pub strength: f32,
-    pub offset: (f32, f32),
-    pub tint: Option<[f32; 4]>,
+pub enum Pass {
+    Blur(f32),
+    Kernel(usize, [f32; 16]),
+}
+
+/// A scope's facts the passes need: its region in units, and pixels per unit.
+#[derive(Clone, Copy)]
+pub struct Scope {
+    pub region: [f32; 4],
+    pub scale: f32,
 }
 
 /// Rounds a side up to the pool's step.
@@ -27,13 +37,13 @@ pub fn bucket(side: u32) -> u32 {
     side.max(1).div_ceil(64) * 64
 }
 
-/// One scope's own textures: the horizontal pass's output and the result.
+/// One scope's own textures: two to ping-pong between, and the result.
 struct Slot {
     width: u32,
     height: u32,
-    across: wgpu::TextureView,
+    ping: wgpu::TextureView,
+    pong: wgpu::TextureView,
     result: wgpu::TextureView,
-    params: wgpu::Buffer,
     image: ImageData,
     used: bool,
 }
@@ -44,34 +54,41 @@ struct Atlas {
     view: wgpu::TextureView,
 }
 
-/// A scope waiting to be drawn: its depth, its scene in its own pixels,
-/// and the slot its result goes to.
+/// A scope waiting to be drawn.
 struct Pending {
     depth: u32,
     scene: Scene,
     slot: usize,
-    effect: Effect,
+    scope: Scope,
+    passes: Vec<Pass>,
 }
 
 pub struct Effects {
+    load: wgpu::ComputePipeline,
     horizontal: wgpu::ComputePipeline,
     vertical: wgpu::ComputePipeline,
-    layout_h: wgpu::BindGroupLayout,
-    layout_v: wgpu::BindGroupLayout,
+    store: wgpu::ComputePipeline,
+    kernels: Vec<wgpu::ComputePipeline>,
+    by_source: HashMap<String, usize>,
+    /// Bind group layouts: writing half floats, and writing the 8-bit result.
+    layout16: wgpu::BindGroupLayout,
+    layout8: wgpu::BindGroupLayout,
+    pipeline_layout16: wgpu::PipelineLayout,
     slots: Vec<Slot>,
     atlases: Vec<Atlas>,
     pending: Vec<Pending>,
+    /// One record of uniforms per pass of a depth, at `RECORD` steps.
+    uniforms: Option<wgpu::Buffer>,
+    uniform_records: usize,
     /// The longest side a texture may have.
     limit: u32,
 }
 
-/// The uniform: 64 bytes of settings, then the weights.
-const PARAMS: usize = 64 + 4 * MAX_TAPS_PADDED;
+/// The uniform record: 48 bytes of settings, 64 of params, then weights.
+const RECORD: usize = 1024;
 /// Taps on each side, and the center: a radius past about 125 pixels
 /// blurs no further.
 const MAX_TAPS: usize = 191;
-const MAX_TAPS_PADDED: usize = 192;
-
 /// More slots than this, and unused ones are dropped.
 const MAX_SLOTS: usize = 24;
 
@@ -79,20 +96,29 @@ fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None }
 }
 
-fn uniform() -> wgpu::BindingType {
-    wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }
-}
-
-fn sampled() -> wgpu::BindingType {
-    wgpu::BindingType::Texture {
-        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-        view_dimension: wgpu::TextureViewDimension::D2,
-        multisampled: false,
-    }
-}
-
-fn storage(format: wgpu::TextureFormat) -> wgpu::BindingType {
-    wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 }
+fn layout(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("effect pass"),
+        entries: &[
+            entry(
+                0,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(RECORD as u64),
+                },
+            ),
+            entry(
+                1,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            entry(2, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 }),
+        ],
+    })
 }
 
 fn texture(device: &wgpu::Device, label: &str, width: u32, height: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
@@ -110,6 +136,27 @@ fn texture(device: &wgpu::Device, label: &str, width: u32, height: u32, format: 
 
 fn view(t: &wgpu::Texture) -> wgpu::TextureView {
     t.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, entry_point: &str) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry_point),
+        layout: Some(layout),
+        module,
+        entry_point: Some(entry_point),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+/// Runs `build` in a validation scope: its value, or the device's message.
+fn checked<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T, String> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let value = build();
+    match pollster::block_on(scope.pop()) {
+        None => Ok(value),
+        Some(error) => Err(error.to_string()),
+    }
 }
 
 /// Places rectangles in rows no wider than `limit`, tallest first. Returns
@@ -139,52 +186,65 @@ fn pack(sizes: &[(u32, u32)], limit: u32) -> Option<(Vec<(u32, u32)>, u32, u32)>
 }
 
 impl Effects {
-    /// Compiles the passes; `None` if the device rejects them, so a bad
-    /// shader fails the frame instead of aborting the process.
-    pub fn new(device: &wgpu::Device) -> Option<Effects> {
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let effects = Effects::build(device);
-        match pollster::block_on(scope.pop()) {
-            None => Some(effects),
-            Some(error) => {
-                eprintln!("nippo: the effect shaders failed to build: {error}");
-                None
-            }
-        }
+    /// Compiles the built-in passes; the device's message if it rejects them.
+    pub fn new(device: &wgpu::Device) -> Result<Effects, String> {
+        checked(device, || Effects::build(device))
     }
 
     fn build(device: &wgpu::Device) -> Effects {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("effects"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("effects.wgsl").into()),
-        });
-        let layout_h = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("effects across"),
-            entries: &[entry(0, uniform()), entry(1, sampled()), entry(2, storage(wgpu::TextureFormat::Rgba16Float))],
-        });
-        let layout_v = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("effects down"),
-            entries: &[entry(0, uniform()), entry(1, sampled()), entry(2, sampled()), entry(3, storage(wgpu::TextureFormat::Rgba8Unorm))],
-        });
-        let pipeline = |layouts: &[Option<&wgpu::BindGroupLayout>], entry_point: &str| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(entry_point),
-                bind_group_layouts: layouts,
-                immediate_size: 0,
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry_point),
-                layout: Some(&layout),
-                module: &module,
-                entry_point: Some(entry_point),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+        let layout16 = layout(device, wgpu::TextureFormat::Rgba16Float);
+        let layout8 = layout(device, wgpu::TextureFormat::Rgba8Unorm);
+        let pipeline_layout = |l: &wgpu::BindGroupLayout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("effect pass"), bind_group_layouts: &[Some(l)], immediate_size: 0 })
         };
-        let horizontal = pipeline(&[Some(&layout_h)], "horizontal");
-        let vertical = pipeline(&[None, Some(&layout_v)], "vertical");
-        let limit = device.limits().max_texture_dimension_2d.min(8192);
-        Effects { horizontal, vertical, layout_h, layout_v, slots: Vec::new(), atlases: Vec::new(), pending: Vec::new(), limit }
+        let (pipeline_layout16, pipeline_layout8) = (pipeline_layout(&layout16), pipeline_layout(&layout8));
+        let module = |label, source: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
+        };
+        let passes = module("effects", include_str!("effects.wgsl"));
+        let store = module("store", include_str!("store.wgsl"));
+        Effects {
+            load: pipeline(device, &pipeline_layout16, &passes, "load"),
+            horizontal: pipeline(device, &pipeline_layout16, &passes, "horizontal"),
+            vertical: pipeline(device, &pipeline_layout16, &passes, "vertical"),
+            store: pipeline(device, &pipeline_layout8, &store, "store"),
+            kernels: Vec::new(),
+            by_source: HashMap::new(),
+            layout16,
+            layout8,
+            pipeline_layout16,
+            slots: Vec::new(),
+            atlases: Vec::new(),
+            pending: Vec::new(),
+            uniforms: None,
+            uniform_records: 0,
+            limit: device.limits().max_texture_dimension_2d.min(8192),
+        }
+    }
+
+    /// Compiles a user kernel inside `kernel.wgsl`'s frame; its id, or the
+    /// compiler's message.
+    pub fn compile(&mut self, device: &wgpu::Device, wgsl: &str) -> Result<usize, String> {
+        if let Some(&id) = self.by_source.get(wgsl) {
+            return Ok(id);
+        }
+        let source = include_str!("kernel.wgsl").replacen("// ---- kernel ----", wgsl, 1);
+        let layout = &self.pipeline_layout16;
+        let built = checked(device, || {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("kernel"),
+                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+            });
+            pipeline(device, layout, &module, "nippo_main")
+        })?;
+        self.kernels.push(built);
+        let id = self.kernels.len() - 1;
+        self.by_source.insert(wgsl.to_string(), id);
+        Ok(id)
+    }
+
+    pub fn has_kernel(&self, id: usize) -> bool {
+        id < self.kernels.len()
     }
 
     /// Marks every slot free: called at the start of a frame.
@@ -201,44 +261,37 @@ impl Effects {
             renderer.mark_override_image_dirty(&self.slots[i].image);
             return i;
         }
-        if self.slots.len() >= MAX_SLOTS {
-            // Dropping slots renumbers them: only before any scope of this frame holds one.
-            if self.slots.iter().all(|s| !s.used) {
-                for slot in self.slots.drain(..) {
-                    renderer.unregister_texture(slot.image);
-                }
+        // Dropping slots renumbers them: only before any scope of this frame holds one.
+        if self.slots.len() >= MAX_SLOTS && self.slots.iter().all(|s| !s.used) {
+            for slot in self.slots.drain(..) {
+                renderer.unregister_texture(slot.image);
             }
         }
         use wgpu::TextureUsages as U;
-        let across = texture(device, "effect across", width, height, wgpu::TextureFormat::Rgba16Float, U::STORAGE_BINDING | U::TEXTURE_BINDING);
+        let half = |label| view(&texture(device, label, width, height, wgpu::TextureFormat::Rgba16Float, U::STORAGE_BINDING | U::TEXTURE_BINDING));
+        let (ping, pong) = (half("effect ping"), half("effect pong"));
         let result = texture(device, "effect result", width, height, wgpu::TextureFormat::Rgba8Unorm, U::STORAGE_BINDING | U::COPY_SRC);
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("effect params"),
-            size: PARAMS as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let (across, result_view) = (view(&across), view(&result));
+        let result_view = view(&result);
         let image = renderer.register_texture(result);
-        self.slots.push(Slot { width, height, across, result: result_view, params, image, used: true });
+        self.slots.push(Slot { width, height, ping, pong, result: result_view, image, used: true });
         self.slots.len() - 1
     }
 
     /// Takes a scope whose `scene` is in its own pixels, `width` by `height`,
-    /// at nesting `depth`; returns the image its result will be. The result
-    /// is drawn by `run`, before the frame that shows it.
+    /// at nesting `depth`; returns the image its result will be. `run` draws
+    /// it, before the frame that shows it.
     pub fn scope(
         &mut self,
         device: &wgpu::Device,
         renderer: &mut Renderer,
         depth: u32,
         scene: Scene,
-        width: u32,
-        height: u32,
-        effect: Effect,
+        (width, height): (u32, u32),
+        scope: Scope,
+        passes: Vec<Pass>,
     ) -> ImageBrush {
         let slot = self.slot(device, renderer, width.min(self.limit), height.min(self.limit));
-        self.pending.push(Pending { depth, scene, slot, effect });
+        self.pending.push(Pending { depth, scene, slot, scope, passes });
         ImageBrush::new(self.slots[slot].image.clone())
     }
 
@@ -285,6 +338,19 @@ impl Effects {
         Some(())
     }
 
+    fn uniforms(&mut self, device: &wgpu::Device, records: usize) -> wgpu::Buffer {
+        if self.uniform_records < records || self.uniforms.is_none() {
+            self.uniform_records = records.next_power_of_two().max(16);
+            self.uniforms = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("effect uniforms"),
+                size: (self.uniform_records * RECORD) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        self.uniforms.clone().unwrap()
+    }
+
     fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -305,45 +371,72 @@ impl Effects {
         let a = self.atlas(device, width, height);
         let params = RenderParams { base_color: vello::peniko::Color::TRANSPARENT, width, height, antialiasing_method: AaConfig::Area };
         renderer.render_to_texture(device, queue, &scene, &self.atlases[a].view, &params).ok()?;
+
+        // Every pass of every scope: its pipeline, input, output and uniforms.
+        enum Out {
+            Half,
+            Result,
+        }
+        let count: usize = group
+            .iter()
+            .map(|p| 2 + p.passes.iter().map(|pass| if let Pass::Blur(_) = pass { 2 } else { 1 }).sum::<usize>())
+            .sum();
+        let uniforms = self.uniforms(device, count);
+        let mut steps: Vec<(&wgpu::ComputePipeline, &wgpu::TextureView, &wgpu::TextureView, Out, [u8; RECORD], (u32, u32))> = Vec::new();
         let atlas = &self.atlases[a].view;
-        let mut commands = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("effects") });
-        let mut groups = Vec::with_capacity(group.len());
         for (p, &(x, y)) in group.iter().zip(&corners) {
             let slot = &self.slots[p.slot];
-            queue.write_buffer(&slot.params, 0, &params_bytes(slot.width, slot.height, (x, y), p.effect));
-            let bind = |i: u32, resource| wgpu::BindGroupEntry { binding: i, resource };
-            let horizontal = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("effect across"),
-                layout: &self.layout_h,
-                entries: &[
-                    bind(0, slot.params.as_entire_binding()),
-                    bind(1, wgpu::BindingResource::TextureView(atlas)),
-                    bind(2, wgpu::BindingResource::TextureView(&slot.across)),
-                ],
-            });
-            let vertical = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("effect down"),
-                layout: &self.layout_v,
-                entries: &[
-                    bind(0, slot.params.as_entire_binding()),
-                    bind(1, wgpu::BindingResource::TextureView(atlas)),
-                    bind(2, wgpu::BindingResource::TextureView(&slot.across)),
-                    bind(3, wgpu::BindingResource::TextureView(&slot.result)),
-                ],
-            });
-            groups.push((horizontal, vertical, slot.width.div_ceil(16), slot.height.div_ceil(16)));
+            let groups = (slot.width.div_ceil(16), slot.height.div_ceil(16));
+            let record = |taps: usize, origin: (u32, u32), params: [f32; 16], weights: &[f32]| {
+                record(slot.width, slot.height, origin, taps, p.scope, params, weights)
+            };
+            let (mut current, mut spare) = (&slot.ping, &slot.pong);
+            steps.push((&self.load, atlas, current, Out::Half, record(0, (x, y), [0.0; 16], &[]), groups));
+            for pass in &p.passes {
+                match *pass {
+                    Pass::Blur(radius) => {
+                        let (taps, weights) = gaussian(radius);
+                        steps.push((&self.horizontal, current, spare, Out::Half, record(taps, (0, 0), [0.0; 16], &weights), groups));
+                        steps.push((&self.vertical, spare, current, Out::Half, record(taps, (0, 0), [0.0; 16], &weights), groups));
+                    }
+                    Pass::Kernel(id, params) => {
+                        steps.push((self.kernels.get(id)?, current, spare, Out::Half, record(0, (0, 0), params, &[]), groups));
+                        std::mem::swap(&mut current, &mut spare);
+                    }
+                }
+            }
+            steps.push((&self.store, current, &slot.result, Out::Result, record(0, (0, 0), [0.0; 16], &[]), groups));
         }
+        for (i, step) in steps.iter().enumerate() {
+            queue.write_buffer(&uniforms, (i * RECORD) as u64, &step.4);
+        }
+        let binds: Vec<wgpu::BindGroup> = steps
+            .iter()
+            .map(|(_, input, output, out, _, _)| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("effect pass"),
+                    layout: match out {
+                        Out::Half => &self.layout16,
+                        Out::Result => &self.layout8,
+                    },
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &uniforms, offset: 0, size: wgpu::BufferSize::new(RECORD as u64) }),
+                        },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(input) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(output) },
+                    ],
+                })
+            })
+            .collect();
+        let mut commands = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("effects") });
         {
             let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("effects"), timestamp_writes: None });
-            pass.set_pipeline(&self.horizontal);
-            for (horizontal, _, x, y) in &groups {
-                pass.set_bind_group(0, horizontal, &[]);
-                pass.dispatch_workgroups(*x, *y, 1);
-            }
-            pass.set_pipeline(&self.vertical);
-            for (_, vertical, x, y) in &groups {
-                pass.set_bind_group(1, vertical, &[]);
-                pass.dispatch_workgroups(*x, *y, 1);
+            for (i, step) in steps.iter().enumerate() {
+                pass.set_pipeline(step.0);
+                pass.set_bind_group(0, &binds[i], &[(i * RECORD) as u32]);
+                pass.dispatch_workgroups(step.5 .0, step.5 .1, 1);
             }
         }
         queue.submit([commands.finish()]);
@@ -351,36 +444,37 @@ impl Effects {
     }
 }
 
-/// The uniform for one scope: its size, taps, mode, offset, strength,
-/// tint, atlas corner and normalized weights.
-fn params_bytes(width: u32, height: u32, origin: (u32, u32), effect: Effect) -> [u8; PARAMS] {
-    // A radius is about two standard deviations; taps reach three.
-    let taps = if effect.radius <= 0.0 { 0 } else { ((effect.radius * 1.5).ceil() as usize).min(MAX_TAPS) };
+/// Taps and normalized weights for a gaussian of `radius` pixels: a radius
+/// is about two standard deviations, and taps reach three.
+fn gaussian(radius: f32) -> (usize, Vec<f32>) {
+    let taps = if radius <= 0.0 { 0 } else { ((radius * 1.5).ceil() as usize).min(MAX_TAPS) };
     let sigma = (taps as f32 / 3.0).max(0.01);
-    let mut weights = [0f32; MAX_TAPS_PADDED];
-    let mut total = 0.0;
-    for k in 0..=taps {
-        weights[k] = (-((k * k) as f32) / (2.0 * sigma * sigma)).exp();
-        total += if k == 0 { weights[k] } else { 2.0 * weights[k] };
+    let mut weights: Vec<f32> = (0..=taps).map(|k| (-((k * k) as f32) / (2.0 * sigma * sigma)).exp()).collect();
+    let total: f32 = weights[0] + 2.0 * weights[1..].iter().sum::<f32>();
+    for w in weights.iter_mut() {
+        *w /= total;
     }
-    let tint = effect.tint.unwrap_or([0.0; 4]);
-    let mut data = [0u8; PARAMS];
+    (taps, weights)
+}
+
+/// One pass's uniforms, laid out as `Nippo` in the WGSL files.
+fn record(width: u32, height: u32, origin: (u32, u32), taps: usize, scope: Scope, params: [f32; 16], weights: &[f32]) -> [u8; RECORD] {
+    let mut data = [0u8; RECORD];
     let mut put = |at: usize, bytes: [u8; 4]| data[at..at + 4].copy_from_slice(&bytes);
     put(0, width.to_le_bytes());
     put(4, height.to_le_bytes());
-    put(8, (taps as i32).to_le_bytes());
-    put(12, effect.kind.to_le_bytes());
-    put(16, (effect.offset.0.round() as i32).to_le_bytes());
-    put(20, (effect.offset.1.round() as i32).to_le_bytes());
-    put(24, effect.strength.to_le_bytes());
-    put(28, (effect.tint.is_some() as u32).to_le_bytes());
-    for (k, c) in tint.iter().enumerate() {
-        put(32 + 4 * k, c.to_le_bytes());
+    put(8, (origin.0 as i32).to_le_bytes());
+    put(12, (origin.1 as i32).to_le_bytes());
+    put(16, (taps as i32).to_le_bytes());
+    put(20, scope.scale.to_le_bytes());
+    for (k, v) in scope.region.iter().enumerate() {
+        put(32 + 4 * k, v.to_le_bytes());
     }
-    put(48, (origin.0 as i32).to_le_bytes());
-    put(52, (origin.1 as i32).to_le_bytes());
+    for (k, v) in params.iter().enumerate() {
+        put(48 + 4 * k, v.to_le_bytes());
+    }
     for (k, w) in weights.iter().enumerate() {
-        put(64 + 4 * k, (w / total).to_le_bytes());
+        put(112 + 4 * k, w.to_le_bytes());
     }
     data
 }

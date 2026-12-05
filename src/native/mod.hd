@@ -1,10 +1,9 @@
 ## The native capabilities, each its own trait so that tests fake each one.
 ##
 ## A C-ABI library provides them (see `native/provider`). Native code
-## executes; it decides nothing. `Gpu` grows out of the old `Canvas` (one
-## device for Vello and the packaged effect kernels), `Output` out of the
-## old `Encoder` (it writes the granted file itself), and `Media` is new.
-## The provider still implements the old tables; issues #1 and #6 move it.
+## executes; it decides nothing. `Gpu` is one device for Vello, blurs and
+## the pixel kernels programs bring; `Output` writes the granted file
+## itself; `Media` decodes footage (not built yet).
 
 ## Sets text in a font: the one thing hd can't do from font files alone.
 @host
@@ -31,8 +30,13 @@ pub trait Gpu:
     fn flush(&mut self) -> i32
     ## Keeps decoded image bytes; returns its id and writes its size.
     fn image(&mut self, bytes: &List[u8], size: &mut List[f32]) -> i32
-    ## Nanoseconds spent per stage since the last call: render, effects, readback.
+    ## Nanoseconds since the last call: inside draw/repeat/flush, waiting
+    ## for the GPU, waiting for the encoder.
     fn timings(&mut self, out: &mut List[f64]) -> i32
+    ## Compiles a pixel kernel (see `pkg.node.Kernel`) and returns its id.
+    ## On a compile error, returns `BAD_KERNEL` and writes the compiler's
+    ## message into `message` as UTF-8, padded with zeros.
+    fn compile(&mut self, wgsl: string, message: &mut List[u8]) -> i32
 
 ## Decodes footage: probe once, then frames at presentation times.
 @host
@@ -60,6 +64,7 @@ pub let BAD_INPUT: i32 = -3
 pub let GPU_FAILED: i32 = -4
 pub let ENCODER_FAILED: i32 = -5
 pub let SHORT: i32 = -6
+pub let BAD_KERNEL: i32 = -7
 
 ## What a native error code means.
 pub fn describe(code: i32) -> string:
@@ -70,4 +75,5 @@ pub fn describe(code: i32) -> string:
         -4 => "the GPU failed"
         -5 => "the encoder failed"
         -6 => "the buffer was too short"
+        -7 => "a kernel didn't compile"
         _ => "unknown error $code"

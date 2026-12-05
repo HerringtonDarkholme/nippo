@@ -42,6 +42,8 @@ pub enum Node:
     Named(child: *Node, id: Id)
     ## An image operation over `child`'s combined pixels, isolated as needed.
     Effect(child: *Node, fx: Fx)
+    ## `child` as one layer, combined with what's under it by `blend`.
+    Blended(child: *Node, blend: Blend)
     ## `child` shown through `mask`.
     Masked(child: *Node, mask: Mask)
     ## Several samples composited oldest first: echo and motion blur.
@@ -147,22 +149,38 @@ pub struct Focus:
 
 # ---------------------------------------------------------------- image operations
 
-## An image operation. Each declares its bounds growth, alpha handling and
-## cost tier in its documentation; none needs shader code from its user.
+## A core image operation on a scope's pixels. There are two: a gaussian
+## blur, and a pixel kernel in WGSL. Named looks (glow, shadow, film
+## finish, ...) are hd functions over these, in `pkg.looks`; write your own
+## the same way.
 @derive(Eq, Debug)
 pub enum Fx:
-    ## A halo around the source. No color follows the source's own.
-    Glow(radius: f64, strength: f64, color: Color?)
-    ## A soft shadow behind the source.
-    Shadow(offset: Point, radius: f64, color: Color)
+    ## A gaussian blur. `radius` is about two standard deviations, in the
+    ## scope's units; the scope grows by one and a half radii.
     Blur(radius: f64)
-    ## One bright band across the source, respecting its alpha. Identity at 0 and 1.
-    LightSweep(progress: f64, strength: f64, width: f64)
-    ## Invisible at 0, the exact front-facing source at 1. Layout box unchanged.
-    CardFlip(progress: f64, from: Edge)
-    ## Contrast, vignette and grain. Grain changes on a 24 Hz grid.
-    FilmFinish(preset: FilmPreset, time: Time, seed: u64)
+    ## A pixel kernel: WGSL run once for every pixel of the scope.
+    Kernel(kernel: Kernel)
 
+## A pixel kernel. `wgsl` defines `fn kernel(p: vec2<f32>) -> vec4<f32>`,
+## returning the premultiplied color of pixel `p` (pixel centers, from the
+## scope's top left). It may call:
+##
+## - `source(p)`: the scope's pixels, premultiplied, bilinear, transparent outside
+## - `param(i)`: `params[i]`, for `i` below 16
+## - `unit(p)`: `p` in the scope's own units, so shapes match its layout
+##
+## and read `SIZE` (the scope in pixels, `vec2<f32>`), `SCALE` (pixels per
+## unit) and `REGION` (`x y width height` of the scope, in units). `reach`
+## grows the scope on every side, in units, for kernels that draw outside
+## the source. A kernel that fails to compile stops the render with the
+## compiler's message.
+@derive(Eq, Debug)
+pub struct Kernel:
+    pub wgsl: string
+    pub params: List[f64] = []
+    pub reach: f64 = 0.0
+
+## Edges for wipes and directional looks.
 @derive(Eq, Debug)
 pub enum Edge:
     Left
@@ -170,64 +188,53 @@ pub enum Edge:
     Top
     Bottom
 
-@derive(Eq, Debug)
-pub enum FilmPreset:
-    CleanCinematic
-    Analog
-
 impl Fx:
-    pub fn glow(radius: f64, strength: f64, color: Color? = .None) -> Fx:
-        .Glow(radius, strength, color)
-    pub fn shadow(offset: Point, radius: f64, color: Color) -> Fx:
-        .Shadow(offset, radius, color)
     pub fn blur(radius: f64) -> Fx:
         .Blur(radius)
-    pub fn light_sweep(progress: f64, strength: f64, width: f64 = 0.16) -> Fx:
-        .LightSweep(progress, strength, width)
-    pub fn card_flip(progress: f64, from: Edge) -> Fx:
-        .CardFlip(progress, from)
-    ## Grain follows the sample being drawn.
-    pub fn film_finish(preset: FilmPreset, seed: u64) -> Fx $ Frame:
-        .FilmFinish(preset, now(), seed)
+    pub fn kernel(wgsl: string, params: List[f64] = [], reach: f64 = 0.0) -> Fx:
+        .Kernel(Kernel { wgsl, params, reach })
     ## How far the effect's pixels reach past the source's, on each side.
-    ## A radius is about two standard deviations of the blur; the blur
-    ## reaches three, so one and a half radii.
     pub fn reach(&self) -> f64:
         match *self:
-            .Glow(radius, _, _) => radius * 1.5
             .Blur(radius) => radius * 1.5
-            .Shadow(offset, radius, _) => radius * 1.5 + offset.x.abs().max(offset.y.abs())
-            _ => 0.0
-    ## True for the effects the GPU path runs today.
-    pub fn runs(&self) -> bool:
-        match *self:
-            .Glow(_, _, _) => true
-            .Blur(_) => true
-            .Shadow(_, _, _) => true
-            _ => false
+            .Kernel(kernel) => kernel.reach
+
+## How a layer combines with what's under it.
+@derive(Eq, Debug)
+pub enum Blend:
+    Normal
+    Multiply
+    Screen
+    Overlay
+    Darken
+    Lighten
+    ColorDodge
+    ColorBurn
+    HardLight
+    SoftLight
+    Difference
+    ## Adds light: colors sum, capped at white.
+    Add
 
 ## What a mask keeps.
 @derive(Eq, Debug)
 pub enum Mask:
-    ## Another node's alpha, or its luminance.
+    ## Another node's alpha; inverted, its absence.
     Alpha(node: *Node, invert: bool)
-    Luma(node: *Node, invert: bool)
-    ## A procedural reveal: 0 hides everything, 1 shows the exact source.
+    ## A soft-edged wipe across the source: 0 hides it, 1 shows it exactly.
     Reveal(reveal: Reveal)
 
 @derive(Eq, Debug)
 pub enum Reveal:
     Wipe(progress: f64, from: Edge, feather: f64)
-    Ink(progress: f64, seed: u64)
-    Liquid(progress: f64, seed: u64)
 
 impl Reveal:
     pub fn wipe(progress: f64, from: Edge = .Left, feather: f64 = 40.0) -> Reveal:
         .Wipe(progress, from, feather)
-    pub fn ink(progress: f64, seed: u64) -> Reveal:
-        .Ink(progress, seed)
-    pub fn liquid(progress: f64, seed: u64) -> Reveal:
-        .Liquid(progress, seed)
+
+## A reusable treatment: any function from a node to a node. The looks in
+## `pkg.looks` are these; `node.look(look)` applies one in a chain.
+pub type Look = fn(Node) -> Node
 
 # ---------------------------------------------------------------- numbers
 
@@ -375,6 +382,11 @@ impl Node:
         .Masked(box(self), mask)
     pub fn reveal(self, reveal: Reveal) -> Node:
         .Masked(box(self), .Reveal(reveal))
+    pub fn blend(self, blend: Blend) -> Node:
+        .Blended(box(self), blend)
+    ## Applies a look: `text(...).look(glow(24.0, 0.8))`.
+    pub fn look(self, look: Look) -> Node:
+        look(self)
 
     # Semantic operations: these reach text and code through wrappers.
     pub fn reveal_words(
@@ -412,6 +424,11 @@ impl Node:
                 .Invalid(
                     "a word operation came after an image effect, which turned the text into pixels",
                     "apply reveal_words or style_words to the text before .fx",
+                )
+            .Blended(_, _) =>
+                .Invalid(
+                    "a word operation came after a blend, which turned the text into a layer",
+                    "apply reveal_words or style_words to the text before .blend",
                 )
             .Masked(_, _) =>
                 .Invalid(
@@ -460,7 +477,7 @@ tests:
                                 _ => panic("expected text")
                         _ => panic("expected padding")
                 _ => panic("expected a name")
-            glowing := text("hi").fx(Fx::glow(10.0, 0.3)).reveal_words(ms(0), ms(90), ms(240))
+            glowing := text("hi").fx(Fx::blur(10.0)).reveal_words(ms(0), ms(90), ms(240))
             match glowing:
                 .Invalid(_, fix) => assert(fix.contains("before .fx"))
                 _ => panic("expected an invalid node")
