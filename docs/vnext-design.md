@@ -403,6 +403,10 @@ The skeleton in `src/` type-checks these signatures, and `src/examples/` holds t
 - **Effects are library code (2026-12-05).** The core keeps blur, user WGSL kernels, blend modes, alpha masks and isolation. Glow, shadow, light sweep, card flip, film finish, ink and liquid reveals and luminance masks are hd functions in `pkg.looks`. The lab shows all of them plus a kernel written in the example itself.
   - **Passes:** a scope's passes ping-pong between half-float textures. It loads from the atlas (premultiplying), runs its blurs and kernels in order, then stores to the 8-bit straight-alpha texture Vello draws.
   - **Timing:** the same as the built-in version for 0, 1 and 3 effects (331–357, 337–342 and 328–341 fps). The nested case drops from 281–289 to 263–268 fps. `shadow` draws its source twice, so the inner glow's scope runs twice; #10 reuses identical scopes.
+- **Identical scopes reuse one result (#10).**
+  - **Ordering:** scopes are processed by height (leaves first; a scope's height is one more than the tallest scope inside it) instead of nesting depth. Height depends only on a scope's contents, so identical scopes always fall in the same batch.
+  - **Matching:** the decoder fingerprints each scope's encoding without its placement transform. An identical scope later in the frame drops what it queued and draws the first one's result.
+  - **Result:** nested went from 263–268 fps to 317–327 fps, faster than the built-in version's 281–289; 3 effects measured 322–343 fps.
 - **`Time` counts flicks** (1/705,600,000 s) as an `i64`. Every common video and audio rate, NTSC rates included, lands on whole flicks. Boundaries are exact without a general rational type, and times order, add and hash as integers.
 - **No implicit conversion.** hd has no implicit `TextNode → Node`. `text(...)` returns a `Node` with a `Text` variant. `reveal_words`, `style_words` and `focus_source` are `Node` methods that reach text or code through layout and paint wrappers. Past an image operation they give an `Invalid` node, which preflight reports with a fix. This check happens at preflight, not in the type checker.
 - **Echo is a `Clip` method** (`clip.echo(count, spacing, decay, tail)`), not `Fx::echo`. The signature alone shows that echo needs a clip. `clip.fx(effect)` lifts an image effect over every sample.
@@ -514,7 +518,7 @@ The core has five image operations. Everything else is built from them, in `pkg.
 
 A kernel's WGSL defines `fn kernel(p: vec2<f32>) -> vec4<f32>`: the premultiplied color at pixel center `p` of the scope. It may call `source(p)` (the scope's pixels, premultiplied, bilinear, transparent outside), `param(i)` (up to 16 floats from hd) and `unit(p)` (`p` in the scope's own units). It may read `SIZE` (pixels), `SCALE` (pixels per unit) and `REGION` (the scope in units). Names starting with `nippo` are reserved. The renderer compiles each distinct kernel once. A compile error stops the render with the WGSL compiler's message verbatim, so the agent that wrote it can fix it. This interface is versioned: changing it is a breaking change to every project's looks.
 
-A `Look` is `fn(Node) -> Node`. A look that needs two copies of its source (glow, shadow) draws the source twice; reusing identical scopes within a frame is tracked as an optimization (#10).
+A `Look` is `fn(Node) -> Node`. A look that needs two copies of its source (glow, shadow) draws the source twice; identical scopes within a frame share one result (#10), so that costs only the vector drawing.
 
 ### Contracts for the four complete examples
 

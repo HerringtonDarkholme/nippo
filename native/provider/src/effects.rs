@@ -1,6 +1,8 @@
 //! Image effects. Decoding a frame collects its effect scopes; `run` then
-//! draws them, deepest nesting first: every scope of one depth is packed
-//! into a shared atlas and drawn by one Vello render. Each scope then runs
+//! draws them by height, leaves first (a scope's height is one more than
+//! the tallest scope inside it): every scope of one height is packed into
+//! a shared atlas and drawn by one Vello render. Height depends only on a
+//! scope's contents, so identical scopes share it and can share a result. Each scope then runs
 //! its passes on the GPU: a load from the atlas into premultiplied half
 //! floats, its blurs and kernels in order (ping-ponging between two
 //! textures), and a store into an 8-bit straight-alpha texture that Vello
@@ -56,7 +58,7 @@ struct Atlas {
 
 /// A scope waiting to be drawn.
 struct Pending {
-    depth: u32,
+    height: u32,
     scene: Scene,
     slot: usize,
     scope: Scope,
@@ -77,7 +79,7 @@ pub struct Effects {
     slots: Vec<Slot>,
     atlases: Vec<Atlas>,
     pending: Vec<Pending>,
-    /// One record of uniforms per pass of a depth, at `RECORD` steps.
+    /// One record of uniforms per pass of a height, at `RECORD` steps.
     uniforms: Option<wgpu::Buffer>,
     uniform_records: usize,
     /// The longest side a texture may have.
@@ -278,20 +280,20 @@ impl Effects {
     }
 
     /// Takes a scope whose `scene` is in its own pixels, `width` by `height`,
-    /// at nesting `depth`; returns the image its result will be. `run` draws
+    /// of height `level`; returns the image its result will be. `run` draws
     /// it, before the frame that shows it.
     pub fn scope(
         &mut self,
         device: &wgpu::Device,
         renderer: &mut Renderer,
-        depth: u32,
+        level: u32,
         scene: Scene,
         (width, height): (u32, u32),
         scope: Scope,
         passes: Vec<Pass>,
     ) -> ImageBrush {
         let slot = self.slot(device, renderer, width.min(self.limit), height.min(self.limit));
-        self.pending.push(Pending { depth, scene, slot, scope, passes });
+        self.pending.push(Pending { height: level, scene, slot, scope, passes });
         ImageBrush::new(self.slots[slot].image.clone())
     }
 
@@ -308,19 +310,32 @@ impl Effects {
         self.atlases.len() - 1
     }
 
-    /// Draws every pending scope, deepest first, one Vello render per
-    /// depth (more if a depth outgrows one atlas).
+    /// How many scopes are pending: a mark for `discard`.
+    pub fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Drops the scopes queued since `mark`, freeing their slots: a scope
+    /// turned out to repeat one already queued.
+    pub fn discard(&mut self, mark: usize) {
+        for p in self.pending.drain(mark..) {
+            self.slots[p.slot].used = false;
+        }
+    }
+
+    /// Draws every pending scope, lowest height first, one Vello render per
+    /// height (more if a height outgrows one atlas).
     pub fn run(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut Renderer) -> Option<()> {
         let mut pending = std::mem::take(&mut self.pending);
-        pending.sort_by_key(|p| std::cmp::Reverse(p.depth));
+        pending.sort_by_key(|p| p.height);
         let mut start = 0;
         while start < pending.len() {
-            let depth = pending[start].depth;
+            let height = pending[start].height;
             let mut end = start;
-            while end < pending.len() && pending[end].depth == depth {
+            while end < pending.len() && pending[end].height == height {
                 end += 1;
             }
-            // Take as many of this depth as fit in one atlas.
+            // Take as many of this height as fit in one atlas.
             let mut take = end - start;
             let packed = loop {
                 let sizes: Vec<(u32, u32)> = pending[start..start + take].iter().map(|p| (self.slots[p.slot].width, self.slots[p.slot].height)).collect();

@@ -10,7 +10,9 @@
 //! The encoding is `pkg.display.encode`'s: a background `r g b a`, then
 //! operations, each an opcode and its numbers.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
@@ -58,11 +60,13 @@ struct Canvas {
     in_calls: f64,
     /// Effect pipelines and textures, made when a frame first needs them.
     effects: Option<Effects>,
+    /// The last frame's scope table, kept for its allocations.
+    seen: HashMap<u64, Vec<Seen>>,
 }
 
 #[no_mangle]
 pub extern "C" fn canvas_create() -> *mut c_void {
-    instance(Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), in_calls: 0.0, effects: None })
+    instance(Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), in_calls: 0.0, effects: None, seen: HashMap::new() })
 }
 
 #[no_mangle]
@@ -216,11 +220,38 @@ struct Context<'a> {
     effects: &'a mut Option<Effects>,
     shared: &'a Shared,
     images: &'a [ImageBrush],
+    /// This frame's effect scopes, by a hash of what makes them look the
+    /// way they do, so an identical scope reuses the first one's result.
+    seen: HashMap<u64, Vec<Seen>>,
+}
+
+/// A scope already met this frame: where its numbers are, its result, its
+/// height and the pending entry that draws it.
+struct Seen {
+    start: usize,
+    end: usize,
+    image: ImageBrush,
+    height: u32,
+    pending: usize,
+}
+
+/// A scope's identity: its region, scale, passes and contents, but not the
+/// transform it's drawn under. `start` is just past the opcode.
+fn identity<'a>(numbers: &'a [f32], start: usize, end: usize) -> impl Iterator<Item = &'a f32> {
+    numbers[start..start + 5].iter().chain(&numbers[start + 11..end])
+}
+
+fn fingerprint(numbers: &[f32], start: usize, end: usize) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for n in identity(numbers, start, end) {
+        n.to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Builds `scene` from an encoded display program; returns its background.
-/// Effect scopes are collected while decoding and drawn at the end, a
-/// nesting depth at a time, so their passes are queued before the frame.
+/// Effect scopes are collected while decoding and drawn at the end, leaves
+/// first, so their passes are queued before the frame that shows them.
 fn decode(scene: &mut Scene, list: &[f32], full: Rect, context: &mut Context) -> Option<Color> {
     let mut r = Reader { numbers: list, at: 0 };
     let background = r.color()?;
@@ -228,7 +259,8 @@ fn decode(scene: &mut Scene, list: &[f32], full: Rect, context: &mut Context) ->
     if let Some(effects) = context.effects.as_mut() {
         effects.reset();
     }
-    if ops(scene, &mut r, Affine::IDENTITY, full, 0, context)? {
+    context.seen.clear();
+    if ops(scene, &mut r, Affine::IDENTITY, full, context)?.0 {
         return None; // an end of scope with no scope open
     }
     // Draw the scopes the frame collected, before the frame that shows them.
@@ -240,9 +272,10 @@ fn decode(scene: &mut Scene, list: &[f32], full: Rect, context: &mut Context) ->
 }
 
 /// Decodes operations into `scene`, each transform after `base`, until the
-/// list ends (false) or an end-of-scope op (true). `depth` counts the
-/// effect scopes around these operations.
-fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, depth: u32, context: &mut Context) -> Option<bool> {
+/// list ends (false) or an end-of-scope op (true). Also returns the height
+/// of the tallest effect scope met: 0 for one with none inside, -1 for none.
+fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, context: &mut Context) -> Option<(bool, i64)> {
+    let mut tallest: i64 = -1;
     while r.at < r.numbers.len() {
         match r.one()? as u32 {
             1 => {
@@ -289,6 +322,7 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, depth: u32, 
                 scene.push_layer(Fill::NonZero, BlendMode::new(Mix::Normal, compose), 1.0, Affine::IDENTITY, &full);
             }
             10 => {
+                let start = r.at;
                 let region = r.take(4)?;
                 let scale = r.one()? as f64;
                 let transform = r.transform()?;
@@ -314,9 +348,32 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, depth: u32, 
                 let inner = Affine::scale(scale) * Affine::translate((-x, -y));
                 let mut sub = Scene::new();
                 let own = Rect::new(0.0, 0.0, width as f64, height as f64);
-                if !ops(&mut sub, r, inner, own, depth + 1, context)? {
+                let mark = context.effects.as_ref().map_or(0, |e| e.pending());
+                let (ended, inside) = ops(&mut sub, r, inner, own, context)?;
+                if !ended {
                     return None; // the scope never ended
                 }
+                let place = base * transform * Affine::translate((x, y)) * Affine::scale(1.0 / scale);
+                let key = fingerprint(r.numbers, start, r.at);
+                let numbers = r.numbers;
+                let found = context.seen.get(&key).and_then(|list| {
+                    list.iter().find(|o| identity(numbers, o.start, o.end).eq(identity(numbers, start, r.at)))
+                });
+                if let Some(found) = found {
+                    // Drawn already this frame: drop what this copy queued, and reuse.
+                    let (image, h) = (found.image.clone(), found.height);
+                    if let Some(effects) = context.effects.as_mut() {
+                        effects.discard(mark);
+                    }
+                    for list in context.seen.values_mut() {
+                        list.retain(|o| o.pending < mark);
+                    }
+                    scene.draw_image(&image, place);
+                    tallest = tallest.max(h as i64);
+                    continue;
+                }
+                let height_of_scope = (inside + 1) as u32;
+                tallest = tallest.max(height_of_scope as i64);
                 let gpu = &mut *context.gpu;
                 if context.effects.is_none() {
                     *context.effects = Some(Effects::new(&gpu.device).ok()?);
@@ -330,8 +387,9 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, depth: u32, 
                     }
                 }
                 let scope = Scope { region: [region[0], region[1], region[2], region[3]], scale: px };
-                let image = effects.scope(&gpu.device, &mut gpu.renderer, depth, sub, (width, height), scope, passes);
-                let place = base * transform * Affine::translate((x, y)) * Affine::scale(1.0 / scale);
+                let pending = effects.pending();
+                let image = effects.scope(&gpu.device, &mut gpu.renderer, height_of_scope, sub, (width, height), scope, passes);
+                context.seen.entry(key).or_default().push(Seen { start, end: r.at, image: image.clone(), height: height_of_scope, pending });
                 scene.draw_image(&image, place);
             }
             12 => {
@@ -356,11 +414,11 @@ fn ops(scene: &mut Scene, r: &mut Reader, base: Affine, full: Rect, depth: u32, 
                 };
                 scene.push_layer(Fill::NonZero, BlendMode::new(mix, Compose::SrcOver), 1.0, Affine::IDENTITY, &full);
             }
-            11 => return Some(true),
+            11 => return Some((true, tallest)),
             _ => return None,
         }
     }
-    Some(false)
+    Some((false, tallest))
 }
 
 /// Queues one frame of pixels for the writer thread of encoder `session`.
@@ -420,8 +478,11 @@ unsafe fn draw(canvas: &mut Canvas, list: *const f32, list_len: usize) -> i32 {
     let full = Rect::new(0.0, 0.0, target.width as f64, target.height as f64);
     let background = {
         let shared = shared();
-        let mut context = Context { gpu, effects: &mut canvas.effects, shared: &shared, images: &canvas.images };
-        match decode(&mut canvas.scene, floats(list, list_len), full, &mut context) {
+        let seen = std::mem::take(&mut canvas.seen);
+        let mut context = Context { gpu, effects: &mut canvas.effects, shared: &shared, images: &canvas.images, seen };
+        let decoded = decode(&mut canvas.scene, floats(list, list_len), full, &mut context);
+        canvas.seen = std::mem::take(&mut context.seen);
+        match decoded {
             Some(background) => background,
             None => return BAD_INPUT,
         }
