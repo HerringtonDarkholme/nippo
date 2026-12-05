@@ -70,7 +70,7 @@ pub fn preflight(video: &Video) -> List[Finding] $ Shaper:
                 fix: "nothing to change; the video renders in sRGB for now",
             },
         )
-    let mut resolver = Resolver::new()
+    let mut resolver = Resolver::with_pictures(video.pictures())
     for t in key_times(video):
         match inspect(&mut resolver, video, t):
             .Ok(seen) =>
@@ -104,7 +104,7 @@ pub fn preflight(video: &Video) -> List[Finding] $ Shaper:
 pub fn verify(video: &Video) -> (List[Finding], Coverage) $ Shaper:
     let mut findings = preflight(video)
     times := key_times(video)
-    let mut resolver = Resolver::new()
+    let mut resolver = Resolver::with_pictures(video.pictures())
     let mut seen: List[Inspection] = []
     for t in times:
         match inspect(&mut resolver, video, t):
@@ -348,7 +348,7 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ 
 
 ## Each time's program from a fresh resolver, in the order given.
 fn programs(video: &Video, times: &List[Time]) -> List[Program?] $ Shaper:
-    let mut resolver = Resolver::new()
+    let mut resolver = Resolver::with_pictures(video.pictures())
     [for t in times => match resolver.resolve(
         &video.picture.sample(t, .Some(video.rate), video.rate.frames_in(t)),
         video.background,

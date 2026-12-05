@@ -5,12 +5,12 @@
 use std.time.{Clock, Instant, elapsed, monotonic}
 use pkg.check.Finding
 use pkg.display.Program
-use pkg.geom.Affine
+use pkg.geom.{Affine, Size}
 use pkg.native.{BAD_KERNEL, Gpu, Media, Output, Shaper, describe}
 use pkg.node.{Node, canvas, group, rect, text}
 use pkg.plan.{Pipelines, Planner}
 use pkg.shading.{LOAD, STORE, frame, geometry_frame}
-use pkg.resolve.{ResolveError, Resolver}
+use pkg.resolve.{Picture, ResolveError, Resolver}
 use pkg.style.{Color, hex}
 use pkg.time.{Frame, Rate, Span, Time}
 use pkg.video.{Target, Video}
@@ -295,7 +295,17 @@ fn start(
         $.use(Gpu).open(u32(video.target.width), u32(video.target.height), session),
         "open the GPU",
     )?
-    .Ok(Painter { resolver: Resolver::new() })
+    # Still images go to the GPU once; the resolver draws them by id.
+    let mut pictures = video.pictures()
+    for still in video.images:
+        let mut size: List[f32] = [0.0, 0.0]
+        id := $.use(Gpu).image(&still.bytes, &mut size)
+        check(id, "decode image ${still.provenance.source}")?
+        _ := pictures.insert(
+            still.name,
+            Picture { id: u32(id), size: Size { width: f64(size[0]), height: f64(size[1]) } },
+        )
+    .Ok(Painter { resolver: Resolver::with_pictures(pictures) })
 
 fn finish!(
     painter: Painter,
@@ -408,7 +418,7 @@ pub fn sheet!(
 ## the GPU's and the encoder's.
 pub fn build_only(video: &Video) -> Result[(i64, i64), RenderError] $ Shaper + Clock:
     started := monotonic()
-    let mut painter = Painter { resolver: Resolver::new() }
+    let mut painter = Painter { resolver: Resolver::with_pictures(video.pictures()) }
     let floats = 0
     frames := video.rate.frames_in(video.duration)
     for index in 0..frames:

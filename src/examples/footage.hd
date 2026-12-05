@@ -27,16 +27,18 @@ use pkg.footage.{Footage, analyze_footage, prepare_footage}
 use pkg.geom.{Point, rounded_rect}
 use pkg.native.Media
 use pkg.node.stroke
-use pkg.prepare.{AudioAnalysis, Reading}
+use pkg.prepare.{AudioAnalysis, Reading, Still, prepare_image}
 use pkg.style.{Paint, StrokeStyle}
 
 pub struct Prepared:
     pub clip: Footage
     pub sound: AudioAnalysis
+    pub poster: Still
 
 pub fn prepare!() -> Result[Prepared, PrepareError] $ Reading + Media:
     clip := prepare_footage!("assets/footage.mp4")?
-    .Ok(Prepared { clip, sound: analyze_footage!(&clip)? })
+    poster := prepare_image!("assets/poster.jpg", name="poster")?
+    .Ok(Prepared { clip, sound: analyze_footage!(&clip)?, poster })
 
 ## How strongly an onset is still ringing at `t`: 1 on the onset, gone
 ## after 400 ms.
@@ -84,6 +86,9 @@ fn scene(a: Prepared, slow: Clip) -> Node $ Frame:
             framed(slow.show(), 480.0, 270.0, "#67e8f9").translate(1330.0, 598.0),
             text("half speed", size=30.0, weight=600.0, color=hex("#67e8f9"))
                 .translate(1330.0, 890.0),
+            framed(a.poster.node(width=266.0), 266.0, 150.0, "#475569").translate(1330.0, 300.0),
+            text("poster (JPEG)", size=26.0, weight=600.0, color=hex("#94a3b8"))
+                .translate(1330.0, 460.0),
             text("onsets ${a.sound.onsets.len()}", size=30.0, weight=600.0, color=hex("#fbbf24"))
                 .translate(1330.0, 220.0),
         ],
@@ -101,6 +106,7 @@ pub fn video(a: Prepared) -> Video:
     )
         .scene(fn(): scene(a, slow))
         .audio(a.clip.sound().gain_db(-12.0))
+        .images([a.poster])
         .verify(
             [
                 Check::no_missing_glyphs(),

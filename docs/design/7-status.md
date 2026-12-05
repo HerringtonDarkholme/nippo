@@ -4,6 +4,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 ## Built
 
+- Still images: PNG and JPEG prepared with header sizes, registered once per render.
 - Footage: probe once, decode forward per draw slot through ffmpeg, upload into a texture; picture on any clock (retime, slow motion, several times of one file in a frame); sound as an audio clip; onset analysis from the file's sound (`footage`: 213–243 fps with two 960×540 decodes a frame).
 - SVG import in hd: shapes, paths, transforms, `use`, gradients and ids; draw-on by path length; per-part edits by id (`diagram`).
 - Pinned fonts: Inter and JetBrains Mono in `fonts/`, checked by hash and registered with the shaper; renders no longer depend on the machine's fonts.

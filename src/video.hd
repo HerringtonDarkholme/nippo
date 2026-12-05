@@ -1,12 +1,13 @@
 ## A video: what to deliver (target, rate, duration, color, audio) and what
 ## to show (one scene clip), with the checks it promises to pass.
 
-use pkg.geom.Rect
+use pkg.geom.{Rect, Size}
 use pkg.style.Color
 use pkg.clip.Clip
 use pkg.code.CodeMorphPlan
 use pkg.node.Node
-use pkg.prepare.{AudioClip, FontSet, PrepareError, Preparing}
+use pkg.prepare.{AudioClip, FontSet, PrepareError, Preparing, Still}
+use pkg.resolve.Picture
 use pkg.time.{Frame, Rate, Time}
 
 ## Output size and the area content should stay inside.
@@ -126,6 +127,8 @@ pub struct Video:
     pub fonts: FontSet
     pub picture: Clip
     pub audio: List[AudioClip] = []
+    ## The still images its picture draws by name.
+    pub images: List[Still] = []
     pub markers: List[Marker] = []
     pub color: ColorPipeline = .SrgbDirect
     pub checks: List[Check] = []
@@ -152,6 +155,17 @@ impl Video:
     ## The picture as a composed clip; the video's duration must cover it.
     pub fn picture(self, clip: Clip) -> Video:
         Video { ...self, picture: clip }
+    pub fn images(self, images: List[Still]) -> Video:
+        Video { ...self, images: [self.images..., images...] }
+    ## Its images by name with their sizes, for layout without a GPU.
+    pub fn pictures(&self) -> Map[string, Picture]:
+        let mut out: Map[string, Picture] = {}
+        for still in self.images:
+            _ := out.insert(
+                still.name,
+                Picture { id: 0, size: Size { width: still.width, height: still.height } },
+            )
+        out
     pub fn audio(self, track: AudioClip) -> Video:
         Video { ...self, audio: [self.audio..., track] }
     pub fn markers(self, markers: List[Marker]) -> Video:
