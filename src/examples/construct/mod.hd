@@ -51,7 +51,7 @@ pub struct Prepared:
 pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
     .Ok(
         Prepared {
-            score: score.prepare!()?,
+            score: score.score(),
             intro: intro.prepare!()?,
             pipeline: pipeline.prepare!()?,
             words: words.prepare!()?,
