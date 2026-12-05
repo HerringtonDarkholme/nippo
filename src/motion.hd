@@ -16,11 +16,16 @@ impl Lerp for f64:
 
 impl Lerp for Point:
     fn lerp(&self, to: &Point, t: f64) -> Point:
-        panic("todo")
+        Point { x: self.x + (to.x - self.x) * t, y: self.y + (to.y - self.y) * t }
 
 impl Lerp for Color:
     fn lerp(&self, to: &Color, t: f64) -> Color:
-        panic("todo")
+        Color {
+            r: self.r + (to.r - self.r) * t,
+            g: self.g + (to.g - self.g) * t,
+            b: self.b + (to.b - self.b) * t,
+            a: self.a + (to.a - self.a) * t,
+        }
 
 ## `from` blended toward `to` by `t`.
 pub fn mix[T < Lerp](from: T, to: T, t: f64) -> T:
@@ -48,13 +53,48 @@ pub struct Track[T]:
     pub after: Extrapolate = .Hold
 
 impl[T < Lerp] Track[T]:
+    ## `keys` in time order; a track needs at least one.
     pub fn new(keys: List[Key[T]]) -> Track[T]:
+        if keys.is_empty() || !in_order(&keys):
+            panic("a track needs at least one key, in time order")
         Track { keys }
     pub fn sample(&self, t: Time) -> T:
-        panic("todo")
+        first := self.keys[0].at
+        last := self.end()
+        span := (last - first).seconds()
+        let local = t
+        if span > 0.0 && (t < first || t > last):
+            mode := if t < first: self.before else: self.after
+            offset := (t - first).seconds()
+            cycles := (offset / span).floor()
+            within := offset - cycles * span
+            local = match mode:
+                .Hold => t
+                .Loop => first + Time::from_seconds(within)
+                .PingPong =>
+                    if i64(cycles) % 2 == 0:
+                        first + Time::from_seconds(within)
+                    else:
+                        last - Time::from_seconds(within)
+        if local <= first:
+            return self.keys[0].value
+        for i in 0..(self.keys.len() - 1):
+            a := &self.keys[i]
+            b := &self.keys[i + 1]
+            if local < b.at:
+                length := (b.at - a.at).seconds()
+                u := if length > 0.0: (local - a.at).seconds() / length else: 1.0
+                return a.value.lerp(&b.value, a.ease.apply(u))
+        self.keys[self.keys.len() - 1].value
     ## The time the last key is reached.
     pub fn end(&self) -> Time:
-        panic("todo")
+        self.keys[self.keys.len() - 1].at
+
+fn in_order[T](keys: &List[Key[T]]) -> bool:
+    for i in 1..keys.len():
+        if keys[i].at < keys[i - 1].at:
+            return false
+    true
 
 ## An analytical spring from 0 to 1. It has no exact physical end, so it
 ## settles by `settle`: when it stays within `tolerance` of 1.
@@ -68,10 +108,29 @@ pub struct Spring:
 impl Spring:
     ## The spring's value `elapsed` after it starts.
     pub fn at(&self, elapsed: Time) -> f64:
-        panic("todo")
-    ## When it settles within its tolerance.
+        t := elapsed.seconds()
+        if t <= 0.0:
+            return 0.0
+        w := (self.stiffness / self.mass).sqrt()
+        zeta := self.damping / (2.0 * (self.stiffness * self.mass).sqrt())
+        if zeta < 1.0:
+            wd := w * (1.0 - zeta * zeta).sqrt()
+            1.0 - (-zeta * w * t).exp() * ((wd * t).cos() + zeta * w / wd * (wd * t).sin())
+        else if zeta == 1.0:
+            1.0 - (-w * t).exp() * (1.0 + w * t)
+        else:
+            root := (zeta * zeta - 1.0).sqrt()
+            r1 := -w * (zeta - root)
+            r2 := -w * (zeta + root)
+            1.0 + (r2 * (r1 * t).exp() - r1 * (r2 * t).exp()) / (r1 - r2)
+    ## When it settles within its tolerance: the last moment, to the
+    ## millisecond, that it was further away.
     pub fn settle(&self) -> Time:
-        panic("todo")
+        let last_out = 0
+        for ms in 1..20000:
+            if (self.at(Time::from_seconds(f64(ms) / 1000.0)) - 1.0).abs() > self.tolerance:
+                last_out = ms
+        Time::from_seconds(f64(last_out + 1) / 1000.0)
 
 ## Element `index`'s start when each starts `step` after the one before.
 pub fn stagger(start: Time, step: Time, index: i64) -> Time:
@@ -81,3 +140,21 @@ pub fn stagger(start: Time, step: Time, index: i64) -> Time:
 pub fn stagger_end(start: Time, step: Time, count: i64, each: Time) -> Time:
     let gaps: i64 = if count > 0: count - 1 else: 0
     start + step * gaps + each
+
+tests:
+    use pkg.time.{ms, sec}
+
+    it("samples a track between keys, holding and looping outside"):
+        track := Track::new([Key { at: sec(1), value: 10.0 }, Key { at: sec(2), value: 20.0 }])
+        assert_equal(track.sample(ms(1500)), 15.0)
+        assert_equal(track.sample(ms(0)), 10.0)
+        assert_equal(track.sample(sec(3)), 20.0)
+        looped := Track { ...track, after: .Loop }
+        assert_equal(looped.sample(ms(2500)), 15.0)
+
+    it("starts a spring at 0 and settles it near 1"):
+        spring := Spring {}
+        assert_equal(spring.at(Time::zero()), 0.0)
+        end := spring.settle()
+        assert((spring.at(end) - 1.0).abs() <= spring.tolerance)
+        assert(end < sec(2))

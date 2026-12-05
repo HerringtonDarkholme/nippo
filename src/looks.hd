@@ -7,7 +7,7 @@
 use pkg.geom.{Point, Size}
 use pkg.style.Color
 use pkg.clip.Transition
-use pkg.node.{Edge, Look, Node, group, shader}
+use pkg.node.{Edge, Look, Node, canvas, column, group, rect, row, shader, text}
 use pkg.time.{Frame, Time, now}
 
 # ---------------------------------------------------------------- shared WGSL
@@ -313,12 +313,60 @@ pub enum Palette:
 pub struct Background:
     pass
 
+## Slow color fields over a base: three soft blobs drifting on their own
+## orbits, and a faint curtain of light. `param(0)` is time in seconds,
+## `param(1)` the seed, then three colors and the base (rgb each).
+pub let AURORA: string = """
+fn field(u: vec2<f32>, aspect: f32, center: vec2<f32>, radius: f32) -> f32 {
+    let d = (u - center) * vec2<f32>(aspect, 1.0);
+    return exp(-dot(d, d) / (radius * radius));
+}
+
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let u = (unit(p) - REGION.xy) / REGION.zw;
+    let aspect = REGION.z / REGION.w;
+    let t = param(0);
+    let s = param(1);
+    var color = vec3<f32>(param(11), param(12), param(13));
+    for (var k = 0; k < 3; k++) {
+        let f = f32(k);
+        let center = vec2<f32>(
+            0.5 + 0.38 * sin(t * (0.11 + 0.04 * f) + s + f * 2.1),
+            0.5 + 0.40 * cos(t * (0.09 + 0.03 * f) + s * 1.3 + f * 1.7),
+        );
+        let tint = vec3<f32>(param(2 + k * 3), param(3 + k * 3), param(4 + k * 3));
+        color = mix(color, tint, 0.85 * field(u, aspect, center, 0.42));
+    }
+    let wave = sin(u.x * 5.0 + t * 0.35 + 2.0 * sin(u.y * 2.5 + t * 0.21 + s));
+    let curtain = smoothstep(0.55, 1.0, wave) * smoothstep(1.0, 0.2, u.y) * 0.18;
+    color += vec3<f32>(param(2), param(3), param(4)) * curtain;
+    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+"""
+
+fn palette_colors(palette: Palette) -> List[f64]:
+    match palette:
+        .MidnightCyan => [0.05, 0.55, 0.7, 0.22, 0.18, 0.62, 0.02, 0.32, 0.5, 0.02, 0.035, 0.11]
+        .Ember => [0.85, 0.3, 0.08, 0.6, 0.08, 0.2, 0.95, 0.55, 0.1, 0.08, 0.02, 0.03]
+        .Paper => [0.96, 0.9, 0.8, 0.85, 0.9, 0.95, 0.92, 0.82, 0.9, 0.98, 0.97, 0.94]
+
 impl Background:
     ## Opaque, slowly moving color fields covering `size`; a direct function of time.
     pub fn aurora(size: Size, palette: Palette, seed: u64) -> Node $ Frame:
-        panic("todo")
+        params := [now().seconds(), f64(seed % 997) * 0.37, palette_colors(palette)...]
+        shader(AURORA, [], params=params, extent=.Fixed(size.width, size.height))
+    ## Thin lines every `spacing` units across `size`.
     pub fn grid(size: Size, color: Color, spacing: f64 = 64.0) -> Node:
-        panic("todo")
+        let mut lines: List[Node] = []
+        let x = 0.0
+        while x <= size.width:
+            lines.push(rect(x - 0.5, 0.0, 1.0, size.height, color))
+            x += spacing
+        let y = 0.0
+        while y <= size.height:
+            lines.push(rect(0.0, y - 0.5, size.width, 1.0, color))
+            y += spacing
+        canvas(size.width, size.height, lines)
 
 pub struct Title:
     pass
@@ -327,7 +375,38 @@ impl Title:
     ## Bold text with a bounded neon glow. More than `max_lines` is a
     ## preflight error. Returns pixels: word motion goes before this.
     pub fn neon(content: string, size: f64, max_width: f64, max_lines: usize, color: Color) -> Node:
-        panic("todo")
+        core := Color {
+            r: 0.75 + 0.25 * color.r,
+            g: 0.75 + 0.25 * color.g,
+            b: 0.75 + 0.25 * color.b,
+        }
+        text(content, size=size, weight=800.0, color=core, max_width=max_width, max_lines=max_lines)
+            .look(glow(size * 0.16, strength=0.9, color=.Some(color)))
+            .look(glow(size * 0.45, strength=0.45, color=.Some(color)))
     ## A name and a role, sliding in from the left and holding.
     pub fn lower_third(name: string, role: string, start: Time, accent: Color) -> Node $ Frame:
-        panic("todo")
+        t := (now() - start).seconds()
+        u := ease_out(t / 0.6)
+        w := ease_out((t - 0.15) / 0.5)
+        if t < 0.0:
+            return group([])
+        row(
+            [
+                rect(0.0, 0.0, 8.0, 96.0, accent, radius=4.0),
+                column(
+                    [
+                        text(name, size=44.0, weight=700.0, color=Color::white()),
+                        text(role, size=28.0, color=Color { r: 0.8, g: 0.84, b: 0.9 }).opacity(w),
+                    ],
+                    gap=6.0,
+                ),
+            ],
+            gap=22.0,
+            align=.Center,
+        )
+            .translate(-60.0 * (1.0 - u), 0.0)
+            .opacity(u)
+
+fn ease_out(u: f64) -> f64:
+    v := if u < 0.0: 0.0 else if u > 1.0: 1.0 else: u
+    1.0 - (1.0 - v) * (1.0 - v) * (1.0 - v)

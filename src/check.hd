@@ -4,6 +4,7 @@
 
 use pkg.geom.Rect
 use pkg.native.Shaper
+use pkg.display.Program
 use pkg.resolve.{Inspection, Placed, Resolver}
 use pkg.time.Time
 use pkg.video.{Check, Video}
@@ -56,6 +57,17 @@ pub fn preflight(video: &Video) -> List[Finding] $ Shaper:
                 expected: "the picture to fit the video's ${video.duration.seconds()} s",
                 actual: "${video.picture.duration.seconds()} s of picture",
                 fix: "lengthen the video or trim the clip; the end is cut off",
+            },
+        )
+    if video.color == .LinearToSdr:
+        findings.push(
+            Finding {
+                severity: .Warning,
+                check: "color pipeline",
+                time: .None,
+                expected: "a linear working space converted to SDR",
+                actual: "rendering uses sRGB-encoded values; the linear pipeline isn't built",
+                fix: "nothing to change; the video renders in sRGB for now",
             },
         )
     let mut resolver = Resolver::new()
@@ -126,7 +138,7 @@ fn inspect(resolver: &mut Resolver, video: &Video, t: Time) -> Result[Inspection
         .Ok(found) => .Ok(found)
         .Err(error) => .Err("$error")
 
-fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding]:
+fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ Shaper:
     let mut out: List[Finding] = []
     canvas := Rect { width: video.target.width, height: video.target.height }
     match check:
@@ -290,6 +302,23 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding]:
                             },
                         )
                     .None => pass
+        .SameResultForShuffledFrames =>
+            times := [for s in seen => s.time]
+            forward := programs(video, &times)
+            backward := programs(video, &[for i in 0..times.len() => times[times.len() - 1 - i]])
+            for i in 0..times.len():
+                if forward[i] != backward[times.len() - 1 - i]:
+                    out.push(
+                        Finding {
+                            severity: .Error,
+                            check: "same result for shuffled frames",
+                            time: .Some(times[i]),
+                            expected: "the same frame whatever was drawn before it",
+                            actual: "a different frame when drawn in another order",
+                            fix: "derive the frame from time alone: no state kept between samples",
+                        },
+                    )
+                    break
         .MorphEndpointsEqualSources(plan) =>
             if !plan.endpoints_match():
                 out.push(
@@ -315,18 +344,17 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding]:
                         fix: "check the morph looks right, or rename one of the repeated tokens",
                     },
                 )
-        other =>
-            out.push(
-                Finding {
-                    severity: .Warning,
-                    check: debug(other),
-                    time: .None,
-                    expected: "this check to run",
-                    actual: "it isn't implemented yet",
-                    fix: "nothing to change in the video; the check is skipped",
-                },
-            )
     out
+
+## Each time's program from a fresh resolver, in the order given.
+fn programs(video: &Video, times: &List[Time]) -> List[Program?] $ Shaper:
+    let mut resolver = Resolver::new()
+    [for t in times => match resolver.resolve(
+        &video.picture.sample(t, .Some(video.rate), video.rate.frames_in(t)),
+        video.background,
+    ):
+        .Ok(p) => .Some(p)
+        .Err(_) => .None]
 
 ## Whether any WAV track is loud around `t`: speech, for caption checks.
 fn speaking(video: &Video, t: Time) -> bool:
