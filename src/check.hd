@@ -147,7 +147,13 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ 
                     break
         .TextInsideCanvas => out.extend(texts_inside(seen, canvas, "text inside canvas"))
         .TextInsideSafeArea =>
-            out.extend(texts_inside(seen, video.target.safe(), "text inside safe area"))
+            # Mid-transition, text moves out of frame by design; legibility
+            # is judged on settled samples.
+            spans := video.picture.transition_spans()
+            settled := [for s in seen if !spans.iter()
+                .any(fn(span): s.time > span.start && s.time < span.end) =>
+            s]
+            out.extend(texts_inside(&settled, video.target.safe(), "text inside safe area"))
         .NoOverlap(a, b) =>
             for s in seen:
                 match (s.named.get(a), s.named.get(b)):

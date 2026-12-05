@@ -4,6 +4,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 ## Built
 
+- Milestone 2 showcase (`kinetic`): a recipe wall springing in by distance from the center, a whip pan, a comet with `Clip.trail` under a glow, cards with per-clip motion blur behind a sharp title, a page curl to a glass end card (150–155 fps). `text_inside_safe_area` skips samples inside transition overlaps (`Clip.transition_spans`); text leaves the frame there by design.
 - Quality and cost: `effect_scale` and `--draft` draw effects at reduced resolution (`social` 167 → about 205 fps); the `costs` project measures every recipe over one frame (chapter 4's table). `smear` became a two-pass box, which took the whip pan from 88 to 155–194 fps.
 - Glass, patterns and audio-reactive drivers (`surfaces`: glass over an aurora, a ring stepping on onsets, a seeded scatter rippling in, beads along a path, a level meter; 110–146 fps). Scope regions honor clips.
 - Transitions (`transitions`): whip pan over a directional `smear`, film burn, prism split and page curl, each a `Transition.With` in `pkg.transitions` (202 fps over the lab).
@@ -26,7 +27,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 
 - The integration gate (`gate`): chapter 1's `headline` and chapter 3's `emphasized_headline`, reused with other props and clocks, retimed by a speed ramp and echoed, glow and mask in both orders, a particle assembly from the title's fill, a film finish under captions that stay sharp. Shuffled-order sampling gives identical programs.
 
-All fifteen projects render and pass their checks.
+All seventeen projects render and pass their checks.
 
 ## In progress
 

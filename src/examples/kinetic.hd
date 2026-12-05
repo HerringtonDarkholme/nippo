@@ -1,0 +1,183 @@
+## Kinetic (milestone 2 showcase): a wall of recipe cards springs in from
+## the center, a whip pan carries the eye to a comet with a trail while
+## cards fly past motion-blurred and the title stays sharp, and a page
+## curl lifts away to a glass end card over an aurora. Every move is a
+## library recipe: patterns, springs, trails, per-clip motion blur,
+## transitions and glass.
+
+use pkg.prelude.{
+    Check,
+    Clip,
+    Color,
+    FontSet,
+    Frame,
+    Node,
+    Rate,
+    Spring,
+    Target,
+    Video,
+    at,
+    canvas,
+    circle,
+    hex,
+    ms,
+    now,
+    parallel,
+    rect,
+    sec,
+    text,
+}
+use pkg.geom.{Outline, Point, Size, rounded_rect}
+use pkg.looks.{Background, glow}
+use pkg.node.group
+use pkg.patterns.{grid, spread}
+use pkg.surface.glass
+use pkg.time.Time
+use pkg.transitions.{page_curl, whip_pan}
+
+let NAMES: List[string] = [
+    "glow",
+    "glass",
+    "prism",
+    "whip pan",
+    "film burn",
+    "page curl",
+    "ink reveal",
+    "liquid",
+    "light sweep",
+    "card flip",
+    "trails",
+    "motion blur",
+    "particles",
+    "sparks",
+    "film finish",
+    "aurora",
+    "text morph",
+    "math",
+]
+
+let INK: string = "#020617"
+
+fn card(i: usize, delay: f64, t: f64) -> Node:
+    grow := Spring { stiffness: 220.0, damping: 18.0 }.at(Time::from_seconds(t - delay))
+    hue := ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24", "#fb923c"][i % 6]
+    group(
+        [
+            rect(0.0, 0.0, 240.0, 130.0, hex("#0f172a"), radius=22.0),
+            rect(0.0, 0.0, 240.0, 8.0, hex(hue), radius=4.0),
+            text(NAMES[i], size=30.0, weight=650.0, color=Color::white()).translate(22.0, 62.0),
+        ],
+    )
+        .scale(grow.max(0.0), about=.Some(Point { x: 120.0, y: 65.0 }))
+        .opacity((grow * 1.5).min(1.0).max(0.0))
+
+fn wall() -> Node $ Frame:
+    t := now().seconds()
+    centers := [for i in 0..18 => Point {
+        x: f64(i % 6) * 270.0 + 120.0,
+        y: f64(i / 6) * 160.0 + 65.0,
+    }]
+    delays := spread(&centers, Point { x: 795.0, y: 225.0 })
+    canvas(
+        1920.0,
+        1080.0,
+        [
+            rect(0.0, 0.0, 1920.0, 1080.0, hex(INK)),
+            text("Eighteen recipes, one primitive", size=64.0, weight=800.0, color=Color::white())
+                .center_in(1920.0, 120.0)
+                .translate(0.0, 150.0),
+            grid(18, 6, 270.0, 160.0, fn(i): card(i, 0.15 + delays[i] * 0.7, t))
+                .translate(165.0, 380.0)
+        ]
+    )
+
+fn path() -> Outline:
+    Outline {}.move_to(160.0, 860.0).cubic_to(620.0, 980.0, 900.0, 160.0, 1760.0, 300.0)
+
+fn comet() -> Node $ Frame:
+    u := (now().seconds() / 2.4).min(1.0)
+    eased := u * u * (3.0 - 2.0 * u)
+    let (p, _) = path().point_at(eased)
+    group([circle(p.x, p.y, 16.0, hex("#fde68a")), circle(p.x, p.y, 7.0, Color::white())])
+
+fn flyers() -> Node $ Frame:
+    t := now().seconds()
+    group(
+        [for k in 0..3 => rect(
+            -300.0 + (t - 0.6 - f64(k) * 0.18) * 2600.0,
+            640.0 + f64(k) * 70.0,
+            220.0,
+            44.0,
+            hex(["#38bdf8", "#a78bfa", "#f472b6"][k]).fade(0.85),
+            radius=22.0,
+        )],
+    )
+
+fn backdrop() -> Node $ Frame:
+    canvas(
+        1920.0,
+        1080.0,
+        [
+            rect(0.0, 0.0, 1920.0, 1080.0, hex("#0b1020")),
+            text("Trails and motion blur, per clip", size=64.0, weight=800.0, color=Color::white())
+                .translate(160.0, 150.0),
+            text(
+                "the title stays sharp; only what moves streaks",
+                size=34.0,
+                color=Color::white().fade(0.75),
+            )
+                .translate(162.0, 240.0),
+        ],
+    )
+
+fn flight() -> Clip:
+    length := ms(3000)
+    parallel(
+        [
+            at(Time::zero(), Clip::from_view(length, backdrop)),
+            at(
+                Time::zero(),
+                Clip::from_view(length, comet).trail(ms(260), samples=14).look(glow(14.0, 0.9)),
+            ),
+            at(Time::zero(), Clip::from_view(length, flyers).motion_blur(0.5, 8)),
+        ],
+    )
+
+fn ending() -> Node $ Frame:
+    back := Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 11)
+    panel := rounded_rect(460.0, 330.0, 1000.0, 420.0, 48.0)
+    canvas(
+        1920.0,
+        1080.0,
+        [
+            back,
+            glass(back, panel, frost=28.0, refraction=22.0),
+            text("nippo", size=150.0, weight=850.0, color=Color::white())
+                .center_in(1920.0, 200.0)
+                .translate(0.0, 380.0),
+            text("a motion library in hd", size=44.0, weight=500.0, color=Color::white().fade(0.85))
+                .center_in(1920.0, 60.0)
+                .translate(0.0, 600.0),
+        ],
+    )
+
+pub fn video() -> Video:
+    opening := Clip::from_view(ms(2600), wall)
+    closing := Clip::from_view(ms(2400), ending)
+    show := opening.then(flight(), overlap=ms(500), transition=whip_pan())
+        .then(closing, overlap=ms(900), transition=page_curl(radius=110.0))
+    Video::new(
+        Target::landscape_1080p(),
+        Rate::new(30, 1),
+        show.duration,
+        hex(INK),
+        FontSet::bundled(),
+    )
+        .picture(show)
+        .verify(
+            [
+                Check::no_missing_glyphs(),
+                Check::text_inside_safe_area(),
+                Check::same_result_for_shuffled_frames(),
+            ],
+        )

@@ -209,6 +209,14 @@ impl Clip:
             .Preserve => Time::zero()
             .Include => spacing * i64(count)
         Clip { duration: self.duration + extra, tree: .Echo(box(self), count, spacing, decay) }
+    ## A trail `length` long behind whatever moves: `samples` earlier
+    ## samples, evenly spaced, fading to 5% at the oldest. An echo with its
+    ## spacing and decay chosen for a continuous streak; costs `samples`
+    ## extra draws of the clip.
+    pub fn trail(self, length: Time, samples: usize = 12, tail: Tail = .Preserve) -> Clip:
+        n := if samples == 0: 1 else: samples
+        spacing := Time { flicks: length.flicks / i64(n) }
+        self.echo(n, spacing, 0.05 ** (1.0 / f64(n)), tail)
     ## Motion blur over `shutter` of a frame (0.5 is a 180° shutter).
     pub fn motion_blur(self, shutter: f64 = 0.5, samples: usize = 8) -> Clip:
         Clip { duration: self.duration, tree: .Blur(box(self), shutter, samples) }
@@ -222,6 +230,30 @@ impl Clip:
         transition: Transition = .Cut,
     ) -> Clip:
         series([self, next], overlap=overlap, transition=transition)
+
+    ## Where transitions run, on this clip's clock: from each entering
+    ## child's start through its overlap. Retimed clips keep their spans
+    ## to themselves, since their clock isn't this one.
+    pub fn transition_spans(&self) -> List[Span]:
+        let mut out: List[Span] = []
+        self.collect_spans(Time::zero(), &mut out)
+        out
+
+    fn collect_spans(&self, offset: Time, out: &mut List[Span]) -> void:
+        match self.tree:
+            .Placed(children) =>
+                for child in children:
+                    start := offset + child.start
+                    entering := match child.enter:
+                        .Cut => false
+                        _ => child.overlap.flicks > 0
+                    if entering:
+                        out.push(Span { start, end: start + child.overlap })
+                    child.clip.collect_spans(start, out)
+            .Lifted(clip, _) => clip.collect_spans(offset, out)
+            .Echo(clip, _, _, _) => clip.collect_spans(offset, out)
+            .Blur(clip, _, _) => clip.collect_spans(offset, out)
+            _ => pass
 
     ## The clip's structure, for checks and reports.
     pub fn describe(&self) -> string:
@@ -316,3 +348,13 @@ tests:
         held := Clip::from_view(sec(1), stamp).hold(sec(2))
         assert_equal(held.duration, sec(3))
         assert_equal(stamps(held.sample(sec(2), .None, 0)), [f64((sec(1).flicks - 1) / 1000000)])
+
+    it("knows where transitions run, nested ones included"):
+        still := fn() -> Node $ Frame: Node.Empty
+        a := Clip::from_view(sec(2), still)
+        inner := series([a, a], overlap=ms(500), transition=.Fade)
+        outer := series([a, inner], overlap=ms(300), transition=.Fade)
+        assert_equal(
+            outer.transition_spans(),
+            [Span { start: ms(1700), end: ms(2000) }, Span { start: ms(3200), end: ms(3700) }],
+        )

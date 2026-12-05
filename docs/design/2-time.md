@@ -41,6 +41,8 @@ Motion blur samples its input scope over that scope's shutter interval. `blur(tr
 
 Echo is `clip.echo(count, spacing, decay, tail)`: `count` delayed copies in addition to the current image. Copy `k` samples `t − k×spacing` with weight `decay^k`, composited source-over from oldest to newest with the current image on top. Out-of-range samples are transparent. Duration is preserved by default; `tail=.Include` adds `count × spacing`. Repeated translucent edges need not equal the source, so an exact final hold belongs outside the echo.
 
+A trail is `clip.trail(length, samples=12, tail)`: an echo of `samples` copies spaced `length / samples` apart, with a decay that leaves the oldest at 5%. Apply a glow or blur over the trail clip, not to each copy.
+
 ## Duration, holds and transitions
 
 Extending a lower third should ordinarily extend its hold rather than stretch the entrance. Word stagger contributes to natural completion time. Prepared declarations can report this exactly; arbitrary callbacks receive sampled checks unless they declare timing expectations.
