@@ -147,12 +147,18 @@ A liquid neon reveal composes shaped words, staggered progress, an organic mask,
 
 A glass panel takes an explicit same-time background value and region. Reuse the same backdrop branch in the scene, then composite the panel label afterward to keep it sharp. Reject cycles; never read whichever pixels happened to be drawn earlier. The supplied prism/page-curl examples are references for these kinds of treatments. [Prism demo source](https://github.com/GoogleChromeLabs/css-web-ui-demos/blob/main/html-in-canvas/public/demos/fluid-prism-text.html), [deformation source](https://github.com/GoogleChromeLabs/css-web-ui-demos/blob/main/html-in-canvas/public/js/webgl-deformable-page.js).
 
-Depth is introduced as bounded shot capability: `ProductShot::turntable(model, duration=sec(5), turn=Angle::degrees(60), lighting=.Softbox)` rotates the subject with fixed framing; camera orbit is a separately named operation. Document model normalization, supported materials and alpha. Product shots remain ordinary timed visuals that can be captioned, masked and retimed.
+**Solids and shot packs (built):** `pkg.solid` is library code over geometry with depth.
+- **Meshes.** A `Mesh` has a position, normal and color per corner. `extrude(outlines, depth)` triangulates outlines with holes: a contour inside an odd number of others is a hole, bridged into its outline, then the result is cut by ear clipping. Side normals are smooth below a crease angle. `lathe(profile, segments)` sweeps a (radius, height) profile. `Mesh.paint(fn(x, y, z) -> Color)` colors corners, for labels and two-tone parts; a paint edge is as sharp as the mesh there.
+- **Framing.** `Mesh.fitted()` centers a mesh and scales it into a unit sphere, once, at preparation. `solid(mesh, Pose { yaw, pitch, roll, distance }, Material, center, radius)` projects so that sphere fills the circle of `radius` around `center`. At any pose the solid stays inside that circle, which is its paint bounds.
+- **Light.** `Material` has a color, gloss, shininess, rim, fill and a key light by angle: a key and a fill, a sky-to-ground ambient, a specular highlight and a rim. It is the `SOLID` WGSL, which projects in perspective and lights in linear color.
+- **Shot packs.** `turntable(mesh, material, center, radius, period, tilt)` spins a product over a contact shadow seated at its base. `prepare_extruded!(text, depth)` makes a fitted title from glyph outlines, and `swing_in` turns it into place and settles at a slight angle (`products`).
+
+Product shots remain ordinary timed visuals that can be captioned, masked and retimed.
 
 ## Geometry
 
 ```hd
-geometry(wgsl, data, stride, count, bounds, vertices=6, params=[])
+geometry(wgsl, data, stride, count, bounds, vertices=6, params=[], depth=false, smooth=false)
 ```
 
 Geometry draws `count` instances of `vertices` corners each. The WGSL defines:
@@ -160,8 +166,8 @@ Geometry draws `count` instances of `vertices` corners each. The WGSL defines:
 - `fn vertex(vertex: u32, instance: u32) -> Corner`, where a `Corner` is `position` (in the node's units), `uv`, `color` and `extra`, interpolated across each triangle
 - `fn fragment(c: Corner) -> vec4<f32>`, the premultiplied color
 
-and may call `datum(instance, k)` (float `k` of the instance, from `data[instance * stride + k]`), `param(i)` and `quad(vertex)` (corner `vertex % 6` of a two-triangle square from -1 to 1), and read `SCALE`. Instances draw in order, each over the ones before. `bounds`, in the node's units, is where it may paint and its layout box: the GPU places the triangles, so hd can't measure them.
+and may call `datum(instance, k)` (float `k` of the instance, from `data[instance * stride + k]`), `param(i)` and `quad(vertex)` (corner `vertex % 6` of a two-triangle square from -1 to 1), and read `SCALE`. `vertex` may set `DEPTH` (0 near, 1 far) and `W`: the corner's clip position is `(position, DEPTH) × W`, so setting `W` to the view distance interpolates the corner values in perspective. Without `depth`, instances draw in order, each over the ones before; with it, the nearest triangle wins at each pixel. `smooth` draws 4× multisampled, for antialiased edges. `bounds`, in the node's units, is where it may paint and its layout box: the GPU places the triangles, so hd can't measure them.
 
 Like a shader, geometry is drawn at the pixel density of its final transform and drawn back under it. Its data crosses to the GPU once a frame, as one buffer.
 
-`pkg.particles` is library code over geometry: `dots` (round, antialiased), confetti pieces turned and flipped in the vertex shader, and the `sparks`, `confetti` and `dust` emitters, which compute each particle's state analytically from time and a seeded hash. Meshes and product shots will use the same node, with depth added when they need it.
+`pkg.particles` is library code over geometry: `dots` (round, antialiased), confetti pieces turned and flipped in the vertex shader, and the `sparks`, `confetti` and `dust` emitters, which compute each particle's state analytically from time and a seeded hash. `pkg.solid` draws meshes with the same node, depth and smooth set.

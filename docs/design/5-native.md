@@ -29,7 +29,7 @@ hd sends each frame as one list of numbers, in one call. Native executes it in o
 | `draw texture id transform` | Draws texture `id` as an image in the scene being built |
 | end of list | Renders the frame's own scene to the output and reads it back |
 
-`compile(wgsl)` builds a pipeline from complete WGSL, with the layout taken from the shader, and returns its id or the compiler's message. WGSL with a `@vertex` entry becomes a render pipeline, built once more for each texture format it draws into; anything else becomes a compute pipeline. The WGSL frames around user kernels and geometry, the load and store passes, blur, particles and every look are hd strings.
+`compile(wgsl)` builds a pipeline from complete WGSL, with the layout taken from the shader, and returns its id or the compiler's message. WGSL with a `@vertex` entry becomes a render pipeline, built once more for each texture format it draws into and each draw mode (depth test, 4× multisampling); anything else becomes a compute pipeline. The WGSL frames around user kernels and geometry, the load and store passes, blur, particles and every look are hd strings.
 
 hd plans a frame's shaders: it orders scopes by height (leaves first; a scope's height is one more than the tallest scope inside it), reuses identical scopes, packs each height's inputs into shared atlases drawn by one Vello render, assigns pooled textures, and emits the dispatches. Native batches consecutive dispatches into one compute pass; that is execution, not policy.
 

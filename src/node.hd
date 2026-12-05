@@ -219,9 +219,15 @@ pub fn shader(
 ## - `param(i)`: `params[i]`, for `i` below 16
 ## - `quad(vertex)`: corner `vertex % 6` of a two-triangle square, from -1 to 1
 ##
-## and read `SCALE` (pixels per unit). Instances draw in order, each over
-## the ones before. `bounds` is where they may paint, in the node's units:
-## the GPU places them, so hd can't measure it. It is also the layout box.
+## and read `SCALE` (pixels per unit). `vertex` may set `DEPTH` (0 near to
+## 1 far, default 0.5) and `W` (default 1): the corner's clip position is
+## `(position, DEPTH) * W`, so setting `W` to the view distance makes
+## `uv`, `color` and `extra` interpolate in perspective. Without `depth`,
+## instances draw in order, each over the ones before; with it, the
+## nearest triangle wins at each pixel. `smooth` draws 4× multisampled,
+## for antialiased edges. `bounds` is where they may paint, in the node's
+## units: the GPU places them, so hd can't measure it. It is also the
+## layout box.
 @derive(Eq, Debug)
 pub struct Geometry:
     pub wgsl: string
@@ -231,6 +237,8 @@ pub struct Geometry:
     pub vertices: usize = 6
     pub params: List[f64] = []
     pub bounds: Rect
+    pub depth: bool = false
+    pub smooth: bool = false
 
 ## Geometry as a node: see `Geometry`.
 pub fn geometry(
@@ -241,8 +249,10 @@ pub fn geometry(
     bounds: Rect,
     vertices: usize = 6,
     params: List[f64] = [],
+    depth: bool = false,
+    smooth: bool = false,
 ) -> Node:
-    .Drawn(Geometry { wgsl, data, stride, count, vertices, params, bounds })
+    .Drawn(Geometry { wgsl, data, stride, count, vertices, params, bounds, depth, smooth })
 
 ## Edges for wipes and directional looks.
 @derive(Eq, Debug)

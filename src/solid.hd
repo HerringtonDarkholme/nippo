@@ -1,0 +1,698 @@
+## Solids (design §4, "Shot packs"): triangle meshes, built in hd and
+## drawn by one geometry draw that tests depth, multisamples its edges and
+## projects in perspective. Meshes come from outlines (`extrude`, for
+## titles and logos) or profiles (`lathe`, for bottles, cups and cans), and
+## are fitted into a unit sphere once, at preparation. Fitting makes
+## framing a promise: at any rotation the solid stays inside the circle of
+## `radius` around `center` that `solid` is given, and that circle is its
+## paint bounds. Lighting is library WGSL: a key light, a fill, a sky and
+## ground ambient, a specular highlight and a rim.
+
+use pkg.geom.{Affine, Outline, Point, Rect, ellipse}
+use pkg.native.Shaper
+use pkg.node.{Node, geometry, group, path}
+use pkg.prepare.PrepareError
+use pkg.resolve.Resolver
+use pkg.style.{Color, radial}
+use pkg.time.{Frame, Time, ms, now, sec}
+
+## A triangle mesh: x, y, z, a normal and a color (linear, multiplying
+## the material's) for each corner, three corners a triangle. y points
+## down, as in the frame; the camera looks along +z.
+@derive(Eq, Debug)
+pub struct Mesh:
+    pub corners: List[f32] = []
+
+## Floats per corner.
+pub let STRIDE: usize = 9
+
+impl Mesh:
+    pub fn triangles(&self) -> usize:
+        self.corners.len() / (3 * STRIDE)
+
+    ## Each corner colored by `color(x, y, z)` of its position: labels,
+    ## bands and two-tone parts. Triangles blend between their corners, so
+    ## a paint edge is only as sharp as the mesh is fine there: give a
+    ## lathe's profile points where its paint changes.
+    pub fn paint[$ R](&self, color: fn(f64, f64, f64) -> Color $ R) -> Mesh $ R:
+        let mut corners = self.corners
+        for i in 0..(corners.len() / STRIDE):
+            at := i * STRIDE
+            c := color(f64(corners[at]), f64(corners[at + 1]), f64(corners[at + 2]))
+            corners[at + 6] = f32(linear(c.r))
+            corners[at + 7] = f32(linear(c.g))
+            corners[at + 8] = f32(linear(c.b))
+        Mesh { corners }
+
+    ## The largest y of any corner: where it rests, turned about the
+    ## vertical axis.
+    pub fn base(&self) -> f64:
+        let low = 0.0
+        for i in 0..(self.corners.len() / STRIDE):
+            y := f64(self.corners[i * STRIDE + 1])
+            if y > low:
+                low = y
+        low
+
+    pub fn and(self, other: Mesh) -> Mesh:
+        let mut corners = self.corners
+        corners.extend(other.corners)
+        Mesh { corners }
+
+    ## Centered on its bounding box and scaled so every corner lies within
+    ## 1 of the center: the form `solid` frames.
+    pub fn fitted(&self) -> Mesh:
+        n := self.corners.len() / STRIDE
+        if n == 0:
+            return *self
+        let mut low: List[f64] = [1e300, 1e300, 1e300]
+        let mut high: List[f64] = [-1e300, -1e300, -1e300]
+        for i in 0..n:
+            for k in 0..3:
+                v := f64(self.corners[i * STRIDE + k])
+                if v < low[k]:
+                    low[k] = v
+                if v > high[k]:
+                    high[k] = v
+        middle := [for k in 0..3 => (low[k] + high[k]) / 2.0]
+        let reach = 0.0
+        for i in 0..n:
+            let sum = 0.0
+            for k in 0..3:
+                d := f64(self.corners[i * STRIDE + k]) - middle[k]
+                sum += d * d
+            if sum > reach:
+                reach = sum
+        scale := if reach > 0.0: 1.0 / reach.sqrt() else: 1.0
+        let mut corners = self.corners
+        for i in 0..n:
+            for k in 0..3:
+                corners[i * STRIDE + k] = f32(
+                    (f64(self.corners[i * STRIDE + k]) - middle[k]) * scale,
+                )
+        Mesh { corners }
+
+## Where a solid is seen from: turned `yaw` about its vertical axis, then
+## tilted `pitch` (positive shows its top) and rolled `roll`, by a camera
+## `distance` fitted radii from its center. 2.5 is a wide lens, 8 nearly
+## flat.
+@derive(Eq, Debug)
+pub struct Pose:
+    pub yaw: f64 = 0.0
+    pub pitch: f64 = 0.0
+    pub roll: f64 = 0.0
+    pub distance: f64 = 4.0
+
+## How a solid takes light. The key light comes from `light_around`
+## radians beside the camera (positive from the right) and `light_above`
+## radians above it.
+@derive(Eq, Debug)
+pub struct Material:
+    pub color: Color
+    ## Strength of the specular highlight, 0 for matte.
+    pub gloss: f64 = 0.5
+    ## How tight the highlight is.
+    pub shininess: f64 = 48.0
+    ## Light along the silhouette.
+    pub rim: f64 = 0.35
+    ## A second light opposite the key.
+    pub fill: f64 = 0.25
+    pub light_around: f64 = -0.6
+    pub light_above: f64 = 0.7
+
+## The kernel `solid` draws with. Params: 0–2 yaw, pitch, roll; 3 distance;
+## 4 fill; 5–6 center; 7 radius; 8–10 linear color; 11–12 light around and
+## above; 13 gloss; 14 shininess; 15 rim.
+pub let SOLID: string = """
+fn turn(p: vec3<f32>) -> vec3<f32> {
+    let a = param(0);
+    let b = param(1);
+    let c = param(2);
+    let y1 = vec3<f32>(p.x * cos(a) + p.z * sin(a), p.y, -p.x * sin(a) + p.z * cos(a));
+    let x1 = vec3<f32>(y1.x, y1.y * cos(b) - y1.z * sin(b), y1.y * sin(b) + y1.z * cos(b));
+    return vec3<f32>(x1.x * cos(c) - x1.y * sin(c), x1.x * sin(c) + x1.y * cos(c), x1.z);
+}
+
+fn vertex(vertex: u32, instance: u32) -> Corner {
+    let p = turn(vec3<f32>(datum(vertex, 0u), datum(vertex, 1u), datum(vertex, 2u)));
+    let n = turn(vec3<f32>(datum(vertex, 3u), datum(vertex, 4u), datum(vertex, 5u)));
+    let paint = vec3<f32>(datum(vertex, 6u), datum(vertex, 7u), datum(vertex, 8u));
+    let d = param(3);
+    let z = p.z + d;
+    // A unit sphere at distance d projects to a circle of radius 1.
+    let s = sqrt(d * d - 1.0) / z;
+    let at = vec2<f32>(param(5), param(6)) + p.xy * s * param(7);
+    DEPTH = clamp((z - (d - 1.0)) * 0.5, 0.0, 1.0);
+    W = z;
+    // The corner's paint rides in the spare lanes.
+    return Corner(at, vec2<f32>(paint.z, 0.0), vec4<f32>(n, paint.x), vec4<f32>(p, paint.y));
+}
+
+fn encode(c: f32) -> f32 {
+    if c <= 0.0031308 {
+        return 12.92 * c;
+    }
+    return 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
+
+fn fragment(c: Corner) -> vec4<f32> {
+    let d = param(3);
+    let v = normalize(vec3<f32>(0.0, 0.0, -d) - c.extra.xyz);
+    var n = normalize(c.color.xyz);
+    // Only faces toward the camera survive the depth test on a closed
+    // solid, so a normal facing away was wound the other way.
+    if dot(n, v) < 0.0 {
+        n = -n;
+    }
+    let around = param(11);
+    let above = param(12);
+    let key = normalize(vec3<f32>(sin(around) * cos(above), -sin(above), -cos(around) * cos(above)));
+    let fill = normalize(vec3<f32>(-key.x, 0.3, key.z));
+    let base = vec3<f32>(param(8), param(9), param(10)) * vec3<f32>(c.color.w, c.extra.w, c.uv.x);
+    let sky = 0.5 - 0.5 * n.y;
+    let ambient = mix(0.06, 0.28, sky);
+    let lit = max(dot(n, key), 0.0) * 0.85 + max(dot(n, fill), 0.0) * param(4);
+    let h = normalize(key + v);
+    let shine = pow(max(dot(n, h), 0.0), param(14)) * param(13);
+    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * param(15);
+    let light = base * (ambient + lit) + vec3<f32>(shine + rim * 0.5);
+    let shown = clamp(light, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(encode(shown.x), encode(shown.y), encode(shown.z), 1.0);
+}
+"""
+
+## A fitted `mesh` drawn as seen from `pose`, inside the circle of
+## `radius` around `center`.
+pub fn solid(mesh: &Mesh, pose: Pose, material: Material, center: Point, radius: f64) -> Node:
+    distance := if pose.distance > 1.05: pose.distance else: 1.05
+    params := [
+        pose.yaw,
+        pose.pitch,
+        pose.roll,
+        distance,
+        material.fill,
+        center.x,
+        center.y,
+        radius,
+        linear(material.color.r),
+        linear(material.color.g),
+        linear(material.color.b),
+        material.light_around,
+        material.light_above,
+        material.gloss,
+        material.shininess,
+        material.rim,
+    ]
+    bounds := Rect {
+        x: center.x - radius,
+        y: center.y - radius,
+        width: 2.0 * radius,
+        height: 2.0 * radius,
+    }
+    geometry(
+        SOLID,
+        mesh.corners,
+        STRIDE,
+        1,
+        bounds,
+        vertices=mesh.corners.len() / STRIDE,
+        params=params,
+        depth=true,
+        smooth=true,
+    )
+
+fn linear(c: f64) -> f64:
+    if c <= 0.04045: c / 12.92 else: ((c + 0.055) / 1.055) ** 2.4
+
+## A soft contact shadow: a flattened dark ellipse `width` wide, centered
+## at `at`.
+pub fn shadow(at: Point, width: f64, strength: f64 = 0.45) -> Node:
+    r := width / 2.0
+    dark := Color { r: 0.0, g: 0.0, b: 0.0, a: strength }
+    clear := Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    disc := path(ellipse(at.x, at.y, r, r), radial(at.x, at.y, r, [dark, clear]))
+    disc.transform(Affine::about(Affine::scale(1.0, 0.16), at))
+
+# ---------------------------------------------------------------- shot packs
+
+## A product turntable: `mesh` spinning once every `period` about its
+## vertical axis, tilted `tilt` to show its top, over a contact shadow,
+## inside the circle of `radius` around `center`.
+pub fn turntable(
+    mesh: &Mesh,
+    material: Material,
+    center: Point,
+    radius: f64,
+    period: Time = sec(8),
+    tilt: f64 = 0.3,
+    start: f64 = 0.0,
+) -> Node $ Frame:
+    seconds := if period.seconds() > 0.0: period.seconds() else: 1.0
+    yaw := start + 6.283185307179586 * now().seconds() / seconds
+    pose := Pose { yaw, pitch: tilt, distance: 5.0 }
+    # The base turns in place: project its height at the center line.
+    lift := mesh.base()
+    floor := Point {
+        x: center.x,
+        y: center.y + radius * lift * (pose.distance ** 2.0 - 1.0).sqrt() / pose.distance,
+    }
+    group([shadow(floor, radius * 1.1, strength=0.75), solid(mesh, pose, material, center, radius)])
+
+## An extruded title swinging into place: it turns in from `swing` radians
+## and settles over `duration` from `start`, then holds a slight angle.
+pub fn swing_in(
+    mesh: &Mesh,
+    material: Material,
+    center: Point,
+    radius: f64,
+    start: Time,
+    duration: Time = ms(1200),
+    swing: f64 = -1.3,
+) -> Node $ Frame:
+    span := if duration.seconds() > 0.0: duration.seconds() else: 0.001
+    u := ((now() - start).seconds() / span).max(0.0).min(1.0)
+    # Ease out with a little overshoot, settling to a held angle.
+    back := 1.0 - u
+    eased := 1.0 - back * back * back * (1.0 + 2.2 * u)
+    pose := Pose {
+        yaw: swing * (1.0 - eased) + 0.18,
+        pitch: 0.55 * (1.0 - eased) + 0.12,
+        distance: 6.0,
+    }
+    solid(mesh, pose, material, center, radius)
+
+## A text or shape node extruded `depth` deep (in its units) and fitted:
+## glyphs keep their counters, curves are cut into chords of about
+## `tolerance`.
+pub fn prepare_extruded!(
+    source: Node,
+    depth: f64,
+    tolerance: f64 = 0.4,
+) -> Result[Mesh, PrepareError] $ Shaper:
+    let mut resolver = Resolver::new()
+    shapes := match resolver.shapes(&source):
+        .Ok(s) => s
+        .Err(error) => return .Err(.Invalid("the extrusion's source: $error"))
+    mesh := extrude(shapes, depth, tolerance)
+    if mesh.triangles() == 0:
+        return .Err(.Invalid("the extrusion's source has no fill"))
+    .Ok(mesh.fitted())
+
+# ---------------------------------------------------------------- building meshes
+
+struct V3:
+    x: f64
+    y: f64
+    z: f64
+
+fn put(out: &mut List[f32], p: V3, n: V3):
+    out.extend([f32(p.x), f32(p.y), f32(p.z), f32(n.x), f32(n.y), f32(n.z), 1.0f32, 1.0f32, 1.0f32])
+
+fn unit(x: f64, y: f64) -> Point:
+    l := x.hypot(y)
+    if l > 0.0: Point { x: x / l, y: y / l } else: Point { x: 0.0, y: 0.0 }
+
+## `shapes` extruded from z = -depth/2 (toward the camera) to depth/2.
+## Side normals are smooth where neighboring edges turn by less than
+## `crease` radians, so curves shade round and corners stay sharp.
+pub fn extrude(shapes: List[Outline], depth: f64, tolerance: f64 = 0.4, crease: f64 = 0.5) -> Mesh:
+    let mut polygons: List[List[Point]] = []
+    for shape in shapes:
+        polygons.extend(contours(&shape, tolerance))
+    let mut out: List[f32] = []
+    front := -depth / 2.0
+    back := depth / 2.0
+    caps := triangulate(polygons)
+    for t in 0..(caps.len() / 3):
+        for k in 0..3:
+            p := caps[3 * t + k]
+            put(&mut out, V3 { x: p.x, y: p.y, z: front }, V3 { x: 0.0, y: 0.0, z: -1.0 })
+        for k in [2, 1, 0]:
+            p := caps[3 * t + k]
+            put(&mut out, V3 { x: p.x, y: p.y, z: back }, V3 { x: 0.0, y: 0.0, z: 1.0 })
+    limit := crease.cos()
+    for poly in polygons:
+        n := poly.len()
+        normals := [for i in 0..n => edge_normal(poly[i], poly[(i + 1) % n])]
+        for i in 0..n:
+            a := poly[i]
+            b := poly[(i + 1) % n]
+            here := normals[i]
+            at_a := blend(normals[(i + n - 1) % n], here, limit)
+            at_b := blend(normals[(i + 1) % n], here, limit)
+            na := V3 { x: at_a.x, y: at_a.y, z: 0.0 }
+            nb := V3 { x: at_b.x, y: at_b.y, z: 0.0 }
+            put(&mut out, V3 { x: a.x, y: a.y, z: front }, na)
+            put(&mut out, V3 { x: b.x, y: b.y, z: front }, nb)
+            put(&mut out, V3 { x: b.x, y: b.y, z: back }, nb)
+            put(&mut out, V3 { x: a.x, y: a.y, z: front }, na)
+            put(&mut out, V3 { x: b.x, y: b.y, z: back }, nb)
+            put(&mut out, V3 { x: a.x, y: a.y, z: back }, na)
+    Mesh { corners: out }
+
+fn edge_normal(a: Point, b: Point) -> Point:
+    unit(b.y - a.y, -(b.x - a.x))
+
+## The normal at a shared vertex: averaged with the neighbor's when they
+## turn by less than the crease, else the edge's own.
+fn blend(neighbor: Point, own: Point, limit: f64) -> Point:
+    if neighbor.x * own.x + neighbor.y * own.y > limit:
+        unit(neighbor.x + own.x, neighbor.y + own.y)
+    else:
+        own
+
+## A surface of revolution: `profile` points are (radius, height), y
+## down, swept about the vertical axis in `segments` steps. Normals are
+## smooth along the profile where it turns by less than `crease` radians.
+pub fn lathe(profile: List[Point], segments: usize = 72, crease: f64 = 0.6) -> Mesh:
+    let mut out: List[f32] = []
+    m := profile.len()
+    if m < 2 || segments < 3:
+        return Mesh { corners: out }
+    limit := crease.cos()
+    # Each profile edge's normal in the (radius, height) plane.
+    normals := [for j in 0..(m - 1) => unit(
+        profile[j + 1].y - profile[j].y,
+        -(profile[j + 1].x - profile[j].x),
+    )]
+    for j in 0..(m - 1):
+        here := normals[j]
+        top := if j > 0: blend(normals[j - 1], here, limit) else: here
+        bottom := if j + 2 < m: blend(normals[j + 1], here, limit) else: here
+        for k in 0..segments:
+            a0 := 6.283185307179586 * f64(k) / f64(segments)
+            a1 := 6.283185307179586 * f64(k + 1) / f64(segments)
+            p00 := around(profile[j], a0)
+            p01 := around(profile[j], a1)
+            p10 := around(profile[j + 1], a0)
+            p11 := around(profile[j + 1], a1)
+            n00 := around(top, a0)
+            n01 := around(top, a1)
+            n10 := around(bottom, a0)
+            n11 := around(bottom, a1)
+            put(&mut out, p00, n00)
+            put(&mut out, p10, n10)
+            put(&mut out, p11, n11)
+            put(&mut out, p00, n00)
+            put(&mut out, p11, n11)
+            put(&mut out, p01, n01)
+    Mesh { corners: out }
+
+## A profile point (radius, height) at `angle` about the vertical axis.
+fn around(p: Point, angle: f64) -> V3:
+    V3 { x: p.x * angle.cos(), y: p.y, z: p.x * angle.sin() }
+
+# ---------------------------------------------------------------- polygons
+
+## `outline`'s contours as polygons, curves cut into chords of about
+## `tolerance`, without repeated points.
+pub fn contours(outline: &Outline, tolerance: f64) -> List[List[Point]]:
+    step := if tolerance > 0.0: tolerance else: 0.4
+    let mut out: List[List[Point]] = []
+    let mut current: List[Point] = []
+    let at = Point { x: 0.0, y: 0.0 }
+    for segment in outline.segments:
+        match segment:
+            .Move(to) =>
+                finish(&mut out, current)
+                current = [to]
+                at = to
+            .Line(to) =>
+                current.push(to)
+                at = to
+            .Cubic(c1, c2, to) =>
+                reach := distance(at, c1) + distance(c1, c2) + distance(c2, to)
+                n := usize((reach / step).ceil().max(1.0).min(32.0))
+                for k in 1..(n + 1):
+                    current.push(cubic(at, c1, c2, to, f64(k) / f64(n)))
+                at = to
+            .Close =>
+                finish(&mut out, current)
+                current = []
+    finish(&mut out, current)
+    out
+
+fn finish(out: &mut List[List[Point]], points: List[Point]):
+    let mut kept: List[Point] = []
+    for p in points:
+        if kept.is_empty() || distance(kept[kept.len() - 1], p) > 1e-9:
+            kept.push(p)
+    while kept.len() > 1 && distance(kept[0], kept[kept.len() - 1]) <= 1e-9:
+        _ := kept.pop()
+    if kept.len() >= 3 && area(&kept).abs() > 1e-12:
+        out.push(kept)
+
+fn distance(a: Point, b: Point) -> f64:
+    (b.x - a.x).hypot(b.y - a.y)
+
+fn cubic(p0: Point, c1: Point, c2: Point, p3: Point, u: f64) -> Point:
+    v := 1.0 - u
+    Point {
+        x: v * v * v * p0.x + 3.0 * v * v * u * c1.x + 3.0 * v * u * u * c2.x + u * u * u * p3.x,
+        y: v * v * v * p0.y + 3.0 * v * v * u * c1.y + 3.0 * v * u * u * c2.y + u * u * u * p3.y,
+    }
+
+## Twice the signed area: positive when the points turn from +x toward +y.
+fn area(poly: &List[Point]) -> f64:
+    let sum = 0.0
+    n := poly.len()
+    for i in 0..n:
+        a := poly[i]
+        b := poly[(i + 1) % n]
+        sum += a.x * b.y - b.x * a.y
+    sum / 2.0
+
+fn inside(poly: &List[Point], p: Point) -> bool:
+    let odd = false
+    n := poly.len()
+    for i in 0..n:
+        a := poly[i]
+        b := poly[(i + 1) % n]
+        if (a.y > p.y) != (b.y > p.y):
+            x := a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)
+            if p.x < x:
+                odd = !odd
+    odd
+
+fn reversed(poly: &List[Point]) -> List[Point]:
+    n := poly.len()
+    [for i in 0..n => poly[n - 1 - i]]
+
+## Triangles (three points each) covering `polygons` as glyphs fill them:
+## a polygon inside an odd number of others is a hole in the smallest one
+## around it. Holes are bridged into their outline, then the result is
+## cut by ear clipping.
+pub fn triangulate(polygons: List[List[Point]]) -> List[Point]:
+    n := polygons.len()
+    depth := [for i in 0..n => count_around(&polygons, i)]
+    let mut out: List[Point] = []
+    for i in 0..n:
+        if depth[i] % 2 != 0:
+            continue
+        let mut outer = if area(&polygons[i]) < 0.0: reversed(&polygons[i]) else: polygons[i]
+        # This outline's holes: one level deeper, inside it, and in no
+        # smaller outline that is also inside it.
+        let mut holes: List[List[Point]] = []
+        for j in 0..n:
+            if (
+                depth[j] == depth[i] + 1
+                && inside(&polygons[i], polygons[j][0])
+                && parent_of(&polygons, &depth, j) == i
+            ):
+                holes.push(if area(&polygons[j]) > 0.0: reversed(&polygons[j]) else: polygons[j])
+        holes.sort_by(fn(a, b): rightmost_x(b).total_cmp(rightmost_x(a)))
+        for k in 0..holes.len():
+            outer = bridge(outer, &holes, k)
+        out.extend(ears(&outer))
+    out
+
+fn count_around(polygons: &List[List[Point]], i: usize) -> usize:
+    let count = 0
+    for j in 0..polygons.len():
+        if j != i && inside(&polygons[j], polygons[i][0]):
+            count += 1
+    count
+
+## The smallest even-depth polygon around polygon `j`.
+fn parent_of(polygons: &List[List[Point]], depth: &List[usize], j: usize) -> usize:
+    let best = j
+    let smallest = 1e300
+    for i in 0..polygons.len():
+        if i != j && depth[i] + 1 == depth[j] && inside(&polygons[i], polygons[j][0]):
+            a := area(&polygons[i]).abs()
+            if a < smallest:
+                smallest = a
+                best = i
+    best
+
+fn rightmost_x(poly: &List[Point]) -> f64:
+    let x = -1e300
+    for p in poly:
+        if p.x > x:
+            x = p.x
+    x
+
+## `outer` with hole `k` spliced in through a bridge from the hole's
+## rightmost point to the nearest outer point it can see.
+fn bridge(outer: List[Point], holes: &List[List[Point]], k: usize) -> List[Point]:
+    hole := holes[k]
+    let m = 0
+    for i in 0..hole.len():
+        if hole[i].x > hole[m].x:
+            m = i
+    from := hole[m]
+    let mut order: List[usize] = [for i in 0..outer.len() => i]
+    order.sort_by(fn(i, j): distance(outer[*i], from).total_cmp(distance(outer[*j], from)))
+    let chosen = order[0]
+    for i in order:
+        if sees(&outer, holes, from, outer[i]):
+            chosen = i
+            break
+    let mut out: List[Point] = outer.slice(0, chosen + 1)
+    for s in 0..(hole.len() + 1):
+        out.push(hole[(m + s) % hole.len()])
+    out.push(outer[chosen])
+    out.extend(outer.slice(chosen + 1, outer.len()))
+    out
+
+## Whether the segment `a`–`b` crosses no edge of `outer` or the holes.
+fn sees(outer: &List[Point], holes: &List[List[Point]], a: Point, b: Point) -> bool:
+    if crosses(outer, a, b):
+        return false
+    for h in holes:
+        if crosses(&h, a, b):
+            return false
+    mid := Point { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 }
+    inside(outer, mid)
+
+fn crosses(poly: &List[Point], a: Point, b: Point) -> bool:
+    n := poly.len()
+    for i in 0..n:
+        c := poly[i]
+        d := poly[(i + 1) % n]
+        shared := (
+            distance(c, a) < 1e-9
+            || distance(c, b) < 1e-9
+            || distance(d, a) < 1e-9
+            || distance(d, b) < 1e-9
+        )
+        if !shared && proper(a, b, c, d):
+            return true
+    false
+
+fn turn(a: Point, b: Point, c: Point) -> f64:
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+
+fn proper(a: Point, b: Point, c: Point, d: Point) -> bool:
+    d1 := turn(c, d, a)
+    d2 := turn(c, d, b)
+    d3 := turn(a, b, c)
+    d4 := turn(a, b, d)
+    (
+        ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    )
+
+## Ear clipping of a polygon turning from +x toward +y.
+fn ears(poly: &List[Point]) -> List[Point]:
+    let mut left: List[usize] = [for i in 0..poly.len() => i]
+    let mut out: List[Point] = []
+    let i = 0
+    let misses = 0
+    while left.len() > 3:
+        n := left.len()
+        at := i % n
+        a := poly[left[(at + n - 1) % n]]
+        b := poly[left[at]]
+        c := poly[left[(at + 1) % n]]
+        bend := turn(a, b, c)
+        if bend.abs() < 1e-12:
+            # Collinear: the vertex adds nothing.
+            left.remove(at)
+            misses = 0
+            i = if at > 0: at - 1 else: 0
+        else if (bend > 0.0 && is_ear(poly, &left, a, b, c)) || misses > n:
+            out.extend([a, b, c])
+            left.remove(at)
+            misses = 0
+            i = if at > 0: at - 1 else: 0
+        else:
+            i = at + 1
+            misses += 1
+    if left.len() == 3 && turn(poly[left[0]], poly[left[1]], poly[left[2]]).abs() >= 1e-12:
+        out.extend([poly[left[0]], poly[left[1]], poly[left[2]]])
+    out
+
+fn is_ear(poly: &List[Point], left: &List[usize], a: Point, b: Point, c: Point) -> bool:
+    for k in left:
+        p := poly[k]
+        if distance(p, a) < 1e-9 || distance(p, b) < 1e-9 || distance(p, c) < 1e-9:
+            continue
+        if turn(a, b, p) >= 0.0 && turn(b, c, p) >= 0.0 && turn(c, a, p) >= 0.0:
+            return false
+    true
+
+tests:
+    use pkg.geom.rounded_rect
+
+    fn covered(triangles: &List[Point]) -> f64:
+        let sum = 0.0
+        for t in 0..(triangles.len() / 3):
+            sum += turn(triangles[3 * t], triangles[3 * t + 1], triangles[3 * t + 2]).abs() / 2.0
+        sum
+
+    it("triangulates a square with a hole"):
+        outer := [
+            Point { x: 0.0, y: 0.0 },
+            Point { x: 10.0, y: 0.0 },
+            Point { x: 10.0, y: 10.0 },
+            Point { x: 0.0, y: 10.0 },
+        ]
+        hole := [
+            Point { x: 3.0, y: 3.0 },
+            Point { x: 7.0, y: 3.0 },
+            Point { x: 7.0, y: 7.0 },
+            Point { x: 3.0, y: 7.0 },
+        ]
+        triangles := triangulate([outer, hole])
+        assert((covered(&triangles) - 84.0).abs() < 1e-6)
+
+    it("triangulates a ring of curves, two holes and a concave outline"):
+        ring := ellipse(50.0, 50.0, 40.0, 40.0)
+            .and(ellipse(35.0, 50.0, 10.0, 10.0))
+            .and(ellipse(65.0, 50.0, 10.0, 10.0))
+        polygons := contours(&ring, 0.5)
+        assert_equal(polygons.len(), 3)
+        expected := area(&polygons[0]).abs() - area(&polygons[1]).abs() - area(&polygons[2]).abs()
+        assert((covered(&triangulate(polygons)) - expected).abs() < expected * 1e-6)
+        l := [
+            Point { x: 0.0, y: 0.0 },
+            Point { x: 4.0, y: 0.0 },
+            Point { x: 4.0, y: 1.0 },
+            Point { x: 1.0, y: 1.0 },
+            Point { x: 1.0, y: 4.0 },
+            Point { x: 0.0, y: 4.0 },
+        ]
+        assert((covered(&triangulate([l])) - 7.0).abs() < 1e-9)
+
+    it("extrudes, lathes and fits"):
+        box_ := extrude([rounded_rect(0.0, 0.0, 10.0, 10.0)], 4.0)
+        # Two caps of two triangles and four sides of two.
+        assert_equal(box_.triangles(), 12)
+        fitted := box_.fitted()
+        let reach = 0.0
+        for i in 0..(fitted.corners.len() / STRIDE):
+            at := STRIDE * i
+            r := (
+                f64(fitted.corners[at]) ** 2.0
+                + f64(fitted.corners[at + 1]) ** 2.0
+                + f64(fitted.corners[at + 2]) ** 2.0
+            ).sqrt()
+            if r > reach:
+                reach = r
+        assert((reach - 1.0).abs() < 1e-6)
+        cup := lathe(
+            [Point { x: 0.0, y: 0.0 }, Point { x: 3.0, y: 0.0 }, Point { x: 3.0, y: 5.0 }],
+            segments=12,
+        )
+        assert_equal(cup.triangles(), 2 * 2 * 12)

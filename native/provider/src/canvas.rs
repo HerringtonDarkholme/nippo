@@ -386,12 +386,13 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
             23 => return Some(true),
             24 | 26 => {
                 // 24 dispatch: `pipeline groups_x groups_y`; 26 draw: `pipeline
-                // target clear vertices instances`. Then `n (kind id)(n) k uniforms(k)`.
+                // target flags vertices instances`, flags 1 to clear the
+                // target, 2 to test depth and 4 to draw 4× multisampled. Then `n (kind id)(n) k uniforms(k)`.
                 let opcode = r.numbers[r.at - 1] as u32;
                 let pipeline = r.one()? as usize;
                 let (draw, groups) = if opcode == 26 {
                     let d = r.take(4)?;
-                    (Some((d[0] as u32, d[1] != 0.0, d[2] as u32, d[3] as u32)), (0, 0))
+                    (Some((d[0] as u32, d[1] as u32, d[2] as u32, d[3] as u32)), (0, 0))
                 } else {
                     let g = r.take(2)?;
                     (None, (g[0] as u32, g[1] as u32))

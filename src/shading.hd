@@ -226,6 +226,8 @@ struct NippoVarying {
 }
 
 var<private> SCALE: f32;
+var<private> DEPTH: f32 = 0.5;
+var<private> W: f32 = 1.0;
 
 fn param(i: i32) -> f32 {
     return nippo.params[i / 4][i % 4];
@@ -255,7 +257,7 @@ fn nippo_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) 
     let c = vertex(v, i);
     let px = (c.position - nippo.region.xy) * nippo.scale;
     let ndc = vec2<f32>(px.x / nippo.size.x * 2.0 - 1.0, 1.0 - px.y / nippo.size.y * 2.0);
-    return NippoVarying(vec4<f32>(ndc, 0.0, 1.0), c.position, c.uv, c.color, c.extra);
+    return NippoVarying(vec4<f32>(ndc * W, DEPTH * W, W), c.position, c.uv, c.color, c.extra);
 }
 
 @fragment

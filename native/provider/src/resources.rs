@@ -50,7 +50,11 @@ pub enum Resource {
 enum Work {
     Dispatch { groups: (u32, u32) },
     /// Draws `vertices` per instance into `target`, cleared first when `clear`.
-    Draw { target: u32, clear: bool, vertices: u32, instances: u32 },
+    /// `depth`: test and write a depth buffer cleared for this draw, so
+    /// triangles hide the ones behind them whatever their order.
+    /// `smooth`: draw 4× multisampled and resolve into the target, which
+    /// the draw then replaces (it clears).
+    Draw { target: u32, clear: bool, depth: bool, smooth: bool, vertices: u32, instances: u32 },
 }
 
 /// A dispatch or draw waiting to be submitted with the ones after it.
@@ -72,6 +76,19 @@ pub struct Resources {
     /// Pipelines and texture formats whose bindings validated once; after
     /// that, bind groups for them skip the (blocking) validation scope.
     validated: HashSet<(usize, Vec<i64>)>,
+    /// Depth buffers by size, for draws that test depth.
+    depths: HashMap<(u32, u32, u32), wgpu::TextureView>,
+    /// Multisampled color targets by size and format, for smooth draws.
+    samples: HashMap<(u32, u32, u32), wgpu::TextureView>,
+}
+
+/// Samples per pixel of a smooth draw.
+const SAMPLES: u32 = 4;
+
+/// The key of a render pipeline built for a target format, with or
+/// without a depth test and multisampling.
+fn variant(format: u32, depth: bool, smooth: bool) -> u32 {
+    format | if depth { 256 } else { 0 } | if smooth { 512 } else { 0 }
 }
 
 /// Runs `build` in a validation scope: its value, or the device's message.
@@ -86,7 +103,7 @@ fn checked<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T, Str
 
 impl Resources {
     pub fn new() -> Resources {
-        Resources { textures: HashMap::new(), pipelines: Vec::new(), buffers: HashMap::new(), by_source: HashMap::new(), pending: Vec::new(), uniforms: None, uniform_records: 0, validated: HashSet::new() }
+        Resources { textures: HashMap::new(), pipelines: Vec::new(), buffers: HashMap::new(), by_source: HashMap::new(), depths: HashMap::new(), samples: HashMap::new(), pending: Vec::new(), uniforms: None, uniform_records: 0, validated: HashSet::new() }
     }
 
     /// Builds a compute pipeline from complete WGSL with one entry point,
@@ -109,7 +126,7 @@ impl Resources {
                 }));
             }
             // Built now for half floats, so compile errors surface here.
-            let first = render_pipeline(device, &module, 1);
+            let first = render_pipeline(device, &module, 1, false, false);
             Pipeline::Render(module, HashMap::from([(1, first)]))
         })?;
         self.pipelines.push(built);
@@ -233,14 +250,14 @@ impl Resources {
 
     /// Queues a dispatch or draw; `flush` submits the queue. Binding 0 is
     /// the uniforms, then `resources` in order.
-    pub fn queue(&mut self, pipeline: usize, draw: Option<(u32, bool, u32, u32)>, groups: (u32, u32), resources: Vec<Resource>, values: &[f32]) -> Option<()> {
+    pub fn queue(&mut self, pipeline: usize, draw: Option<(u32, u32, u32, u32)>, groups: (u32, u32), resources: Vec<Resource>, values: &[f32]) -> Option<()> {
         let render = matches!(self.pipelines.get(pipeline)?, Pipeline::Render(..));
         if render != draw.is_some() || values.len() * 4 > RECORD || !resources.iter().all(|r| self.has(r)) {
             return None;
         }
         let work = match draw {
-            Some((target, clear, vertices, instances)) => {
-                Work::Draw { target, clear, vertices, instances }
+            Some((target, flags, vertices, instances)) => {
+                Work::Draw { target, clear: flags & 1 != 0 || flags & 4 != 0, depth: flags & 2 != 0, smooth: flags & 4 != 0, vertices, instances }
             }
             None => Work::Dispatch { groups },
         };
@@ -259,12 +276,43 @@ impl Resources {
             return Some(());
         }
         let pending = std::mem::take(&mut self.pending);
+        // Attachment sizes change as scopes animate: keep a few of each.
+        if self.depths.len() > 8 {
+            self.depths.clear();
+        }
+        if self.samples.len() > 8 {
+            self.samples.clear();
+        }
         for d in &pending {
-            if let (Pipeline::Render(module, built), Work::Draw { target, .. }) = (&mut self.pipelines[d.pipeline], &d.work) {
+            if let (Pipeline::Render(module, built), Work::Draw { target, depth, smooth, .. }) = (&mut self.pipelines[d.pipeline], &d.work) {
                 let format = self.textures[target].format;
-                if !built.contains_key(&format) {
-                    let pipeline = checked(device, || render_pipeline(device, module, format)).ok()?;
-                    built.insert(format, pipeline);
+                let key = variant(format, *depth, *smooth);
+                if !built.contains_key(&key) {
+                    let pipeline = checked(device, || render_pipeline(device, module, format, *depth, *smooth)).ok()?;
+                    built.insert(key, pipeline);
+                }
+                let (width, height) = (self.textures[target].width, self.textures[target].height);
+                let count = if *smooth { SAMPLES } else { 1 };
+                let attachment = |label, format| {
+                    device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                            mip_level_count: 1,
+                            sample_count: count,
+                            dimension: wgpu::TextureDimension::D2,
+                            format,
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                            view_formats: &[],
+                        })
+                        .create_view(&Default::default())
+                };
+                if *depth && !self.depths.contains_key(&(width, height, count)) {
+                    self.depths.insert((width, height, count), attachment("hd depth", wgpu::TextureFormat::Depth32Float));
+                }
+                if *smooth && !self.samples.contains_key(&(width, height, format)) {
+                    let color = wgpu_format(format).unwrap_or(wgpu::TextureFormat::Rgba16Float);
+                    self.samples.insert((width, height, format), attachment("hd samples", color));
                 }
             }
         }
@@ -295,7 +343,7 @@ impl Resources {
             }
             let layout = match (&self.pipelines[d.pipeline], &d.work) {
                 (Pipeline::Compute(p), _) => p.get_bind_group_layout(0),
-                (Pipeline::Render(_, built), Work::Draw { target, .. }) => built[&self.textures[target].format].get_bind_group_layout(0),
+                (Pipeline::Render(_, built), Work::Draw { target, depth, smooth, .. }) => built[&variant(self.textures[target].format, *depth, *smooth)].get_bind_group_layout(0),
                 (Pipeline::Render(..), _) => unreachable!("queue pairs render pipelines with draws"),
             };
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hd work"), layout: &layout, entries: &entries })
@@ -320,23 +368,37 @@ impl Resources {
         let mut commands = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hd work") });
         let mut at = 0;
         while at < pending.len() {
-            if let Work::Draw { target, clear, vertices, instances } = pending[at].work {
+            if let Work::Draw { target, clear, depth, smooth, vertices, instances } = pending[at].work {
                 let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
+                let t = &self.textures[&target];
+                let count = if smooth { SAMPLES } else { 1 };
+                let depth_view = if depth { self.depths.get(&(t.width, t.height, count)) } else { None };
+                // A smooth draw renders into the multisampled texture and
+                // resolves into the target; its samples aren't kept.
+                let (view, resolve_target, store) = if smooth {
+                    (&self.samples[&(t.width, t.height, t.format)], Some(&t.view), wgpu::StoreOp::Discard)
+                } else {
+                    (&t.view, None, wgpu::StoreOp::Store)
+                };
                 let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("hd draw"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.textures[&target].view,
+                        view,
                         depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                        resolve_target,
+                        ops: wgpu::Operations { load, store },
                     })],
-                    depth_stencil_attachment: None,
+                    depth_stencil_attachment: depth_view.map(|view| wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                        stencil_ops: None,
+                    }),
                     timestamp_writes: None,
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
                 if let Pipeline::Render(_, built) = &self.pipelines[pending[at].pipeline] {
-                    pass.set_pipeline(&built[&self.textures[&target].format]);
+                    pass.set_pipeline(&built[&variant(self.textures[&target].format, depth, smooth)]);
                 }
                 pass.set_bind_group(0, &binds[at], &[]);
                 pass.draw(0..vertices, 0..instances);
@@ -355,7 +417,12 @@ impl Resources {
             }
         }
         queue.submit([commands.finish()]);
+        // Vello draws textures as images and keeps its own copy until told
+        // they changed: a draw's target changed, as did any bound texture.
         for d in &pending {
+            if let Work::Draw { target, .. } = d.work {
+                self.touched(renderer, target);
+            }
             for r in &d.resources {
                 if let Resource::Texture(id) = *r {
                     self.touched(renderer, id);
@@ -368,7 +435,7 @@ impl Resources {
 
 /// A render pipeline over `module` drawing premultiplied over a target of
 /// texture `format`.
-fn render_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, format: u32) -> wgpu::RenderPipeline {
+fn render_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, format: u32, depth: bool, smooth: bool) -> wgpu::RenderPipeline {
     let target = wgpu::ColorTargetState {
         format: wgpu_format(format).unwrap_or(wgpu::TextureFormat::Rgba16Float),
         blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -379,8 +446,14 @@ fn render_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, format: u
         layout: None,
         vertex: wgpu::VertexState { module, entry_point: None, compilation_options: Default::default(), buffers: &[] },
         primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
+        depth_stencil: depth.then(|| wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: if smooth { SAMPLES } else { 1 }, ..Default::default() },
         fragment: Some(wgpu::FragmentState { module, entry_point: None, compilation_options: Default::default(), targets: &[Some(target)] }),
         multiview_mask: None,
         cache: None,

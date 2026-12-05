@@ -14,6 +14,7 @@ use pkg.examples.sentence
 use pkg.examples.transitions
 use pkg.examples.costs
 use pkg.examples.overlay
+use pkg.examples.products
 use pkg.examples.social
 use pkg.examples.surfaces
 use pkg.examples.walkthrough
@@ -104,6 +105,11 @@ pub fn projects() -> List[Project]:
             name: "gate",
             about: "the integration gate: one title through the whole model",
             build: build_gate,
+        },
+        Project {
+            name: "products",
+            about: "shot packs: a product turntable and an extruded title",
+            build: build_products,
         },
         Project {
             name: "assembly",
@@ -209,3 +215,6 @@ fn build_social!() -> Result[List[Video], PrepareError] $ Preparing:
     props := SocialProps {}
     prepared := social.prepare!(props)?
     .Ok([social.video(props, prepared)])
+
+fn build_products!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([products.video(products.prepare!()?)])

@@ -288,13 +288,14 @@ impl Planner:
                 DRAW,
                 f32(pipeline),
                 f32(result),
-                1.0,
+                # Flags: 1 clears the target, 2 tests depth, 4 multisamples.
+                f32(1 + (if g.depth: 2 else: 0) + (if g.smooth: 4 else: 0)),
                 f32(g.vertices),
                 f32(g.count),
                 1.0,
                 1.0,
                 f32(slot),
-            ],
+            ]
         )
         out.push(f32(uniforms.len()))
         out.extend(uniforms)
