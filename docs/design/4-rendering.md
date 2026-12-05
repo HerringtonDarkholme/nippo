@@ -1,0 +1,117 @@
+# 4. Rendering model
+
+A sampled `Node` is resolved in hd into a display program: flat drawing operations in frame pixels, plus offscreen scopes where a shader needs them. The display program is plain data, compared to skip repeated frames and checked in tests without a GPU. hd then plans the GPU work for it (chapter 5).
+
+## Layout and paint
+
+`rect`, `circle`, `text`, `number`, `path`, `stroke` and the chart and code constructors provide content. `row` and `column` lay children out with `gap` and alignment; `stack` aligns; `canvas(width, height, children)` keeps child coordinates and draw order. `.pad`, `.background`, `.center_in`, `.translate`, `.scale`, `.opacity` and `.id` compose normally. Paint transforms never reflow siblings. Shaders, masks and clips change paint, never the layout box.
+
+## The core operations
+
+Everything visual is built from these. The bundled `pkg.looks` and a project's own looks use exactly the same ones.
+
+| Operation | What it does |
+|---|---|
+| `path(outline, paint)` | Fills an outline: moves, lines, quadratic and cubic curves, any number of contours, nonzero or even-odd. Paints are solid colors and linear and radial gradients |
+| `stroke(outline, style, paint)` | Strokes an outline: width, caps, joins, miter limit, dashes |
+| `text`, `image` | Shaped glyph runs and pictures |
+| `.opacity(a)`, `group` | A layer at an opacity |
+| `.blend(mode)` | The node as one layer, combined with what's under it: multiply, screen, overlay, darken, lighten, dodge, burn, hard and soft light, difference, add |
+| `.clip_path(outline)` | Cuts the node to any outline |
+| `.mask(shape, invert)` | Keeps the node where `shape` is opaque, or where it isn't |
+| `shader(wgsl, inputs, params, extent)` | Pixels computed by WGSL from other nodes' pixels: the one pixel operation |
+
+All but `shader` are vector operations that Vello draws within the frame's own render. Only `shader` needs an offscreen scope.
+
+`Outline` holds segments and a fill rule; `.and(other)` joins outlines into one path, `.with_even_odd()` switches the rule. `StrokeStyle { width, cap, join, miter, dashes, dash_offset }` defaults to round caps and joins.
+
+## Shaders
+
+```hd
+shader(wgsl, inputs=[a, b], params=[...], extent=.FromInputs(reach))
+node.shade(wgsl, params, reach)        # shader(wgsl, [node], ...)
+```
+
+A shader runs `wgsl` once for every pixel of its region, reading the pixels of its `inputs`. Each input is drawn offscreen, aligned to the region. The WGSL defines `fn kernel(p: vec2<f32>) -> vec4<f32>`, returning the premultiplied color at pixel center `p` (from the region's top left). It may call:
+
+- `input(i, p)`: input `i`'s pixels, premultiplied, bilinear, transparent outside
+- `source(p)`: the same as `input(0, p)`
+- `param(i)`: `params[i]`, for `i` below 16
+- `unit(p)`: `p` in the node's own units, so shapes match its layout
+
+and read `SIZE` (the region in pixels), `SCALE` (pixels per unit), `REGION` (`x y width height` in units) and `INPUTS` (how many). Names starting `nippo` are reserved. A shader takes at most 4 inputs and 16 parameters.
+
+**Region.** `.FromInputs(reach)` covers where the inputs paint, grown by `reach` units on every side, for shaders that spread pixels outward like blurs. `.Fixed(width, height)` is a box from (0, 0), for shaders that make pixels from nothing, like noise. A shader with no inputs needs a fixed extent.
+
+**Units.** Inputs are drawn in the shader node's own units at the pixel density of its final transform, and the result is drawn back under that transform. So a blur radius is measured in the node's units, and scaling a finished glow scales its halo.
+
+**Fusion.** Single-input shaders written one over another fuse into one scope: the innermost input is drawn once, then each shader runs in order over the previous one's output (`source`), without drawing back between them. Their reaches add up.
+
+**Errors.** A shader that fails to compile stops the render with the WGSL compiler's message verbatim, so the agent that wrote it can fix it. The interface above is versioned: changing it breaks every project's looks.
+
+## Compositing laws
+
+- **Written order matters.** Mask-then-glow selects emission; glow-then-mask clips the halo.
+- **Scope matters.** A shader consumes its input's combined image. A row-level glow differs from one glow per child.
+- **Transforms matter.** Scaling a finished glow scales its halo; a glow applied after scaling uses the radius at the transformed scope. Optimizations preserve this.
+- **Group opacity differs from child opacity.** Two opaque children each at 50% give 75% alpha where they overlap; an opaque group at 50% stays 50% there.
+- **Grouping, isolation and caching are different.** Caching never changes blending, resolution or meaning.
+- **Bounds are explicit.** Shaders expand paint bounds without changing layout bounds; crops are deliberate operations.
+
+## The looks library
+
+A `Look` is `fn(Node) -> Node`, applied with `node.look(look)` or `clip.look(look)`. `pkg.looks` is ordinary hd and WGSL to read, copy and change. Each look declares its source kinds, defaults and units, bounds, alpha handling, time dependence, seeds, endpoint behavior and cost.
+
+| Look | Contract |
+|---|---|
+| `blur(radius)` | Separable gaussian, two shaders; grows the region by 1.5 radii |
+| `glow(radius, strength, color?)` | A bounded halo under the source; without a color the halo takes the source's colors |
+| `shadow(offset, radius, color)` | A soft shadow behind the source |
+| `light_sweep(progress, strength, width=0.16)` | One alpha-respecting band; identity at 0 and 1; width is a fraction of the source's width |
+| `card_flip(progress, from)` | Invisible at 0, the exact source at 1; the layout box doesn't change |
+| `ink_reveal(progress, seed)`, `liquid_reveal(progress, seed)` | Hidden at 0, exact at 1; a stable seeded edge |
+| `wipe(progress, from, feather)` | A feathered straight-edge reveal; hidden at 0, exact at 1 |
+| `luma_mask(shape, invert)` | The source kept where `shape` is bright |
+| `film_finish(preset, seed)` | Contrast, saturation, vignette and grain; alpha kept; grain steps on a 24 Hz grid from the frame |
+| `Background::aurora(size, palette, seed)` | Opaque coverage of `size`, a direct seeded function of time |
+| `Title::neon(text, size, max_width, max_lines, color)` | Pinned bold face, stable wrapping, bounded glow; too many lines is a preflight error |
+
+Looks that need two copies of their source (glow, shadow) draw it twice; identical scopes in a frame share one result, so the copy costs only vector drawing. Library versions, defaults and seeds are part of render identity.
+
+## A coherent effect library
+
+| Family | Initial usable results | Reusable operations |
+|---|---|---|
+| Titles/captions | Word rise, emphasis, neon, lower third, karaoke | Semantic selection, stagger, paint, glow |
+| Reveals/transitions | Ink, liquid, luma, whip, prism, film burn | Masks, displacement, two-input mixing, exact endpoints |
+| Light/atmosphere | Sweeps, glints, rays, dust, sparks, confetti | Threshold/blur, overlays, finite emission, lifetime curves |
+| Textures/finishing | Grain, duotone, halftone, paper/print, film/analog | Procedural/image maps, grade, compositing |
+| Surface/deformation | Glass cards, lenses, ripple, heat haze, fold/curl | Explicit backdrop, spatial maps, deformation |
+| Temporal | Speed ramps, stutter, echoes, trails, selective blur | Source-time requests and bounded accumulation |
+| Patterns | Logo walls, cascading cards, radial/path repetition | Stable distributions plus indexed motion |
+| Optional depth | Extruded title and model/product shots | Bounded prepared geometry and shot recipes |
+
+
+## Particle assembly
+
+Prepare a stable point set from a source fill or edge and keep the exact source appearance. Scattered positions come from the same point IDs; trajectories and lifetime appearance are evaluated per sample, then the particles crossfade to the exact source over the last 200 ms. Too-short durations are diagnosed.
+
+```hd
+assembly := prepare_particle_assembly!(source=prepared_title, count=2400, scatter_radius=220.0, seed=41)?
+art := assembly.sample(start=ms(200), duration=ms(1100), color=hex("#67e8f9"), radius=1.4)
+    .look(glow(12.0, 0.35))
+```
+
+The recipe behind `sample` is ordinary hd over `particles(points, position, radius, color)`, so a variation such as per-word stagger stays local to the project. Particle data crosses the native boundary in one batch, never per particle; drawing it is the geometry node's job.
+
+## Liquid text, glass and depth
+
+A liquid neon reveal composes shaped words, staggered progress, an organic mask, a bright boundary rim, glow and settling motion. Changing selection, mask or treatment should produce a new look without another native effect implementation. These are image/motion recipes, not promises of fluid simulation.
+
+A glass panel takes an explicit same-time background value and region. Reuse the same backdrop branch in the scene, then composite the panel label afterward to keep it sharp. Reject cycles; never read whichever pixels happened to be drawn earlier. The supplied prism/page-curl examples are references for these kinds of treatments. [Prism demo source](https://github.com/GoogleChromeLabs/css-web-ui-demos/blob/main/html-in-canvas/public/demos/fluid-prism-text.html), [deformation source](https://github.com/GoogleChromeLabs/css-web-ui-demos/blob/main/html-in-canvas/public/js/webgl-deformable-page.js).
+
+Depth is introduced as bounded shot capability: `ProductShot::turntable(model, duration=sec(5), turn=Angle::degrees(60), lighting=.Softbox)` rotates the subject with fixed framing; camera orbit is a separately named operation. Document model normalization, supported materials and alpha. Product shots remain ordinary timed visuals that can be captioned, masked and retimed.
+
+## Geometry (planned)
+
+Per-pixel shaders cannot draw thousands of instanced sprites, meshes or 3D efficiently. A geometry node will run user vertex and fragment WGSL over a buffer into a region. Particles are its first user.

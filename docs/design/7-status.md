@@ -1,0 +1,48 @@
+# 7. Status and roadmap
+
+Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is built and what is next; measurement history is in [../background.md](../background.md).
+
+## Built
+
+- Clips, local time as a `$ Frame` requirement, word reveals and styles, echo, speed, fades, series and parallel placement. `first-light` renders end to end.
+- Vello rendering with double-buffered readback and a bounded x264 writer.
+- GPU shaders with user WGSL, blend modes, alpha masks and the looks library (glow, shadow, sweep, card flip, ink and liquid reveals, luma mask, film finish). The `effects` project is the lab.
+
+## In progress
+
+- **Shaders as the one pixel primitive.** `shader(wgsl, inputs, params, extent)` replaces `Fx`; blur, wipes and luma masks become library shaders; transitions become `.With` functions; vector gaps close (stroke styles, fill rules, path clips).
+- **Thin native.** Scope planning, batching, reuse, pooling, the kernel frame and the load, store and blur passes move from Rust into hd; native keeps the command list of chapter 5.
+
+## Performance gates
+
+Measured at 1,320 frames of 1080p with x264 `veryfast` on an M3 Max. Every rendering change is measured before and after.
+
+| Project | Current |
+|---|---|
+| `fx-0` (no effects) | 342–354 fps, encoder-bound |
+| `fx-1` (one glow) | 332–349 fps |
+| `fx-3` | 322–343 fps |
+| `fx-nested` (glow inside shadow) | 317–327 fps |
+
+Scenes without effects stay within 5% of the vector-only path. Measure preparation, hd evaluation, GPU passes, readback, encoding, finalization, worst-frame latency and peak memory separately as well as the full export.
+
+## Next
+
+- The stubs keeping the other examples from rendering: narration and speech providers (explainer, social), `prepare_code_morph!` (walkthrough), `check.verify` (data story), captions, charts, code (#3), particles (#7), `Background::aurora` and `Title`.
+- The geometry node, with particles.
+- Native copies and locks: raw pixels are copied twice, a shared lock can be held during a blocking send, and finalization round-trips the whole movie through Wasm.
+
+## Milestones
+
+| Milestone | Exit condition |
+|---|---|
+| **1. Most explainer videos need nothing else** | Prepared fonts and assets; local time and cues; narration and word captions; code and text morphs; basic charts, diagrams, math and SVG; footage and audio analysis; aspect variants; checks, stills, sheets and inspection. The library has masks, glow and sweep, organic reveals, titles and lower thirds, backgrounds, sparks, a card flip and a film finish. All four example projects render. |
+| **2. Professional motion library** | Eight showcase clips and 20–30 recipes from reusable operations: glass and prism, liquid, film burn, whip and curl, particle assembly, replication, trails and echoes, selective motion blur, audio-reactive and film treatments, with quality and cost profiles. |
+| **3. Throughput and delivery** | Profile-driven concurrency, bounded caches and media batching, hardware codecs, tested alpha, loudness and color profiles, resumable jobs. |
+| **Optional shot packs** | Product turntables and extruded titles with bounded framing and materials. |
+
+## Open questions
+
+Polish consumes real effort: readable holds, multilingual shaping, short-duration behavior, edge treatment, aspect variants and useful defaults matter as much as adding an operator. Temporal effects multiply sample requests and memory pressure; publish bounded quality levels and diagnose excessive work. GPU comparisons need declared tolerances, while prepared assets and semantic timing can have stronger identity guarantees.
+
+Prototype the remaining decisions: subframe behavior of legacy index-based functions; persistent callback identity and captured-props hashing; semantic capabilities after image processing; memory budgets and cache eviction; decoder-surface interoperability on the first platform; and the selected color/alpha boundary. Keep ordinary callbacks legal when an optimization cannot prove their dependencies.
