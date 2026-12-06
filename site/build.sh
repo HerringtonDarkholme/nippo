@@ -1,10 +1,12 @@
 #!/bin/sh
 # Builds the GitHub Pages site into OUT: this folder's page, the docs and
 # the agent skill as pages (pandoc 3.14, with links.lua and doc.html), the
-# starter's font, the two videos, and stills cut from the film with ffmpeg. The videos
+# site's font, the two videos, and stills cut from the film with ffmpeg. The videos
 # live on the site-media release, not in git, so a dependency fetch of nippo
-# stays small:
+# stays small. The skill comes from a checkout of nippo-skill, by default
+# beside this one (NIPPO_SKILL names another):
 #
+#   git clone https://github.com/HerringtonDarkholme/nippo-skill ../nippo-skill
 #   gh release download site-media -p construct.mp4 -p title.mp4 -D media
 #   site/build.sh media/construct.mp4 media/title.mp4 _site
 #
@@ -16,10 +18,17 @@ clip=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 mkdir -p "$3"
 out=$(cd "$3" && pwd)
 cd "$here/.."
+skill=$(cd "${NIPPO_SKILL:-../nippo-skill}" && pwd)
+# The skill's pages keep their paths, skills/nippo/..., through a link that
+# goes when the build ends.
+if [ ! -e skills ]; then
+  ln -s "$skill/skills" skills
+  trap 'rm -f skills' EXIT
+fi
 
 mkdir -p "$out/media" "$out/fonts"
 cp "$here/index.html" "$here/style.css" "$here/site.js" "$out/"
-cp "$here/../fonts/Figtree.ttf" "$here/../fonts/Figtree-LICENSE.txt" "$out/fonts/"
+cp "$here/fonts/Figtree.ttf" "$here/fonts/Figtree-LICENSE.txt" "$out/fonts/"
 cp "$film" "$out/media/construct.mp4"
 cp "$clip" "$out/media/title.mp4"
 
@@ -69,9 +78,9 @@ Start a project with \`hd new -t HerringtonDarkholme/nippo-starter my-video\`, t
 
 ## Examples
 
-- [A title card](https://github.com/HerringtonDarkholme/nippo/blob/main/skills/nippo/examples/title.hd): word reveals, a spring, a glow, fades
-- [Scenes](https://github.com/HerringtonDarkholme/nippo/blob/main/skills/nippo/examples/scenes.hd): transitions, stagger, keyframes, retiming and a WGSL shader
-- [Media](https://github.com/HerringtonDarkholme/nippo/blob/main/skills/nippo/examples/media.hd): a project's own image, footage, music, sound effect and SVG
+- [A title card](https://github.com/HerringtonDarkholme/nippo-skill/blob/main/skills/nippo/examples/title.hd): word reveals, a spring, a glow, fades
+- [Scenes](https://github.com/HerringtonDarkholme/nippo-skill/blob/main/skills/nippo/examples/scenes.hd): transitions, stagger, keyframes, retiming and a WGSL shader
+- [Media](https://github.com/HerringtonDarkholme/nippo-skill/blob/main/skills/nippo/examples/media.hd): a project's own image, footage, music, sound effect and SVG
 - [The starter project](https://github.com/HerringtonDarkholme/nippo-starter): a five-second video with tests, and agent skills for hd and nippo
 
 ## Design

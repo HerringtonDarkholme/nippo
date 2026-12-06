@@ -87,22 +87,22 @@ mkdir -p native/TRIPLE
 cp native/provider/target/release/libhd_motion.dylib native/TRIPLE/
 
 hd check && hd test     # the library
-tests/skill/check.sh    # a project that depends on this checkout: the skill's three examples
+(cd tests/smoke && hd run --release -- still title --at 1000 --out frame.png)   # a frame, through the renderer
 ```
 
 ## With an AI agent
 
-[`skills/nippo`](https://herringtondarkholme.github.io/nippo/skills/nippo/SKILL.html) is an agent skill for writing nippo videos. It teaches an
+[nippo-skill](https://github.com/HerringtonDarkholme/nippo-skill) is an agent skill for writing nippo videos. It teaches an
 agent the model, the loop of checking a few frames before rendering, the API by job, and the mistakes
 the compiler doesn't catch, with three complete examples that are checked against nippo. Use it with
 the [hd-lang skill](https://github.com/HerringtonDarkholme/hd-skill), since nippo code is hd. Install both:
 
 ```sh
 npx skills add HerringtonDarkholme/hd-skill
-npx skills add HerringtonDarkholme/nippo
+npx skills add HerringtonDarkholme/nippo-skill
 ```
 
-Or copy `skills/nippo` into your agent's skills folder (`.claude/skills/` for Claude Code).
+Or copy its `skills/nippo` into your agent's skills folder (`.claude/skills/` for Claude Code).
 
 ## Speed
 

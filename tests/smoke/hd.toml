@@ -1,8 +1,8 @@
 [package]
-name = "nippo-skill-examples"
+name = "nippo-smoke"
 
-# What `hd run` may reach. The `dep.nippo.native` traits are nippo's
-# renderer: fonts, the GPU, footage and the encoder.
+# A project that depends on this checkout, so running it loads the
+# renderer built from it. The renderer workflow runs it before a release.
 [capabilities]
 Console = true
 Args = true
@@ -10,7 +10,6 @@ Clock = true
 FsRead = true
 FsWrite = true
 Process = true
-# Only narration through ElevenLabs needs the network.
 Http = false
 "dep.nippo.native.Shaper" = true
 "dep.nippo.native.Gpu" = true

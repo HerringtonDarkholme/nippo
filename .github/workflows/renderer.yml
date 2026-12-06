@@ -86,15 +86,15 @@ jobs:
           cp "native/provider/target/release/${{ matrix.library }}" "native/${{ matrix.target }}/"
           cp "native/provider/target/release/${{ matrix.library }}" "dist/${{ matrix.target }}-${{ matrix.library }}"
       # Running a project loads the renderer: a library that doesn't link or
-      # doesn't match the hd code fails here. tests/skill is a project that
+      # doesn't match the hd code fails here. tests/smoke is a project that
       # depends on this checkout, so it loads the renderer just copied.
       - name: hd loads it
-        working-directory: tests/skill
+        working-directory: tests/smoke
         run: hd run --release -- list
       # A frame needs a GPU, which hosted runners may lack, so this one only
       # reports.
       - name: Render a frame
-        working-directory: tests/skill
+        working-directory: tests/smoke
         continue-on-error: true
         run: hd run --release -- still title --at 1000 --out frame.png
       - uses: actions/upload-artifact@v7

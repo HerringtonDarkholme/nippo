@@ -4,9 +4,10 @@
 -- A link to another markdown file the site renders goes to its page
 -- (README.md is a folder's index.html; the root README is the home page).
 -- A link to any other file of the repository goes to it on GitHub, so code
--- and examples still open.
+-- and examples still open; the skill's files are in nippo-skill.
 
 local REPO = "https://github.com/HerringtonDarkholme/nippo/"
+local SKILL_REPO = "https://github.com/HerringtonDarkholme/nippo-skill/"
 local source = PANDOC_STATE.input_files[1]
 
 -- The markdown files the site renders, from site/build.sh.
@@ -66,7 +67,8 @@ function Link(link)
   if md == "README.md" or pages[md] then
     link.target = relative(here, page_of(md)) .. anchor
   else
-    link.target = REPO .. (is_dir and "tree" or "blob") .. "/main/" .. full .. anchor
+    local repo = full:match("^skills/") and SKILL_REPO or REPO
+    link.target = repo .. (is_dir and "tree" or "blob") .. "/main/" .. full .. anchor
   end
   return link
 end

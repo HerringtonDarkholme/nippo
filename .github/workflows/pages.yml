@@ -1,7 +1,8 @@
 # The GitHub Pages site: site/ plus its videos, which live on the
 # site-media release rather than in git (site/build.sh says how to replace
-# them), and the docs and agent skill as pages. Runs when any of them
-# changes, or by hand.
+# them), and the docs and agent skill as pages. The skill is in
+# nippo-skill. Runs when site/ or docs/ changes, or by hand (after a change
+# to the skill, say).
 
 name: Pages
 
@@ -11,7 +12,6 @@ on:
     paths:
       - "site/**"
       - "docs/**"
-      - "skills/nippo/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -30,6 +30,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: HerringtonDarkholme/nippo-skill
+          path: nippo-skill
       # pandoc from its release: the one site/build.sh is written against.
       - name: Install ffmpeg and pandoc
         run: |
@@ -43,6 +47,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: gh release download site-media -p construct.mp4 -p title.mp4 -D media
       - name: Build the site
+        env:
+          NIPPO_SKILL: nippo-skill
         run: site/build.sh media/construct.mp4 media/title.mp4 _site
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

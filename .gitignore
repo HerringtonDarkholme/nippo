@@ -25,3 +25,6 @@
 # math. Projects regenerate them; they don't belong in the engine.
 /speech/
 /math/
+
+# site/build.sh links the nippo-skill checkout here while it builds
+/skills
