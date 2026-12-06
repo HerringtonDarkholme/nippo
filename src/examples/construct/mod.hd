@@ -34,11 +34,13 @@ use pkg.examples.construct.speed
 use pkg.examples.construct.surfaces
 use pkg.examples.construct.transitions
 use pkg.examples.construct.words
+use pkg.examples.construct.written
 
 pub struct Prepared:
     pub score: AudioClip
     pub intro: intro.Assets
     pub pipeline: pipeline.Assets
+    pub written: written.Assets
     pub words: words.Assets
     pub cuts: cuts.Assets
     pub surfaces: surfaces.Assets
@@ -54,6 +56,7 @@ pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
             score: score.prepare!()?,
             intro: intro.prepare!()?,
             pipeline: pipeline.prepare!()?,
+            written: written.prepare!()?,
             words: words.prepare!()?,
             cuts: cuts.prepare!()?,
             surfaces: surfaces.prepare!()?,
@@ -78,7 +81,7 @@ fn scene(views: List[fn() -> void $ Drawing], k: usize, overlap: Time) -> Clip:
 pub fn fonts() -> FontSet:
     kit.fonts()
 
-## The ten scenes in order, each starting on its bar line in
+## The eleven scenes in order, each starting on its bar line in
 ## `score.STARTS`. Every scene but the last plays `score.TRANSITION` past
 ## its slot, under the next one's entrance, so each cut is a transition
 ## shader that sees both frames (`transitions.into`).
@@ -86,6 +89,7 @@ pub fn video(p: Prepared) -> Video:
     let views: List[fn() -> void $ Drawing] = [
         fn(): _ := intro.view(p.intro),
         fn(): _ := pipeline.view(p.pipeline),
+        fn(): _ := written.view(p.written),
         fn(): _ := words.view(p.words),
         fn(): _ := cuts.view(p.cuts),
         fn(): _ := surfaces.view(p.surfaces),
@@ -103,6 +107,7 @@ pub fn video(p: Prepared) -> Video:
     let features: List[List[kit.Feature]] = [
         intro.features(p.intro),
         pipeline.features(p.pipeline),
+        written.features(p.written),
         words.features(p.words),
         cuts.features(p.cuts),
         surfaces.features(p.surfaces),
@@ -113,7 +118,7 @@ pub fn video(p: Prepared) -> Video:
         finale.features(p.finale),
     ]
     starts := [for s in score.STARTS => s * 1000.0]
-    paper := [false, false, true, false, false, true, false, false, true, false]
+    paper := [false, false, false, true, false, false, true, false, false, true, false]
     cut_calls := transitions.transition_features()
     overlay := Clip::from_view(film.duration, fn(): _ := label.corner(starts, features, cut_calls, paper, kit.ms_now()))
     Video::new(Target::landscape_1080p(), Rate::new(30, 1), film.duration, hex("#0B1017"), kit.fonts())

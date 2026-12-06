@@ -533,7 +533,7 @@ fn caption(t: f64) -> Child $ Build:
     group:
         add(
             label(
-                "transitions.into(4): the same ripple, whole frame",
+                "transitions.into(5): the same ripple, whole frame",
                 144.0,
                 930.0,
                 kit.white(),
@@ -618,7 +618,7 @@ pub fn features(a: Assets) -> List[kit.Feature]:
             from: SLOT,
             to: SLOT + 600.0,
             name: "transition",
-            call: "transitions.into(4)",
+            call: "transitions.into(5)",
             fact: "the same ripple at 1920 by 1080",
         },
     ]

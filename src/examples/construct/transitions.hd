@@ -312,6 +312,32 @@ fn kernel(p: vec2<f32>) -> vec4<f32> {
 """
 )
 
+# ---------------------------------------------------------------- pipeline to written
+
+## Typed in: the incoming scene arrives line by line, top to bottom, each
+## line typed left to right behind a lime cursor, as code is; the
+## outgoing scene dims under it. Ink to ink.
+pub let TYPE: string = (
+    TOOLS
+    + """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let t = param(0);
+    let lines = 18.0;
+    let line = floor(p.y / SIZE.y * lines);
+    let k = clamp((t - 0.62 * line / lines) / 0.36, 0.0, 1.0);
+    let head = k * SIZE.x;
+    var c = mix(outgoing(p).rgb, ink(), 0.55 * t);
+    if p.x < head {
+        c = incoming(p).rgb;
+    }
+    // The cursor: a lime block at the head of each line being typed.
+    let cursor = step(head - 0.012 * SIZE.x, p.x) * step(p.x, head) * step(0.001, k) * step(k, 0.999);
+    c = mix(c, ramp(1.0), cursor * 0.9);
+    return vec4<f32>(c, 1.0);
+}
+"""
+)
+
 # ---------------------------------------------------------------- 7, footage to depth
 
 ## Rewind: the tape spools back. 8 px bands jump sideways on a stepped
@@ -442,22 +468,26 @@ fn cut(wgsl: string) -> Transition:
         Node::shader(wgsl, [a, b], params=[p], extent=extent)
     .With(combine)
 
+# The cut Scene 04 takes apart: into Scene 05, Surfaces.
+RIPPLE_INTO := 5
+
 ## The shader of the cut into scene `k`, and its name.
 fn shader_of(k: usize) -> (string, string):
     match k:
         1 => ("SCATTER", SCATTER)
-        2 => ("BURN", BURN)
-        3 => ("GRAIN", GRAIN)
-        4 => ("RIPPLE", RIPPLE)
-        5 => ("FROST", FROST)
-        6 => ("SLIT", SLIT)
-        7 => ("REWIND", REWIND)
-        8 => ("RACK", RACK)
+        2 => ("TYPE", TYPE)
+        3 => ("BURN", BURN)
+        4 => ("GRAIN", GRAIN)
+        5 => ("RIPPLE", RIPPLE)
+        6 => ("FROST", FROST)
+        7 => ("SLIT", SLIT)
+        8 => ("REWIND", REWIND)
+        9 => ("RACK", RACK)
         _ => ("WARP", WARP)
 
-## The transition into scene `k` (1 to 9, in film order).
+## The transition into scene `k` (1 to 10, in film order).
 pub fn into(k: usize) -> Transition:
-    if k == 4:
+    if k == RIPPLE_INTO:
         return .With(fn(a: Node, b: Node, p: f64) -> Node: ripple(a, b, p))
     let (_, wgsl) = shader_of(k)
     cut(wgsl)
@@ -471,11 +501,11 @@ pub fn lines_of(source: string) -> usize:
 ## `score.TRANSITION` of it.
 pub fn transition_features() -> List[kit.Feature]:
     let mut out: List[kit.Feature] = []
-    for k in 1..10:
+    for k in 1..11:
         let (name, wgsl) = shader_of(k)
         # Its own lines: the shared palette, ramp and noise aren't counted.
-        shared := lines_of(TOOLS) + (if k == 4: 0 else: lines_of(NOISE))
-        call := if k == 4:
+        shared := lines_of(TOOLS) + (if k == RIPPLE_INTO || k == 2: 0 else: lines_of(NOISE))
+        call := if k == RIPPLE_INTO:
             "Node::shader(RIPPLE, [a, b], params=params, extent=extent)"
         else:
             "Node::shader($name, [a, b], params=[p], extent=extent)"
@@ -492,7 +522,7 @@ pub fn transition_features() -> List[kit.Feature]:
 
 tests:
     it("has a transition for every cut"):
-        assert_equal(transition_features().len(), 9)
+        assert_equal(transition_features().len(), 10)
 
     it("keeps the ripple's kernel short enough for a card"):
         assert(lines_of(RIPPLE_KERNEL) <= 9)
@@ -500,4 +530,4 @@ tests:
     it("counts each cut's own WGSL, without the shared tools"):
         facts := [for f in transition_features() => f.fact]
         own := lines_of(RIPPLE_TOOLS) + lines_of(RIPPLE_KERNEL)
-        assert_equal(facts[3], "$own lines of WGSL, two scenes in, one pass")
+        assert_equal(facts[RIPPLE_INTO - 1], "$own lines of WGSL, two scenes in, one pass")

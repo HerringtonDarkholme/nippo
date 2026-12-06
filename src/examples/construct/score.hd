@@ -30,11 +30,24 @@ use pkg.audio_fx.{
     soft_clip,
 }
 
-## Where the ten scenes start, in seconds, on bar lines; the film is
-## 90 s. A transition runs from each start for `TRANSITION` seconds, the
+## Where the eleven scenes start, in seconds, on bar lines; the film is
+## 100 s. A transition runs from each start for `TRANSITION` seconds, the
 ## outgoing scene still playing under the incoming one.
-pub let STARTS: List[f64] = [0.0, 6.0, 18.0, 28.0, 38.0, 46.0, 56.0, 64.0, 72.0, 82.0]
-pub let LENGTH: f64 = 90.0
+pub let STARTS: List[f64] = [0.0, 6.0, 18.0, 28.0, 38.0, 48.0, 56.0, 66.0, 74.0, 82.0, 92.0]
+pub let LENGTH: f64 = 100.0
+
+## The scenes, as indices into `STARTS`, so the music follows them by name.
+pub let INTRO: usize = 0
+pub let PIPELINE: usize = 1
+pub let WRITTEN: usize = 2
+pub let WORDS: usize = 3
+pub let CUTS: usize = 4
+pub let SURFACES: usize = 5
+pub let DATA: usize = 6
+pub let FOOTAGE: usize = 7
+pub let DEPTH: usize = 8
+pub let SPEED: usize = 9
+pub let FINALE: usize = 10
 pub let TRANSITION: f64 = 0.6
 pub let BEAT: f64 = 0.5
 
@@ -124,9 +137,10 @@ fn next_cut(seconds: f64) -> f64:
 ## F - C - Dm - Bb, so the breakdown climbs F, C into the drop on Dm at
 ## 72 s; the finale resolves to Dm(add9).
 pub fn chord(seconds: f64) -> List[i64]:
-    if seconds >= STARTS[9]:
+    if seconds >= STARTS[FINALE]:
         return [50, 53, 57, 64]
-    match (i64(seconds / 4.0) + 2) % 4:
+    # Counted from the drop, so it lands on Dm.
+    match i64((seconds - STARTS[SPEED] + 400.0) / 4.0) % 4:
         0 => [50, 53, 57, 64]
         1 => [46, 50, 53, 57]
         2 => [53, 57, 60, 67]
@@ -142,8 +156,8 @@ pub fn hits() -> List[Hit]:
     # Every cut: an impact, with a reversed cymbal swelling into it.
     for k in 1..STARTS.len():
         cut := STARTS[k]
-        big := k == 8 || k == 9
-        swell := if big: 2.0 else if k == 1: 1.5 else: 1.0
+        big := k == SPEED || k == FINALE
+        swell := if big: 2.0 else if k == PIPELINE: 1.5 else: 1.0
         out.push(Hit { at: cut - swell, kind: .Swell, gain: if big: 0.8 else: 0.6, length: swell })
         out.push(Hit { at: cut, kind: .Impact, gain: if big: 1.0 else: 0.75 })
     out.sort_by(fn(a, b): a.at.total_cmp(b.at))
@@ -156,8 +170,8 @@ fn groove(out: &mut List[Hit], t: f64, s: usize) -> void:
     k := scene_at(t)
     cut := next_cut(t)
     to_cut := cut - t
-    full := (k >= 2 && k <= 6) || k == 8
-    light := k == 1
+    full := (k >= WRITTEN && k <= FOOTAGE) || k == SPEED
+    light := k == PIPELINE
     bar := usize((t - STARTS[k] + 1e-9) / 2.0)
     last_bar := to_cut <= 2.0 + 1e-9
     # A small random lift, the same every render.
@@ -165,7 +179,8 @@ fn groove(out: &mut List[Hit], t: f64, s: usize) -> void:
     if full || light:
         # The kick on every beat, resting on the last beat before the
         # cuts that open a new section (28, 56, 64, 82).
-        rests := to_cut <= BEAT + 1e-9 && (cut == 28.0 || cut == 56.0 || cut == 64.0 || cut == 82.0)
+        opens := cut == STARTS[CUTS] || cut == STARTS[FOOTAGE] || cut == STARTS[DEPTH] || cut == STARTS[FINALE]
+        rests := to_cut <= BEAT + 1e-9 && opens
         if s % 4 == 0 && !rests:
             out.push(Hit { at: t, kind: .Kick, gain: if light: 0.8 else: 1.0 })
     if light:
@@ -180,14 +195,14 @@ fn groove(out: &mut List[Hit], t: f64, s: usize) -> void:
     if full:
         if s == 4 || s == 12:
             out.push(Hit { at: t, kind: .Clap, gain: 1.0 })
-            if k == 8:
+            if k == SPEED:
                 out.push(Hit { at: t, kind: .Snare, gain: 0.55 })
         if s % 4 == 2:
             # Open on the off-beat, choked before the next kick.
             out.push(Hit { at: t, kind: .OpenHat, gain: 0.8 * lift, length: 0.22 })
-        else if k == 8 || k == 5 || s % 2 == 0:
+        else if k == SPEED || k == DATA || s % 2 == 0:
             out.push(Hit { at: t, kind: .Hat, gain: (if s % 2 == 0: 0.6 else: 0.38) * lift })
-        if k == 4 || k == 5 || k == 8:
+        if k == SURFACES || k == DATA || k == SPEED:
             out.push(
                 Hit {
                     at: t + (if s % 2 == 1: 0.01 else: 0.0),
@@ -195,11 +210,14 @@ fn groove(out: &mut List[Hit], t: f64, s: usize) -> void:
                     gain: (if s % 4 == 3: 0.4 else: 0.25) * lift
                 }
             )
-        rims := match k:
-            3 => s == 3 || s == 11
-            5 => s == 3 || s == 6 || s == 11 || s == 14
-            8 => s == 3 || s == 10
-            _ => false
+        rims := if k == WORDS || k == WRITTEN:
+            s == 3 || s == 11
+        else if k == DATA:
+            s == 3 || s == 6 || s == 11 || s == 14
+        else if k == SPEED:
+            s == 3 || s == 10
+        else:
+            false
         if rims:
             out.push(Hit { at: t, kind: .Rim, gain: 0.7 * lift })
         if last_bar && to_cut <= 1.0 + 1e-9:
@@ -209,12 +227,12 @@ fn groove(out: &mut List[Hit], t: f64, s: usize) -> void:
         else if bar % 4 == 3 && s >= 13:
             # A pickup closing each four-bar phrase.
             out.push(Hit { at: t, kind: .Rim, gain: 0.5 + 0.15 * f64(s - 13) })
-    if k == 7:
+    if k == DEPTH:
         # The breakdown: no kick; hats from its third bar, and a snare
         # build doubling its rate each bar to the drop.
         if bar >= 2 && s % 4 == 2:
             out.push(Hit { at: t, kind: .Hat, gain: 0.45 * lift })
-        build := t - 66.0
+        build := t - STARTS[DEPTH] - 2.0
         rate := if build < 0.0: 0 else if build < 2.0: 4 else if build < 4.0: 2 else: 1
         if rate > 0 && s % rate == 0:
             u := build / 6.0
@@ -249,7 +267,7 @@ pub fn compose(kit: &Kit) -> Stereo:
     master.mix(&bus, gain=1.0)
     # The finale's chord rings into a long tail.
     for i in 0..send.len():
-        g := if f64(i) / send.rate >= STARTS[9]: 0.7 else: 0.25
+        g := if f64(i) / send.rate >= STARTS[FINALE]: 0.7 else: 0.25
         send.left[i] += bus.left[i] * g
         send.right[i] += bus.right[i] * g
     # Plucks and bells, echoing left and right on the dotted eighth.
@@ -276,17 +294,18 @@ pub fn compose(kit: &Kit) -> Stereo:
 ## slowly through the groove, swept wide over the breakdown, open for
 ## the drop, closing on the final chord.
 fn pad_cutoff(t: f64) -> f64:
-    if t < 6.0:
-        return 500.0 * (1800.0 / 500.0) ** (t / 6.0)
-    if t < 18.0:
-        return 1800.0 + 800.0 * (t - 6.0) / 12.0
-    if t < 64.0:
-        return 3500.0 + 800.0 * (6.283185307179586 * (t - 18.0) / 16.0).sin()
-    if t < 72.0:
-        return 700.0 * 11.0 ** ((t - 64.0) / 8.0)
-    if t < 82.0:
+    let (groove, breakdown, drop, finale) = (STARTS[WRITTEN], STARTS[DEPTH], STARTS[SPEED], STARTS[FINALE])
+    if t < STARTS[PIPELINE]:
+        return 500.0 * (1800.0 / 500.0) ** (t / STARTS[PIPELINE])
+    if t < groove:
+        return 1800.0 + 800.0 * (t - STARTS[PIPELINE]) / (groove - STARTS[PIPELINE])
+    if t < breakdown:
+        return 3500.0 + 800.0 * (6.283185307179586 * (t - groove) / 16.0).sin()
+    if t < drop:
+        return 700.0 * 11.0 ** ((t - breakdown) / (drop - breakdown))
+    if t < finale:
         return 6500.0
-    6500.0 * (1200.0 / 6500.0) ** ((t - 82.0) / 8.0).min(1.0)
+    6500.0 * (1200.0 / 6500.0) ** ((t - finale) / 8.0).min(1.0)
 
 ## The pad: each two-bar chord fading in over 1.2 s (3 s for the first)
 ## and ringing 1.5 s into the next; the finale's chord holds to 88.5 s.
@@ -294,9 +313,9 @@ fn pad_cutoff(t: f64) -> f64:
 fn pad(bus: &mut Stereo) -> void:
     let mut rendered: List[(List[i64], f64, f64, Stereo)] = []
     let start = 0.0
-    while start < STARTS[9]:
+    while start < STARTS[FINALE]:
         # Two bars a chord; the finale's lands on its cut.
-        next := (start + 4.0 - start % 4.0).min(STARTS[9])
+        next := (start + 4.0 - start % 4.0).min(STARTS[FINALE])
         length := next - start + 1.5
         attack := if start == 0.0: 3.0 else: 1.2
         notes := chord(start)
@@ -323,7 +342,7 @@ fn pad(bus: &mut Stereo) -> void:
         bus.mix(&entry._3, at=start)
         start = next
     # The final chord, and its root an octave down, ringing to 88.5 s.
-    last := STARTS[9]
+    last := STARTS[FINALE]
     notes := chord(last)
     for (i, note) in notes.iter().enumerate():
         bus.saws(
@@ -371,12 +390,12 @@ fn arpeggio(bus: &mut Stereo) -> void:
         t += 0.75
         n += 1
     patterns := [[0, 1, 2, 3, 2, 1, 2, 3], [0, 2, 1, 3, 2, 3, 1, 2], [3, 2, 1, 0, 1, 2, 0, 1]]
-    for step in 0..usize(STARTS[9] / STEP):
+    for step in 0..usize(STARTS[FINALE] / STEP):
         t := f64(step) * STEP
         k := scene_at(t)
-        if k == 0:
+        if k == INTRO:
             continue
-        sixteenths := (k >= 2 && k <= 6) || k == 8
+        sixteenths := (k >= WRITTEN && k <= FOOTAGE) || k == SPEED
         if !sixteenths && step % 2 == 1:
             continue
         notes := chord(t)
@@ -385,11 +404,15 @@ fn arpeggio(bus: &mut Stereo) -> void:
         # Up an octave on the second half of each bar.
         octave := if step % 16 >= 8 && sixteenths: 24 else: 12
         note := notes[index] + octave
-        let (gain, bright, decay) = match k:
-            1 => (0.4, 0.5, 0.7)
-            7 => (0.35 + 0.2 * (t - 64.0) / 8.0, 0.4 + 0.4 * (t - 64.0) / 8.0, 0.9)
-            8 => (0.55, 0.8, 0.45)
-            _ => (0.45, 0.7, 0.5)
+        into := (t - STARTS[DEPTH]) / 8.0
+        let (gain, bright, decay) = if k == PIPELINE:
+            (0.4, 0.5, 0.7)
+        else if k == DEPTH:
+            (0.35 + 0.2 * into, 0.4 + 0.4 * into, 0.9)
+        else if k == SPEED:
+            (0.55, 0.8, 0.45)
+        else:
+            (0.45, 0.7, 0.5)
         accent := if step % 4 == 0: 1.0 else: 0.75
         pan := if step % 2 == 0: -0.35 else: 0.35
         bus.pluck(
@@ -402,12 +425,12 @@ fn arpeggio(bus: &mut Stereo) -> void:
             seed=u64(step + 17),
         )
     # The finale: the chord falling, slowing, and a last bell.
-    final := chord(STARTS[9])
+    final := chord(STARTS[FINALE])
     times := [0.0, 0.375, 0.75, 1.25, 2.0, 3.0]
     for i in 0..times.len():
         note := final[3 - i % 4] + (if i < 4: 24 else: 12)
         bus.pluck(
-            STARTS[9] + times[i],
+            STARTS[FINALE] + times[i],
             midi(note),
             0.22 - 0.02 * f64(i),
             decay=2.2,
@@ -415,7 +438,7 @@ fn arpeggio(bus: &mut Stereo) -> void:
             pan=if i % 2 == 0: -0.4 else: 0.4,
             seed=u64(300 + i),
         )
-    bus.bell(STARTS[9], midi(final[0] + 36), 0.07, decay=5.0)
+    bus.bell(STARTS[FINALE], midi(final[0] + 36), 0.07, decay=5.0)
 
 ## The bass: a sub on each chord's root through the groove and the drop,
 ## with saw-ish off-beat stabs an octave up in the drop, and the finale's
@@ -426,14 +449,14 @@ fn bass() -> Track:
     while t < LENGTH:
         k := scene_at(t)
         next := (t + 4.0 - t % 4.0).min(next_cut(t))
-        if k == 9:
+        if k == FINALE:
             low.sine(t, 6.5, midi(chord(t)[0] - 12), 0.8, attack=0.02, release=4.0)
             break
-        if k != 7:
+        if k != DEPTH:
             root := chord(t)[0] - 12
-            gain := if k == 1: 0.55 else: 0.8
+            gain := if k == PIPELINE: 0.55 else: 0.8
             low.sine(t, next - t, midi(root), gain, attack=0.02, release=0.04)
-            if k == 8:
+            if k == SPEED:
                 let s = t + 0.25
                 while s < next:
                     low.tone(s, 0.16, midi(root + 12), 0.25, attack=0.004, decay=0.08, harmonics=6)
@@ -505,7 +528,7 @@ tests:
     it("kicks on every beat while Scene 05 plays"):
         all := hits()
         for b in 0..16:
-            t := 38.0 + f64(b) * BEAT
+            t := STARTS[SURFACES] + f64(b) * BEAT
             assert(
                 all.any(fn(h): h.kind == .Kick && (h.at - t).abs() < 1e-9),
                 reason="no kick at $t",
@@ -521,10 +544,10 @@ tests:
     it("keeps the intro and the finale free of drums, and every hit on the grid"):
         for h in hits():
             if h.kind == .Kick || h.kind == .Clap || h.kind == .Hat:
-                assert(h.at >= STARTS[1] && h.at < STARTS[9])
+                assert(h.at >= STARTS[1] && h.at < STARTS[FINALE])
                 steps := h.at / STEP
                 assert((steps - steps.round()).abs() < 1e-9, reason="off the grid at ${h.at}")
-        assert(!hits().any(fn(h): h.kind == .Kick && h.at >= 64.0 && h.at < 72.0))
+        assert(!hits().any(fn(h): h.kind == .Kick && h.at >= STARTS[DEPTH] && h.at < STARTS[SPEED]))
 
     it("is the film's length, stereo, at 48 kHz"):
         quiet := Sample { rate: 48000.0, left: [0.5, 0.25], right: [0.5, 0.25] }

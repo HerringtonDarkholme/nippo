@@ -556,7 +556,7 @@ fn why(a: Assets, t: f64) -> Child $ Build:
 ## Where the conveyor is at `t`, in frames: one a second, each step a
 ## quick slide then a rest; it starts on the film's own frame here.
 fn conveyor(t: f64) -> f64:
-    start := FILM_FPS * (score.STARTS[8] + FLIGHT / 1000.0)
+    start := FILM_FPS * (score.STARTS[score.SPEED] + FLIGHT / 1000.0)
     s := ((t - FLIGHT) / 1000.0).max(0.0)
     step := s.floor()
     start.floor() + step + kit.move().apply(((s - step) / 0.35).min(1.0))
