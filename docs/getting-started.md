@@ -1,17 +1,20 @@
 # Getting started
 
-From nothing to a rendered video. You need a Mac with Apple silicon; nippo's renderer is built for
-`aarch64-apple-darwin` only.
+From nothing to a rendered video, on macOS or Linux (Windows through WSL). nippo's renderer is
+native code: releases carry it prebuilt for Apple-silicon Macs, and the installer builds it on any
+other machine, inside each new project.
 
 ## 1. Prerequisites
 
 | Tool | Why | Install |
 |---|---|---|
 | [hd](https://github.com/HerringtonDarkholme/hd-lang) | compiles and runs the project | `curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh \| sh`, then add the folder it prints to your `PATH` |
-| `ffmpeg` and `ffprobe` | encode the movie; read footage | `brew install ffmpeg` |
-| `git` | `hd` fetches dependencies with it | `xcode-select --install` |
+| `ffmpeg` and `ffprobe` | encode the movie; read footage | `brew install ffmpeg`, or `apt install ffmpeg` |
+| `git` | `hd` fetches dependencies with it | `xcode-select --install`, or your package manager |
+| [Rust](https://rustup.rs) | builds the renderer, except on Apple-silicon Macs | `curl https://sh.rustup.rs -sSf \| sh` |
+| a GPU wgpu supports | the renderer draws with Metal, Vulkan or DX12 | on Linux, your GPU's Vulkan driver |
 
-You don't need Rust. Each nippo release carries its native renderer prebuilt, in
+On an Apple-silicon Mac you don't need Rust: each release carries the renderer prebuilt, in
 `native/aarch64-apple-darwin/libhd_motion.dylib`. (To build hd itself from source instead:
 `cargo install --locked --git https://github.com/HerringtonDarkholme/hd-lang hd-lang`.)
 
@@ -21,18 +24,28 @@ You don't need Rust. Each nippo release carries its native renderer prebuilt, in
 curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video
 ```
 
-The script stops early if something is missing. Then it copies the starter of the newest release
-into `my-video`, runs `hd add HerringtonDarkholme/nippo@VERSION` there and runs the tests once.
-`NIPPO_VERSION=v0.1.0` picks a release.
+The script stops early if something is missing. It copies the starter into `my-video` and fetches
+the newest release into `my-video/.nippo`, which the project depends on by path: each project carries
+its own nippo, about 25 MB. If the release has no renderer for this machine, the script builds one
+there (a minute or two; only the library is kept). Then it runs the tests once.
+`NIPPO_VERSION=v0.1.0` picks a release, and `NIPPO_BUILD_NATIVE=1` builds the renderer even when one is
+present.
 
-By hand, it is the same few steps:
+By hand, it is the same few steps (TRIPLE is this machine's target, from `rustc -vV`; the library is
+`.so` on Linux):
 
 ```sh
-git clone --depth 1 --branch v0.1.0 https://github.com/HerringtonDarkholme/nippo /tmp/nippo
-cp -R /tmp/nippo/templates/starter my-video
-cd my-video
+git clone --depth 1 --branch v0.1.0 https://github.com/HerringtonDarkholme/nippo nippo-release
+cp -R nippo-release/templates/starter my-video
+mv nippo-release my-video/.nippo
+cd my-video/.nippo
+hd build                              # writes the header the renderer compiles against
+(cd native/provider && cargo build --release)
+mkdir -p native/TRIPLE && cp native/provider/target/release/libhd_motion.so native/TRIPLE/
+rm -rf .git native/provider/target    # keep only the library
+cd ..
 hd remove nippo                       # the template points at the nippo around it
-hd add HerringtonDarkholme/nippo      # the newest release; writes hd.toml and hd.sum
+hd add ./.nippo                       # writes hd.toml and hd.sum
 hd test
 ```
 
@@ -89,11 +102,11 @@ clips and transitions, looks, particles, charts, code, math, footage and sound.
 
 | You see | It means | Do |
 |---|---|---|
-| `native-provider-missing: package nippo has no C provider hd_motion for target aarch64-apple-darwin` | the nippo you depend on has no prebuilt renderer: a commit that isn't a release, or a checkout you haven't built | depend on a release (`hd add HerringtonDarkholme/nippo`), or build the checkout as below |
+| `native-provider-missing: package nippo has no C provider hd_motion for target TRIPLE` | the nippo you depend on has no renderer for this machine | run the installer, which builds it, or build it as below |
 | `missing-capability: main requires dep.nippo.native.Gpu ...` | `hd.toml` lacks a grant | copy the `[capabilities]` table from the starter |
 | `the C provider hd_motion ... was built for another version` | the renderer and the hd code disagree, usually a checkout rebuilt halfway | rebuild the renderer, or use a release |
 | `preparing hello: ... fonts/...` | a font path doesn't exist from where you ran `hd` | run from the project folder, or fix the path in `fonts()` |
-| `ffmpeg` not found while rendering | the encoder isn't on `PATH` | `brew install ffmpeg` |
+| `ffmpeg` not found while rendering | the encoder isn't on `PATH` | `brew install ffmpeg`, or `apt install ffmpeg` |
 | text drawn in the wrong font | text names a family the project didn't load | load the font in `fonts()` and name it with `font=` |
 
 `FontSet::bundled()` (Inter and JetBrains Mono) and `number(...)`, which always uses Inter, read
@@ -107,12 +120,8 @@ toolchain (`curl https://sh.rustup.rs -sSf | sh`) to build the renderer:
 
 ```sh
 git clone https://github.com/HerringtonDarkholme/nippo
-cd nippo
-(cd native/provider && cargo build --release)
-mkdir -p native/aarch64-apple-darwin
-cp native/provider/target/release/libhd_motion.dylib native/aarch64-apple-darwin/
-cd ..
-sh nippo/install.sh my-video    # the starter, depending on ./nippo by path
+sh nippo/install.sh my-video    # builds the renderer if missing; the starter depends on ./nippo
 ```
 
-Rebuild the renderer after pulling changes under `native/`.
+After pulling changes under `native/`, build the renderer again: `NIPPO_BUILD_NATIVE=1 sh
+nippo/install.sh another-video`, or by hand as in step 2.

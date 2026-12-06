@@ -43,8 +43,10 @@ The full example is [`src/examples/first_light.hd`](src/examples/first_light.hd)
 
 ## Get started
 
-nippo runs on macOS on Apple silicon. You need [hd](https://github.com/HerringtonDarkholme/hd-lang)
-and `ffmpeg`; the renderer comes prebuilt with each release.
+You need [hd](https://github.com/HerringtonDarkholme/hd-lang), `git` and `ffmpeg`. Releases carry the
+native renderer prebuilt for Apple-silicon Macs. On Linux, Intel Macs and other platforms the installer
+builds it for each new project (a minute or two), which needs [Rust](https://rustup.rs) and a GPU that wgpu supports (Metal,
+Vulkan or DX12).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh | sh   # hd
@@ -56,7 +58,8 @@ hd run --release -- render hello --out hello.mp4
 ```
 
 `install.sh` checks the prerequisites, copies [`templates/starter`](templates/starter) into
-`my-video` and makes it depend on the newest nippo release. The starter is one 5-second video: a
+`my-video`, and fetches the newest nippo release into `my-video/.nippo`, which the project depends on.
+It builds the renderer there if the release has none for this machine. The starter is one 5-second video: a
 title over a ribbon of light and a frame counter, in its own font, with tests. Edit
 `src/hello.hd`, then `hd test` and render again.
 
@@ -70,10 +73,12 @@ To run the example projects in this repository you also need a Rust toolchain, t
 renderer.
 
 ```sh
-# Build the native renderer once (and after changes under native/).
+# Build the native renderer once (and after changes under native/). TRIPLE is this
+# machine's target (rustc -vV | grep host); the file is .so on Linux, .dll on Windows.
+hd build    # writes native/include/nippo.h, which the renderer compiles against
 (cd native/provider && cargo build --release)
-mkdir -p native/aarch64-apple-darwin
-cp native/provider/target/release/libhd_motion.dylib native/aarch64-apple-darwin/
+mkdir -p native/TRIPLE
+cp native/provider/target/release/libhd_motion.dylib native/TRIPLE/
 
 hd run --release -- list                                          # the projects
 hd run --release -- still showcase --at 12000 --out frame.png      # one frame, at 12 s
