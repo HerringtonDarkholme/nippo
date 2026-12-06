@@ -28,6 +28,12 @@ fail() { printf 'nippo install: %s\n' "$*" >&2; exit 1; }
 
 command -v hd >/dev/null 2>&1 || fail "hd is not on PATH; install it with:
   curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh | sh"
+# The starter's hd.sum pins nippo's renderers, which hd reads from 0.0.10.
+hd_version=$(hd --version 2>/dev/null | sed -n 's/^hd \([0-9][0-9.]*\).*/\1/p')
+case "$hd_version" in
+  0.0.[0-9]) fail "nippo needs hd 0.0.10 or later, and this is hd $hd_version; update it with:
+  curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh | sh" ;;
+esac
 command -v git >/dev/null 2>&1 || fail "git is not on PATH; install git first"
 if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
   say "warning: ffmpeg or ffprobe is not on PATH; stills work, but movies and footage need them"
