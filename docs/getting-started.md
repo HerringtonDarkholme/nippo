@@ -2,7 +2,8 @@
 
 From nothing to a rendered video, on macOS or Linux (Windows through WSL). nippo's renderer is
 native code: releases carry it prebuilt for macOS (Apple silicon and Intel) and Linux (x86_64 and
-arm64). On any other machine the installer builds it, inside each new project.
+arm64), and `hd fetch` downloads the one for your machine. On any other machine you build it once
+from nippo's source.
 
 ## 1. Prerequisites
 
@@ -36,37 +37,26 @@ refused, even if the release changes. Commit `hd.sum`. A cached renderer needs n
 
 ### On another platform
 
-No release carries a renderer for it, so nippo's installer builds one, which needs Rust:
+No release carries a renderer for it, so build one from nippo's source, and make the project depend
+on that copy of nippo. You need [Rust](https://rustup.rs), and on Linux `apt install
+libfontconfig1-dev pkg-config`. TRIPLE is this machine's target, from `rustc -vV`; the library is
+`libhd_motion.so` on Linux and other Unix systems, and `hd_motion.dll` on Windows.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video
-```
-
-The script stops early if something is missing. It copies the starter into `my-video` and fetches
-the newest release into `my-video/.nippo`, which the project depends on by path: each project carries
-its own nippo, about 25 MB. The renderer for this machine comes from the release's downloads,
-checked against its `SHA256SUMS`; only when there is none does the script build one there (a minute or
-two; only the library is kept). Then it runs the tests once.
-`NIPPO_VERSION=v0.1.0` picks a release, and `NIPPO_BUILD_NATIVE=1` builds the renderer even when one is
-present.
-
-By hand, it is the same few steps (TRIPLE is this machine's target, from `rustc -vV`; the library is
-`.so` on Linux):
-
-```sh
-git clone --depth 1 https://github.com/HerringtonDarkholme/nippo-starter my-video
-git clone --depth 1 --branch v0.1.0 https://github.com/HerringtonDarkholme/nippo my-video/.nippo
-rm -rf my-video/.git
-cd my-video/.nippo
+hd new -t HerringtonDarkholme/nippo-starter my-video
+git clone --depth 1 --branch v0.1.0 https://github.com/HerringtonDarkholme/nippo
+cd nippo
 hd build                              # writes the header the renderer compiles against
 (cd native/provider && cargo build --release)
 mkdir -p native/TRIPLE && cp native/provider/target/release/libhd_motion.so native/TRIPLE/
-rm -rf .git native/provider/target    # keep only the library
-cd ..
-hd remove nippo                       # the template points at the nippo around it
-hd add ./.nippo                       # writes hd.toml and hd.sum
+cd ../my-video
+hd remove nippo
+hd add ../nippo                       # depend on the copy that has the renderer
 hd test
 ```
+
+hd loads the renderer from `nippo/native/TRIPLE/`, and a path dependency never downloads. One copy
+of nippo can serve several projects.
 
 ## 3. Render
 
@@ -151,7 +141,7 @@ clips and transitions, looks, particles, charts, code, math, footage and sound.
 
 | You see | It means | Do |
 |---|---|---|
-| `native-provider-missing: package nippo has no C provider hd_motion for target TRIPLE` | the nippo you depend on has no renderer for this machine | on macOS and Linux, run `hd fetch`; elsewhere, run the installer, which builds it |
+| `native-provider-missing: package nippo has no C provider hd_motion for target TRIPLE` | the nippo you depend on has no renderer for this machine | on macOS and Linux, run `hd fetch`; elsewhere, build it as in [step 2](#on-another-platform) |
 | `missing-capability: main requires dep.nippo.native.Gpu ...` | `hd.toml` lacks a grant | copy the `[capabilities]` table from the starter |
 | `the C provider hd_motion ... was built for another version` | the renderer and the hd code disagree, usually a checkout rebuilt halfway | rebuild the renderer, or use a release |
 | `preparing hello: ... fonts/...` | a font path doesn't exist from where you ran `hd` | run from the project folder, or fix the path in `fonts()` |
@@ -164,13 +154,7 @@ your fonts by path as the starter does.
 
 ## Working from a nippo checkout
 
-To use an unreleased nippo, or to change nippo itself, depend on a checkout. You need a Rust
-toolchain (`curl https://sh.rustup.rs -sSf | sh`) to build the renderer:
-
-```sh
-git clone https://github.com/HerringtonDarkholme/nippo
-sh nippo/install.sh my-video    # builds the renderer if missing; the starter depends on ./nippo
-```
-
-After pulling changes under `native/`, build the renderer again: `NIPPO_BUILD_NATIVE=1 sh
-nippo/install.sh another-video`, or by hand as in step 2.
+To use an unreleased nippo, or to change nippo itself, depend on a checkout: clone nippo without
+`--depth` or `--branch`, build its renderer, and `hd add` it, as in [step 2](#on-another-platform).
+After pulling changes under `native/`, run `hd build` and the `cargo build` again, and copy the
+library over the old one.

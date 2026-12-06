@@ -63,9 +63,9 @@ title over a ribbon of light and a frame counter, in its own font, with tests. `
 renderer against the hash the starter's `hd.sum` holds for it. Edit `src/hello.hd`,
 then `hd test` and render again.
 
-On another platform, nippo's installer makes the same project and builds the renderer, which needs
-[Rust](https://rustup.rs):
-`curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video`.
+On another platform, build the renderer from nippo's source, which needs [Rust](https://rustup.rs):
+[getting started](https://herringtondarkholme.github.io/nippo/docs/getting-started.html#on-another-platform)
+shows how.
 
 [Getting started](https://herringtondarkholme.github.io/nippo/docs/getting-started.html) covers the same steps by hand, what each file of the
 starter does, the commands, and the errors you might meet. For the API, read the
