@@ -51,7 +51,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - uses: HerringtonDarkholme/setup-hd@v1
@@ -89,7 +89,7 @@ jobs:
       - name: Render a frame
         continue-on-error: true
         run: hd run --release -- still first-light --at 1000 --out frame.png
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: renderer-${{ matrix.target }}
           path: dist/*
@@ -103,7 +103,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: renderer-*
           merge-multiple: true
