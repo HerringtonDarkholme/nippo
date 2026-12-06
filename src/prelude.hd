@@ -59,6 +59,7 @@ pub use pkg.node.{
     stroke,
     text,
 }
+pub use pkg.footage.{Footage, prepare_footage}
 pub use pkg.particles.{
     Amount,
     ParticleAssembly,
@@ -75,12 +76,16 @@ pub use pkg.prepare.{
     Speaking,
     Speech,
     SpeechSegment,
+    Still,
     Voice,
     VoiceTrack,
+    audio_file,
+    prepare_image,
     validate,
     voiceover,
 }
 pub use pkg.style.{Cap, Color, Join, Paint, StrokeStyle, hex}
+pub use pkg.svg.{Svg, prepare_svg, trace}
 pub use pkg.time.{
     Ease,
     Frame,

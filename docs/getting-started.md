@@ -96,6 +96,34 @@ my-video/
 - **`tests:`** at the end of `hello.hd` run with `hd test`. They check what needs no GPU: the
   counter's arithmetic and the video's length.
 
+### Your own images, sound, footage and drawings
+
+Like fonts, they are files of your package, read once while the video is prepared, by paths
+relative to the folder you run `hd` in. Prepare them in the project's `build`, then use them in the
+scene:
+
+```hd
+fn build!() -> Result[List[Video], PrepareError] $ Preparing:
+    logo := prepare_image!("assets/logo.png")?      # PNG or JPEG
+    music := audio_file!("assets/music.mp3")?       # anything ffmpeg reads: MP3, WAV, M4A, FLAC, Ogg
+    clip := prepare_footage!("assets/clip.mp4")?    # a video file, with its sound
+    shape := prepare_svg!("assets/shape.svg")?      # an SVG drawing
+    video := Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(3), hex("#0b1020"), fonts())
+        .scene(fn():
+            logo.draw(width=480.0)
+            clip.play(width=480.0).translate(560.0, 0.0)
+            shape.draw(fn(id: string, n: Node) -> Node: n).translate(0.0, 320.0)
+        )
+        .images([logo])                              # every image the scene draws
+        .audio(music)
+        .audio(clip.sound().gain_db(-6.0))           # each .audio(...) adds a track to the mix
+    .Ok([video])
+```
+
+`AudioClip.at(ms(1000))` starts a sound later, and `.from(...)`, `.gain_db(...)` and `.fade_out(...)`
+trim and shape it. Fonts may be `.ttf`, `.otf` or `.ttc` collections. Images other than PNG and JPEG
+are refused when the video is prepared, naming the file.
+
 Everything a project names comes from `dep.nippo`, one flat list: `use dep.nippo.{Video, text, ...}`.
 [`src/lib.hd`](../src/lib.hd) lists it. The [examples](../src/examples/) show the rest of the API:
 clips and transitions, looks, particles, charts, code, math, footage and sound.
