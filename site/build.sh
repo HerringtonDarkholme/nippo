@@ -49,4 +49,64 @@ for md in $NIPPO_PAGES; do
     --toc --toc-depth=3 --syntax-highlighting=none \
     -V root="$root" -V source="$md" -M pagetitle="$title" -o "$out/$html"
 done
+# For language models (llmstxt.org), made here and never committed:
+# llms.txt indexes the pages; llms-full.txt holds, as one file, what writing
+# a nippo video needs.
+site=https://herringtondarkholme.github.io/nippo
+cat > "$out/llms.txt" <<EOF
+# nippo
+
+> nippo is a video library for hd (https://github.com/HerringtonDarkholme/hd-lang), made for AI coding agents. A video is an hd program: every frame is a pure function of time, drawn on the GPU by a native renderer (Vello on WebGPU) and encoded with ffmpeg.
+
+Start a project with \`hd new -t HerringtonDarkholme/nippo-starter my-video\`, then \`hd fetch\`, which downloads nippo's prebuilt renderer for macOS or Linux. Render with \`hd run --release -- render hello --out hello.mp4\`. Everything a project names comes from \`dep.nippo\`. hd is not Python or Rust; the hd-lang skill (https://github.com/HerringtonDarkholme/hd-skill) teaches the language.
+
+## Docs
+
+- [Getting started]($site/docs/getting-started.html): create, render, check and fix a project; its own fonts, images, audio, footage and SVG
+- [The nippo skill]($site/skills/nippo/SKILL.html): the model, the check-and-look loop, and mistakes the compiler doesn't catch
+- [nippo by job]($site/skills/nippo/api.html): every public name, grouped by what it does
+- [Everything above, as one file]($site/llms-full.txt): the docs, the skill and three complete example projects
+
+## Examples
+
+- [A title card](https://github.com/HerringtonDarkholme/nippo/blob/main/skills/nippo/examples/title.hd): word reveals, a spring, a glow, fades
+- [Scenes](https://github.com/HerringtonDarkholme/nippo/blob/main/skills/nippo/examples/scenes.hd): transitions, stagger, keyframes, retiming and a WGSL shader
+- [Media](https://github.com/HerringtonDarkholme/nippo/blob/main/skills/nippo/examples/media.hd): a project's own image, footage, music, sound effect and SVG
+- [The starter project](https://github.com/HerringtonDarkholme/nippo-starter): a five-second video with tests, and agent skills for hd and nippo
+
+## Design
+
+- [Overview]($site/docs/design/index.html): goals and principles
+- [Authoring]($site/docs/design/1-authoring.html): projects, views, components and the builder style
+- [Time]($site/docs/design/2-time.html): clocks, clips, series, retiming and easing
+- [Content]($site/docs/design/3-content.html): text, morphs, captions, charts and prepared assets
+- [Verification]($site/docs/design/6-verification.html): the checks a video declares
+
+## Optional
+
+- [Rendering]($site/docs/design/4-rendering.html): how frames are drawn
+- [The native boundary]($site/docs/design/5-native.html): the renderer's C interface
+- [Background]($site/docs/background.html): research and the reasons for decisions
+- [Source](https://github.com/HerringtonDarkholme/nippo)
+EOF
+{
+  printf '# nippo: everything needed to write a nippo video\n\n'
+  printf 'nippo is a video library for hd, made for AI coding agents. Below, as one file:\n'
+  printf 'getting started, the agent skill, the API by job, three complete example\n'
+  printf 'projects (each checked against nippo), and the design chapters on authoring,\n'
+  printf 'time, content and checks. Source: https://github.com/HerringtonDarkholme/nippo\n'
+  for f in docs/getting-started.md skills/nippo/SKILL.md skills/nippo/api.md \
+    skills/nippo/examples/title.hd skills/nippo/examples/scenes.hd skills/nippo/examples/media.hd \
+    docs/design/README.md docs/design/1-authoring.md docs/design/2-time.md \
+    docs/design/3-content.md docs/design/6-verification.md; do
+    printf '\n\n================================================================\n'
+    printf 'File: %s\n' "$f"
+    printf '================================================================\n\n'
+    case "$f" in
+      *.hd) printf '```hd\n'; cat "$f"; printf '```\n' ;;
+      *) cat "$f" ;;
+    esac
+  done
+} > "$out/llms-full.txt"
+
 echo "built $out"
