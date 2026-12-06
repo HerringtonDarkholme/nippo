@@ -8,19 +8,19 @@ arm64). On any other machine the installer builds it, inside each new project.
 
 | Tool | Why | Install |
 |---|---|---|
-| [hd](https://github.com/HerringtonDarkholme/hd-lang) | compiles and runs the project | `curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh \| sh`, then add the folder it prints to your `PATH` |
+| [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.10 or later | compiles and runs the project; downloads the renderer | `curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh \| sh`, then add the folder it prints to your `PATH` |
 | `ffmpeg` and `ffprobe` | encode the movie; read footage | `brew install ffmpeg`, or `apt install ffmpeg` |
 | `git` | `hd` fetches dependencies with it | `xcode-select --install`, or your package manager |
 | [Rust](https://rustup.rs), only off those platforms | builds the renderer where no release carries one | `curl https://sh.rustup.rs -sSf \| sh`; on Linux also `apt install libfontconfig1-dev pkg-config` |
 | a GPU wgpu supports | the renderer draws with Metal, Vulkan or DX12 | on Linux, your GPU's Vulkan driver |
 
 On those four platforms you don't need Rust: each release attaches its renderers as downloads, one
-per target, with a `SHA256SUMS` file. (To build hd itself from source instead:
+per target, with a `SHA256SUMS` file, and `hd fetch` downloads the one for your machine. (To build hd itself from source instead:
 `cargo install --locked --git https://github.com/HerringtonDarkholme/hd-lang hd-lang`.)
 
 ## 2. Create a project
 
-With hd 0.0.10 or later, on those four platforms:
+On macOS and Linux (arm64 and x86_64):
 
 ```sh
 hd new -t HerringtonDarkholme/nippo-starter my-video
@@ -31,12 +31,12 @@ hd test
 
 `hd new -t` copies [nippo-starter](https://github.com/HerringtonDarkholme/nippo-starter) into
 `my-video`. `hd fetch` downloads nippo and the renderer built for this machine from nippo's release,
-checks it against the release's `SHA256SUMS`, and records its hash in `hd.sum`. Commit `hd.sum`:
-later downloads must match it, even if the release changes.
+and checks it against the hash the starter's `hd.sum` holds for it: a renderer that doesn't match is
+refused, even if the release changes. Commit `hd.sum`. A cached renderer needs no network.
 
-### With hd 0.0.9, or on another platform
+### On another platform
 
-nippo's installer downloads the renderer itself, and builds it where no release carries one:
+No release carries a renderer for it, so nippo's installer builds one, which needs Rust:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video
@@ -151,7 +151,7 @@ clips and transitions, looks, particles, charts, code, math, footage and sound.
 
 | You see | It means | Do |
 |---|---|---|
-| `native-provider-missing: package nippo has no C provider hd_motion for target TRIPLE` | the nippo you depend on has no renderer for this machine | run the installer, which builds it, or build it as below |
+| `native-provider-missing: package nippo has no C provider hd_motion for target TRIPLE` | the nippo you depend on has no renderer for this machine | on macOS and Linux, run `hd fetch`; elsewhere, run the installer, which builds it |
 | `missing-capability: main requires dep.nippo.native.Gpu ...` | `hd.toml` lacks a grant | copy the `[capabilities]` table from the starter |
 | `the C provider hd_motion ... was built for another version` | the renderer and the hd code disagree, usually a checkout rebuilt halfway | rebuild the renderer, or use a release |
 | `preparing hello: ... fonts/...` | a font path doesn't exist from where you ran `hd` | run from the project folder, or fix the path in `fonts()` |

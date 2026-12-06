@@ -1,6 +1,7 @@
 #!/bin/sh
-# Create a nippo project from nippo-starter, ready to render. With hd 0.0.10
-# or later, `hd new -t HerringtonDarkholme/nippo-starter` does this instead.
+# Create a nippo project from nippo-starter, ready to render, on a platform
+# without a prebuilt renderer: it builds one. On macOS and Linux,
+# `hd new -t HerringtonDarkholme/nippo-starter` and `hd fetch` do this instead.
 #
 #   curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video
 #

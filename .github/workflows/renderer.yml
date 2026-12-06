@@ -1,10 +1,14 @@
 # nippo's native renderer, prebuilt for each platform a release supports and
-# attached to the release as downloads, with a SHA256SUMS file. install.sh
-# downloads the one for its machine, so most users need no Rust.
+# attached to the release as downloads, with a SHA256SUMS file. hd 0.0.10
+# downloads the one for its machine during hd fetch, so most users need no
+# Rust. The names, <target>-libhd_motion.<ext>, are the ones hd looks for.
 #
 # Runs when a v* tag is pushed, or by hand for a tag that exists already
 # (Actions → Renderer → Run workflow). It creates the GitHub release if the
-# tag has none, and replaces downloads of the same name.
+# tag has none. It never replaces a published renderer: projects pin each
+# renderer's hash in hd.sum, and a rebuild has other bytes, so replacing one
+# would break every project that pinned it. A run for a release that has
+# any fails before uploading anything.
 
 name: Renderer
 
@@ -28,7 +32,7 @@ env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
   # The hd that writes the header the renderer compiles against, and runs
   # the checks below.
-  HD_VERSION: v0.0.8
+  HD_VERSION: v0.0.10
 
 jobs:
   build:
@@ -118,4 +122,10 @@ jobs:
           cat SHA256SUMS
           gh release view "$TAG" >/dev/null 2>&1 ||
             gh release create "$TAG" --verify-tag --title "nippo $TAG" --notes "nippo $TAG"
-          gh release upload "$TAG" * --clobber
+          # A release gets its renderers once, all together with their sums.
+          if gh release view "$TAG" --json assets --jq '.assets[].name' |
+            grep -qE -- '-libhd_motion\.|^SHA256SUMS$'; then
+            echo "::error::$TAG already has renderers; they are pinned in projects' hd.sum, so they stay"
+            exit 1
+          fi
+          gh release upload "$TAG" *

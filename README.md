@@ -60,11 +60,11 @@ hd run --release -- render hello --out hello.mp4
 
 [nippo-starter](https://github.com/HerringtonDarkholme/nippo-starter) is one 5-second video: a
 title over a ribbon of light and a frame counter, in its own font, with tests. `hd fetch` checks the
-renderer against the release's `SHA256SUMS` and pins its hash in `hd.sum`. Edit `src/hello.hd`,
+renderer against the hash the starter's `hd.sum` holds for it. Edit `src/hello.hd`,
 then `hd test` and render again.
 
-With hd 0.0.9, or on another platform, nippo's installer makes the same project and downloads or
-builds the renderer itself (building needs [Rust](https://rustup.rs)):
+On another platform, nippo's installer makes the same project and builds the renderer, which needs
+[Rust](https://rustup.rs):
 `curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video`.
 
 [Getting started](https://herringtondarkholme.github.io/nippo/docs/getting-started.html) covers the same steps by hand, what each file of the
