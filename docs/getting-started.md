@@ -1,8 +1,8 @@
 # Getting started
 
 From nothing to a rendered video, on macOS or Linux (Windows through WSL). nippo's renderer is
-native code: releases carry it prebuilt for Apple-silicon Macs, and the installer builds it on any
-other machine, inside each new project.
+native code: releases carry it prebuilt for macOS (Apple silicon and Intel) and Linux (x86_64 and
+arm64). On any other machine the installer builds it, inside each new project.
 
 ## 1. Prerequisites
 
@@ -11,11 +11,12 @@ other machine, inside each new project.
 | [hd](https://github.com/HerringtonDarkholme/hd-lang) | compiles and runs the project | `curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh \| sh`, then add the folder it prints to your `PATH` |
 | `ffmpeg` and `ffprobe` | encode the movie; read footage | `brew install ffmpeg`, or `apt install ffmpeg` |
 | `git` | `hd` fetches dependencies with it | `xcode-select --install`, or your package manager |
-| [Rust](https://rustup.rs) | builds the renderer, except on Apple-silicon Macs | `curl https://sh.rustup.rs -sSf \| sh` |
+| [Rust](https://rustup.rs), only off those platforms | builds the renderer where no release carries one | `curl https://sh.rustup.rs -sSf \| sh` |
 | a GPU wgpu supports | the renderer draws with Metal, Vulkan or DX12 | on Linux, your GPU's Vulkan driver |
 
-On an Apple-silicon Mac you don't need Rust: each release carries the renderer prebuilt, in
-`native/aarch64-apple-darwin/libhd_motion.dylib`. (To build hd itself from source instead:
+On those four platforms you don't need Rust: each release attaches its renderers as downloads, one
+per target, with a `SHA256SUMS` file. (v0.1.0 predates them; it carries only the Apple-silicon one, in
+`native/aarch64-apple-darwin/`.) (To build hd itself from source instead:
 `cargo install --locked --git https://github.com/HerringtonDarkholme/hd-lang hd-lang`.)
 
 ## 2. Create a project
@@ -26,8 +27,9 @@ curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/inst
 
 The script stops early if something is missing. It copies the starter into `my-video` and fetches
 the newest release into `my-video/.nippo`, which the project depends on by path: each project carries
-its own nippo, about 25 MB. If the release has no renderer for this machine, the script builds one
-there (a minute or two; only the library is kept). Then it runs the tests once.
+its own nippo, about 25 MB. The renderer for this machine comes from the release's downloads,
+checked against its `SHA256SUMS`; only when there is none does the script build one there (a minute or
+two; only the library is kept). Then it runs the tests once.
 `NIPPO_VERSION=v0.1.0` picks a release, and `NIPPO_BUILD_NATIVE=1` builds the renderer even when one is
 present.
 

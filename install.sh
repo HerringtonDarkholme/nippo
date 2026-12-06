@@ -5,10 +5,12 @@
 #
 # It checks the prerequisites, copies the starter into ./my-video and
 # fetches the newest nippo release into my-video/.nippo, which the project
-# depends on. There it builds nippo's native renderer for this machine,
-# unless the release already holds one for it. Run from a nippo checkout
-# (sh path/to/nippo/install.sh my-video), the project depends on the
-# checkout instead, and the renderer is built there if it is missing.
+# depends on. nippo's native renderer comes from the release: its prebuilt
+# download for this machine, checked against the release's SHA256SUMS.
+# Only when there is none does it build the renderer there, which needs
+# Rust. Run from a nippo checkout (sh path/to/nippo/install.sh my-video),
+# the project depends on the checkout instead, and the renderer is built
+# there if it is missing.
 #
 # Environment:
 #   NIPPO_VERSION       release tag to use, for example v0.1.0 (default: newest)
@@ -29,19 +31,37 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; 
 fi
 [ ! -e "$name" ] || fail "$name already exists"
 
-# The target hd loads the renderer for, and the library's file name there.
-triple=""
-if command -v rustc >/dev/null 2>&1; then
-  triple=$(rustc -vV | sed -n 's/^host: //p')
+# A failed install leaves nothing behind: not the half-made project, not
+# the download folder.
+tmp=$(mktemp -d)
+finished=0
+cleanup() {
+  rm -rf "$tmp"
+  if [ "$finished" = 0 ]; then rm -rf "$name"; fi
+}
+trap cleanup EXIT
+
+# The target hd loads the renderer for, as hd's own installer picks it:
+# an x86_64 shell under Rosetta on Apple silicon still runs the arm64 hd.
+case "$(uname -s)" in
+  Darwin) os=apple-darwin ;;
+  Linux) os=unknown-linux-gnu ;;
+  MINGW* | MSYS* | CYGWIN*) os=pc-windows-msvc ;;
+  *) os="" ;;
+esac
+case "$(uname -m)" in
+  arm64 | aarch64) arch=aarch64 ;;
+  x86_64 | amd64) arch=x86_64 ;;
+  *) arch="" ;;
+esac
+if [ "$os" = apple-darwin ] && [ "$arch" = x86_64 ] &&
+  [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
+  arch=aarch64
 fi
-if [ -z "$triple" ]; then
-  case "$(uname -s)/$(uname -m)" in
-    Darwin/arm64) triple=aarch64-apple-darwin ;;
-    Darwin/x86_64) triple=x86_64-apple-darwin ;;
-    Linux/x86_64) triple=x86_64-unknown-linux-gnu ;;
-    Linux/aarch64 | Linux/arm64) triple=aarch64-unknown-linux-gnu ;;
-    *) fail "cannot tell this machine's target; install Rust (https://rustup.rs) and run again" ;;
-  esac
+triple="$arch-$os"
+if [ -z "$os" ] || [ -z "$arch" ]; then
+  command -v rustc >/dev/null 2>&1 || fail "cannot tell this machine's target; install Rust (https://rustup.rs) and run again"
+  triple=$(rustc -vV | sed -n 's/^host: //p')
 fi
 case "$triple" in
   *-apple-*) library=libhd_motion.dylib ;;
@@ -66,8 +86,6 @@ else
     [ -n "$version" ] || fail "$repo has no release yet"
   fi
   say "fetching nippo $version"
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$version" \
     "https://github.com/$repo" "$tmp/nippo" || fail "cannot fetch $repo at $version"
   rm -rf "$tmp/nippo/.git"
@@ -76,10 +94,39 @@ else
   nippo="$(cd "$name/.nippo" && pwd)"
 fi
 
-# The renderer: built here, once, unless this machine's is already present.
 built="$nippo/native/$triple/$library"
-if [ ! -f "$built" ] || [ "${NIPPO_BUILD_NATIVE:-0}" = "1" ]; then
-  command -v cargo >/dev/null 2>&1 || fail "nippo's renderer must be built for $triple, which needs Rust; install it from https://rustup.rs and run again"
+force="${NIPPO_BUILD_NATIVE:-0}"
+
+# The renderer, first from the release's downloads: the file for this
+# target, checked against SHA256SUMS. A release without one, or a machine
+# without curl or wget and a SHA-256 tool, falls through to building.
+if [ ! -f "$built" ] && [ "$force" != 1 ] && [ "$nippo" != "$here" ]; then
+  if command -v curl >/dev/null 2>&1; then
+    fetch() { curl -fsSL "$1" -o "$2" 2>/dev/null; }
+  elif command -v wget >/dev/null 2>&1; then
+    fetch() { wget -q "$1" -O "$2"; }
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest() { sha256sum "$1" | cut -d' ' -f1; }
+  elif command -v shasum >/dev/null 2>&1; then
+    digest() { shasum -a 256 "$1" | cut -d' ' -f1; }
+  fi
+  asset="$triple-$library"
+  base="https://github.com/$repo/releases/download/$version"
+  if command -v fetch >/dev/null 2>&1 && command -v digest >/dev/null 2>&1 &&
+    fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" && fetch "$base/$asset" "$tmp/$asset"; then
+    want=$(awk -v name="$asset" '$2 == name { print $1 }' "$tmp/SHA256SUMS")
+    [ -n "$want" ] || fail "$asset is missing from the release's SHA256SUMS"
+    [ "$(digest "$tmp/$asset")" = "$want" ] || fail "the downloaded $asset doesn't match its checksum; nothing was installed"
+    mkdir -p "$nippo/native/$triple"
+    mv "$tmp/$asset" "$built"
+    say "downloaded nippo's renderer for $triple"
+  fi
+fi
+
+# Otherwise the renderer is built here, which needs Rust.
+if [ ! -f "$built" ] || [ "$force" = 1 ]; then
+  command -v cargo >/dev/null 2>&1 || fail "nippo has no prebuilt renderer for $triple, so it must be built, which needs Rust; install it from https://rustup.rs and run again"
   say "building nippo's renderer for $triple (a few minutes)"
   # hd build writes native/include/nippo.h, the header the renderer's
   # function tables are compiled against.
@@ -106,6 +153,7 @@ fi
 git init --quiet 2>/dev/null || true
 say "checking $name"
 hd test >/dev/null || fail "the starter's tests fail in $name; run hd test there to see why"
+finished=1
 
 say "
 created $name. Render the video:
