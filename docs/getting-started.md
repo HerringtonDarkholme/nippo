@@ -44,7 +44,7 @@ libfontconfig1-dev pkg-config`. TRIPLE is this machine's target, from `rustc -vV
 
 ```sh
 hd new -t HerringtonDarkholme/nippo-starter my-video
-git clone --depth 1 --branch v0.1.0 https://github.com/HerringtonDarkholme/nippo
+git clone --depth 1 --branch v0.2.0 https://github.com/HerringtonDarkholme/nippo
 cd nippo
 hd build                              # writes the header the renderer compiles against
 (cd native/provider && cargo build --release)
