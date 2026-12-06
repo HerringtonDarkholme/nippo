@@ -1,4 +1,4 @@
 $ hd run --release -- render construct
-2700 frames (0 repeated) in 12.264 s: 220.2 fps
-  sound measured -13.3 LUFS, gain -0.4 dB, limited
-  hd build 4.905 s, native 7.359 s (gpu 3.078 s, waiting on the encoder 1.928 s)
+3000 frames (0 repeated) in 12.078 s: 248.4 fps
+  sound measured -14.7 LUFS, gain 1.1 dB, limited
+  hd build 4.659 s, native 7.419 s (gpu 2.300 s, waiting on the encoder 2.538 s)

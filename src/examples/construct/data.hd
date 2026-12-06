@@ -309,12 +309,13 @@ pub fn view(a: Assets) -> Child $ Drawing:
         kit.paper_ground()
         paper_light(t)
         kit.show(
-            add(on_baseline("Make change visible.", headline_role(), kit.ink(), 104.0, 235.0)),
+            add(on_baseline("The chart follows the data.", headline_role(), kit.ink(), 104.0, 235.0)),
             t,
             0.0,
             duration=300.0,
             rise=16.0,
         )
+        subline(t)
         plot := group:
             spray(a, t, kit.progress(t, 100.0, 900.0, kit.enter()))
             chart(values_at(t), t)
@@ -322,6 +323,31 @@ pub fn view(a: Assets) -> Child $ Drawing:
         counter(t)
         code_card(a, t)
         formula(a, t)
+
+# What each beat shows, said plainly under the headline: from when.
+SUBLINES := [
+    (300.0, "These bars are drawn from a list of numbers in the code."),
+    (PROOF + 200.0, "Edit the list, and every bar eases to its new value."),
+    (FORMULA_AT, "That easing, written as math and typeset in the frame."),
+]
+
+fn subline_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 600.0, size: 36.0, tracking: -0.2, leading: 44.0 }
+
+## The line under the headline for the beat at `t`, crossfading as the
+## beats change.
+fn subline(t: f64) -> Child $ Build:
+    group:
+        for (k, line) in SUBLINES.iter().enumerate():
+            let (from, words) = line
+            until := if k + 1 < SUBLINES.len(): SUBLINES[k + 1]._0 else: SCENE + 1000.0
+            shown := kit.progress(t, from, 350.0, kit.enter()) * (1.0 - kit.progress(t, until - 250.0, 250.0, kit.exit()))
+            if shown > 0.0:
+                add(
+                    on_baseline(words, subline_role(), kit.muted_paper(), 108.0, 306.0)
+                        .translate(0.0, 8.0 * (1.0 - shown))
+                        .opacity(shown),
+                )
 
 ## A line of `role` text whose baseline is at `baseline`, starting at `x`.
 fn on_baseline(content: string, role: kit.Role, color: Color, x: f64, baseline: f64) -> Node:

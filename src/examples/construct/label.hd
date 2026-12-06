@@ -45,10 +45,12 @@ pub fn corner(
 # one call shows at a time.
 fn one_at_a_time(features: &List[kit.Feature]) -> List[kit.Feature]:
     let mut out: List[kit.Feature] = []
-    for f in features:
+    for (i, f) in features.iter().enumerate():
         let mut end = f.to
-        for g in features:
-            if g.from > f.from && g.from < end:
+        for (j, g) in features.iter().enumerate():
+            # A later start ends it; so does a tie listed after it.
+            later := g.from > f.from || (g.from == f.from && j > i)
+            if later && g.from < end:
                 end = g.from
         out.push(kit.Feature { from: f.from, to: end, name: f.name, call: f.call, fact: f.fact })
     out
@@ -70,3 +72,9 @@ tests:
         assert_equal(out[0].to, 1000.0)
         assert_equal(out[1].to, 1500.0)
         assert_equal(out[2].to, 4000.0)
+
+    it("lets the later of two calls that start together win"):
+        f := fn(from: f64, to: f64) -> kit.Feature: kit.Feature { from, to, name: "", call: "", fact: "" }
+        out := one_at_a_time(&[f(0.0, 3000.0), f(0.0, 2000.0)])
+        assert_equal(out[0].to, 0.0)
+        assert_equal(out[1].to, 2000.0)

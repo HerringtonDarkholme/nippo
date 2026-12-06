@@ -127,7 +127,11 @@ fn dust_light(motes: List[Mote], t: f64, shown: f64) -> Child $ Build:
 
 ## The headline as the design sets it: heavier and larger than the kit's.
 fn headline_role() -> kit.Role:
-    kit.Role { font: kit.DISPLAY, weight: 800.0, size: 130.0, tracking: -2.0, leading: 140.0 }
+    kit.Role { font: kit.DISPLAY, weight: 800.0, size: 112.0, tracking: -1.7, leading: 122.0 }
+
+## The plain line under it.
+fn subline_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 600.0, size: 34.0, tracking: -0.2, leading: 44.0 }
 
 # The light ramp of `light.hd`, for the card's rim.
 let RAMP: string = """
@@ -428,11 +432,16 @@ pub fn view(a: Assets) -> Child $ Drawing:
         add(meter)
         code_in_glass(a.glass, t, 1, pulse * kit.progress(t, LIT_AT, 300.0, kit.enter()))
         kit.show(
-            kit.words("Light has texture.", headline_role(), kit.white(), 143.0, 96.0),
+            kit.words("Glass that keeps the beat.", headline_role(), kit.white(), 143.0, 96.0),
             t,
             0.0,
             duration=500.0,
         )
+        sub := group:
+            muted := Color { r: 0.62, g: 0.68, b: 0.78, a: 1.0 }
+            kit.words("A blur and a WGSL shader frost the light behind the card.", subline_role(), muted, 147.0, 244.0)
+            kit.words("The music's kick drives the pulse.", subline_role(), muted, 147.0, 288.0)
+        kit.show(sub, t, 500.0, duration=500.0)
 
 ## The techniques on screen, for the film's corner label.
 pub fn features(a: Assets) -> List[kit.Feature]:
