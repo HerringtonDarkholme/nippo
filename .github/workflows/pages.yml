@@ -1,6 +1,7 @@
 # The GitHub Pages site: site/ plus its videos, which live on the
 # site-media release rather than in git (site/build.sh says how to replace
-# them). Runs when the site changes, or by hand.
+# them), and the docs and agent skill as pages. Runs when any of them
+# changes, or by hand.
 
 name: Pages
 
@@ -9,6 +10,8 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "docs/**"
+      - "skills/nippo/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -27,10 +30,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - name: Install ffmpeg
+      # pandoc from its release: the one site/build.sh is written against.
+      - name: Install ffmpeg and pandoc
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
+          curl -fsSLo pandoc.deb https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-1-amd64.deb
+          sudo dpkg -i pandoc.deb
       - name: Download the videos
         env:
           GH_TOKEN: ${{ github.token }}

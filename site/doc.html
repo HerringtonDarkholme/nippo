@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$pagetitle$ · nippo</title>
+<link rel="stylesheet" href="$root$style.css">
+</head>
+<body class="doc">
+
+<header class="nav">
+  <a class="mark" href="$root$index.html">nippo</a>
+  <nav>
+    <a href="$root$docs/getting-started.html">Get started</a>
+    <a href="$root$docs/design/index.html">Design</a>
+    <a href="$root$skills/nippo/SKILL.html">Agents</a>
+    <a class="gh" href="https://github.com/HerringtonDarkholme/nippo">GitHub</a>
+  </nav>
+</header>
+
+<div class="docs">
+  <aside class="side">
+    <p>Guide</p>
+    <a href="$root$docs/getting-started.html">Getting started</a>
+    <a href="$root$skills/nippo/SKILL.html">The agent skill</a>
+    <a href="$root$skills/nippo/api.html">nippo by job</a>
+    <p>Design</p>
+    <a href="$root$docs/design/index.html">Overview</a>
+    <a href="$root$docs/design/1-authoring.html">1. Authoring</a>
+    <a href="$root$docs/design/2-time.html">2. Time</a>
+    <a href="$root$docs/design/3-content.html">3. Content</a>
+    <a href="$root$docs/design/4-rendering.html">4. Rendering</a>
+    <a href="$root$docs/design/5-native.html">5. The native boundary</a>
+    <a href="$root$docs/design/6-verification.html">6. Verification</a>
+    <a href="$root$docs/design/7-status.html">7. Status</a>
+    <a href="$root$docs/design/showcase/particle-construct.html">The film’s spec</a>
+    <p>Reasons</p>
+    <a href="$root$docs/background.html">Background</a>
+  </aside>
+
+  <article class="prose">
+$body$
+    <p class="source"><a href="https://github.com/HerringtonDarkholme/nippo/blob/main/$source$">This page’s source on GitHub</a></p>
+  </article>
+
+$if(toc)$
+  <nav class="toc">
+    <p>On this page</p>
+$table-of-contents$
+  </nav>
+$endif$
+</div>
+
+<script src="$root$site.js"></script>
+</body>
+</html>

@@ -18,7 +18,7 @@
     <a href="#start">Get started</a>
     <a href="#tour">Tour</a>
     <a href="#agents">Agents</a>
-    <a href="https://github.com/HerringtonDarkholme/nippo/blob/main/docs/getting-started.md">Docs</a>
+    <a href="docs/getting-started.html">Docs</a>
     <a class="gh" href="https://github.com/HerringtonDarkholme/nippo">GitHub</a>
   </nav>
 </header>
@@ -134,7 +134,7 @@ cd my-video
 hd run --release -- still hello --at 2000 --out frame.png   <span class="c"># one frame, to look at</span>
 hd run --release -- render hello --out hello.mp4            <span class="c"># the whole video</span></code></pre>
   <p>The starter is a five-second video in its own font, with tests.
-    <a href="https://github.com/HerringtonDarkholme/nippo/blob/main/docs/getting-started.md">Getting started</a>
+    <a href="docs/getting-started.html">Getting started</a>
     walks through it, and the <a href="https://github.com/HerringtonDarkholme/nippo/tree/main/src/examples">examples</a>
     cover the rest of the API.</p>
 </section>
@@ -145,7 +145,7 @@ hd run --release -- render hello --out hello.mp4            <span class="c"># th
     <p>nippo ships an agent skill. It teaches an agent the model, the loop of checking a few frames
       before rendering, the API by job, and the mistakes the compiler can’t catch. Its three example
       projects are checked against nippo.</p>
-    <p><a href="https://github.com/HerringtonDarkholme/nippo/blob/main/skills/nippo/SKILL.md">Read the skill</a></p>
+    <p><a href="skills/nippo/SKILL.html">Read the skill</a></p>
   </div>
   <pre class="code shell"><code>npx skills add HerringtonDarkholme/hd-skill
 npx skills add HerringtonDarkholme/nippo</code></pre>
@@ -157,50 +157,9 @@ npx skills add HerringtonDarkholme/nippo</code></pre>
   <span class="mark">nippo</span>
   <span>Videos as code in hd, drawn on the GPU.</span>
   <a href="https://github.com/HerringtonDarkholme/nippo">GitHub</a>
-  <a href="https://github.com/HerringtonDarkholme/nippo/tree/main/docs/design">Design</a>
+  <a href="docs/design/index.html">Design</a>
 </footer>
 
-<script>
-// Sound: the film starts muted (browsers only autoplay muted video).
-const film = document.getElementById("film");
-const sound = document.getElementById("sound");
-sound.addEventListener("click", () => {
-  const on = film.muted;
-  film.muted = !on;
-  if (on) { film.currentTime = 0; film.play(); }
-  sound.textContent = on ? "Mute" : "Play with sound";
-  sound.setAttribute("aria-pressed", String(on));
-});
-
-// A small highlighter for the hd sample: comments, strings, numbers,
-// keywords, types and effects.
-const rules = [
-  ["c", /#[^\n]*/y],
-  ["s", /"(?:[^"\\]|\\.)*"/y],
-  ["n", /\b\d+(?:\.\d+)?\b/y],
-  ["k", /\b(?:fn|pub|use|let|mut|if|else|for|in|match|return|struct|enum|impl|tests|it)\b/y],
-  ["t", /\b[A-Z][A-Za-z0-9_]*\b/y],
-  ["e", /\$/y],
-  ["f", /\b[a-z_][a-z0-9_]*(?=\()/y],
-];
-const escape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-for (const el of document.querySelectorAll('pre[data-lang="hd"] code')) {
-  const src = el.textContent;
-  let out = "", i = 0, plain = "";
-  outer: while (i < src.length) {
-    for (const [cls, re] of rules) {
-      re.lastIndex = i;
-      const m = re.exec(src);
-      if (m) {
-        out += escape(plain) + `<span class="${cls}">${escape(m[0])}</span>`;
-        plain = ""; i += m[0].length;
-        continue outer;
-      }
-    }
-    plain += src[i]; i += 1;
-  }
-  el.innerHTML = out + escape(plain);
-}
-</script>
+<script src="site.js"></script>
 </body>
 </html>

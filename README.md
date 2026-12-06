@@ -64,9 +64,9 @@ and builds one only if there is none. The starter is one 5-second video: a
 title over a ribbon of light and a frame counter, in its own font, with tests. Edit
 `src/hello.hd`, then `hd test` and render again.
 
-[Getting started](docs/getting-started.md) covers the same steps by hand, what each file of the
+[Getting started](https://herringtondarkholme.github.io/nippo/docs/getting-started.html) covers the same steps by hand, what each file of the
 starter does, the commands, and the errors you might meet. For the API, read the
-[examples](src/examples/) and the [authoring chapter](docs/design/1-authoring.md).
+[examples](src/examples/) and the [authoring chapter](https://herringtondarkholme.github.io/nippo/docs/design/1-authoring.html).
 
 ## Working on nippo
 
@@ -102,7 +102,7 @@ Projects worth starting with:
 
 ## With an AI agent
 
-[`skills/nippo`](skills/nippo/SKILL.md) is an agent skill for writing nippo videos. It teaches an
+[`skills/nippo`](https://herringtondarkholme.github.io/nippo/skills/nippo/SKILL.html) is an agent skill for writing nippo videos. It teaches an
 agent the model, the loop of checking a few frames before rendering, the API by job, and the mistakes
 the compiler doesn't catch, with three complete examples that are checked against nippo. Use it with
 the [hd-lang skill](https://github.com/HerringtonDarkholme/hd-skill), since nippo code is hd. Install both:
@@ -124,7 +124,7 @@ work is tracked in issues [#13](https://github.com/HerringtonDarkholme/nippo/iss
 
 ## Documentation
 
-- [Design](docs/design/README.md): goals, principles, and chapters on authoring, time, content,
+- [Design](https://herringtondarkholme.github.io/nippo/docs/design/index.html): goals, principles, and chapters on authoring, time, content,
   rendering, the native boundary, verification and status.
-- [Background](docs/background.md): research, measurements and the reasoning behind decisions.
-- [Particle Construct](docs/design/showcase/particle-construct.md): the design spec for the new film.
+- [Background](https://herringtondarkholme.github.io/nippo/docs/background.html): research, measurements and the reasoning behind decisions.
+- [Particle Construct](https://herringtondarkholme.github.io/nippo/docs/design/showcase/particle-construct.html): the design spec for the new film.
