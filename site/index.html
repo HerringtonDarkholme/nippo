@@ -123,17 +123,19 @@ fn card() -> Child $ Drawing:
 
 <section id="start" class="start">
   <h2>Get started</h2>
-  <p>You need <a href="https://github.com/HerringtonDarkholme/hd-lang">hd</a>, <code>ffmpeg</code> and a GPU
-    (Metal, Vulkan or DX12). Releases carry the renderer prebuilt for macOS and Linux, on arm64 and x86_64.</p>
+  <p>You need <a href="https://github.com/HerringtonDarkholme/hd-lang">hd</a> 0.0.10 or later, <code>ffmpeg</code>
+    and a GPU (Metal, Vulkan or DX12). Releases carry the renderer prebuilt for macOS and Linux, on arm64 and
+    x86_64, and hd downloads the one for your machine.</p>
   <pre class="code shell"><code><span class="c"># hd itself</span>
 curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh | sh
 
-<span class="c"># a new project, from nippo's starter</span>
-curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video
+<span class="c"># a new project, and nippo's renderer for this machine</span>
+hd new -t HerringtonDarkholme/nippo-starter my-video
 cd my-video
+hd fetch
 hd run --release -- still hello --at 2000 --out frame.png   <span class="c"># one frame, to look at</span>
 hd run --release -- render hello --out hello.mp4            <span class="c"># the whole video</span></code></pre>
-  <p>The starter is a five-second video in its own font, with tests.
+  <p>The <a href="https://github.com/HerringtonDarkholme/nippo-starter">starter</a> is a five-second video in its own font, with tests.
     <a href="docs/getting-started.html">Getting started</a>
     walks through it, and the <a href="https://github.com/HerringtonDarkholme/nippo/tree/main/src/examples">examples</a>
     cover the rest of the API.</p>

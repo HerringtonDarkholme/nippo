@@ -16,10 +16,11 @@ neither Python nor Rust. This skill covers what nippo adds.
 ## Start
 
 ```sh
-hd new -t HerringtonDarkholme/nippo/templates/starter my-video
+hd new -t HerringtonDarkholme/nippo-starter my-video   # hd 0.0.10 or later
 cd my-video
-hd test                                            # the starter's tests
-hd run --release -- list                           # the projects it has
+hd fetch                                   # nippo, and its renderer for this machine
+hd test                                    # the starter's tests
+hd run --release -- list                   # the projects it has
 hd run --release -- render hello --out hello.mp4
 ```
 

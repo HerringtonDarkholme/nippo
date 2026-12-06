@@ -15,11 +15,28 @@ arm64). On any other machine the installer builds it, inside each new project.
 | a GPU wgpu supports | the renderer draws with Metal, Vulkan or DX12 | on Linux, your GPU's Vulkan driver |
 
 On those four platforms you don't need Rust: each release attaches its renderers as downloads, one
-per target, with a `SHA256SUMS` file. (v0.1.0 predates them; it carries only the Apple-silicon one, in
-`native/aarch64-apple-darwin/`.) (To build hd itself from source instead:
+per target, with a `SHA256SUMS` file. (To build hd itself from source instead:
 `cargo install --locked --git https://github.com/HerringtonDarkholme/hd-lang hd-lang`.)
 
 ## 2. Create a project
+
+With hd 0.0.10 or later, on those four platforms:
+
+```sh
+hd new -t HerringtonDarkholme/nippo-starter my-video
+cd my-video
+hd fetch      # nippo, and its renderer for this machine
+hd test
+```
+
+`hd new -t` copies [nippo-starter](https://github.com/HerringtonDarkholme/nippo-starter) into
+`my-video`. `hd fetch` downloads nippo and the renderer built for this machine from nippo's release,
+checks it against the release's `SHA256SUMS`, and records its hash in `hd.sum`. Commit `hd.sum`:
+later downloads must match it, even if the release changes.
+
+### With hd 0.0.9, or on another platform
+
+nippo's installer downloads the renderer itself, and builds it where no release carries one:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video
@@ -37,9 +54,9 @@ By hand, it is the same few steps (TRIPLE is this machine's target, from `rustc 
 `.so` on Linux):
 
 ```sh
-git clone --depth 1 --branch v0.1.0 https://github.com/HerringtonDarkholme/nippo nippo-release
-cp -R nippo-release/templates/starter my-video
-mv nippo-release my-video/.nippo
+git clone --depth 1 https://github.com/HerringtonDarkholme/nippo-starter my-video
+git clone --depth 1 --branch v0.1.0 https://github.com/HerringtonDarkholme/nippo my-video/.nippo
+rm -rf my-video/.git
 cd my-video/.nippo
 hd build                              # writes the header the renderer compiles against
 (cd native/provider && cargo build --release)
@@ -74,10 +91,12 @@ hd run --release -- render hello --codec prores            # also hevc, h264-hw,
 ```text
 my-video/
   hd.toml          the package: its grants and its nippo dependency
-  hd.sum           the dependency's recorded hash; commit it
+  hd.sum           the recorded hashes of nippo and its renderer; commit it
   src/main.hd      the command line: nippo's commands over this package's projects
   src/hello.hd     the video, its project and its tests
   fonts/           Figtree, the font the video's text names, and its license
+  AGENTS.md        how an AI agent should work here
+  .github/         CI: hd check and hd test on every push
 ```
 
 - **`src/hello.hd`** is the video. `video()` is a `Video` whose scene draws three things: a ribbon,

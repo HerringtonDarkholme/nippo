@@ -1,8 +1,9 @@
 ## nippo as a library: what a project package names as `dep.nippo.X`.
 ##
 ## A project writes its videos with these names and hands its `Project`s
-## to `command_line!`, which gives it nippo's commands. `templates/starter/`
-## is the smallest such package.
+## to `command_line!`, which gives it nippo's commands. nippo-starter
+## (github.com/HerringtonDarkholme/nippo-starter) is the smallest such
+## package.
 ##
 ## Declarations only, not modules: `hd test FILE` misreads a `pub use` of
 ## a module the file does not reach. Keep the first list in step with

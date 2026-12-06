@@ -19,7 +19,7 @@ cd "$here/.."
 
 mkdir -p "$out/media" "$out/fonts"
 cp "$here/index.html" "$here/style.css" "$here/site.js" "$out/"
-cp "$here/../templates/starter/fonts/Figtree.ttf" "$here/../templates/starter/fonts/Figtree-LICENSE.txt" "$out/fonts/"
+cp "$here/../fonts/Figtree.ttf" "$here/../fonts/Figtree-LICENSE.txt" "$out/fonts/"
 cp "$film" "$out/media/construct.mp4"
 cp "$clip" "$out/media/title.mp4"
 

@@ -43,26 +43,29 @@ The full example is [`src/examples/first_light.hd`](src/examples/first_light.hd)
 
 ## Get started
 
-You need [hd](https://github.com/HerringtonDarkholme/hd-lang), `git` and `ffmpeg`. Releases carry the
-native renderer prebuilt for macOS (Apple silicon and Intel) and Linux (x86_64 and arm64), and you
-need a GPU that wgpu supports (Metal, Vulkan or DX12). Only on other machines does the installer build
-the renderer, which needs [Rust](https://rustup.rs).
+You need [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.10 or later, `git` and `ffmpeg`,
+and a GPU that wgpu supports (Metal, Vulkan or DX12). Releases carry the native renderer prebuilt
+for macOS (Apple silicon and Intel) and Linux (x86_64 and arm64), and hd downloads the one for your
+machine.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh | sh   # hd
 brew install ffmpeg
 
-curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video
+hd new -t HerringtonDarkholme/nippo-starter my-video
 cd my-video
+hd fetch                                          # nippo, and its renderer for this machine
 hd run --release -- render hello --out hello.mp4
 ```
 
-`install.sh` checks the prerequisites, copies [`templates/starter`](templates/starter) into
-`my-video`, and fetches the newest nippo release into `my-video/.nippo`, which the project depends on.
-It downloads the release's renderer for this machine, checked against the release's `SHA256SUMS`,
-and builds one only if there is none. The starter is one 5-second video: a
-title over a ribbon of light and a frame counter, in its own font, with tests. Edit
-`src/hello.hd`, then `hd test` and render again.
+[nippo-starter](https://github.com/HerringtonDarkholme/nippo-starter) is one 5-second video: a
+title over a ribbon of light and a frame counter, in its own font, with tests. `hd fetch` checks the
+renderer against the release's `SHA256SUMS` and pins its hash in `hd.sum`. Edit `src/hello.hd`,
+then `hd test` and render again.
+
+With hd 0.0.9, or on another platform, nippo's installer makes the same project and downloads or
+builds the renderer itself (building needs [Rust](https://rustup.rs)):
+`curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video`.
 
 [Getting started](https://herringtondarkholme.github.io/nippo/docs/getting-started.html) covers the same steps by hand, what each file of the
 starter does, the commands, and the errors you might meet. For the API, read the

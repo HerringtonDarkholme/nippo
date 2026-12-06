@@ -1,5 +1,6 @@
 #!/bin/sh
-# Create a nippo project from templates/starter, ready to render.
+# Create a nippo project from nippo-starter, ready to render. With hd 0.0.10
+# or later, `hd new -t HerringtonDarkholme/nippo-starter` does this instead.
 #
 #   curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video
 #
@@ -18,6 +19,7 @@
 set -eu
 
 repo="HerringtonDarkholme/nippo"
+starter="HerringtonDarkholme/nippo-starter"
 name="${1:-my-video}"
 
 say() { printf '%s\n' "$*"; }
@@ -69,15 +71,20 @@ case "$triple" in
   *) library=libhd_motion.so ;;
 esac
 
-# A checkout: the folder this script is in, when it holds the template.
+# A checkout: the folder this script is in, when it is nippo's.
 here=""
 case "$0" in
   */install.sh) here=$(cd "$(dirname "$0")" && pwd) ;;
 esac
 
-if [ -n "$here" ] && [ -f "$here/templates/starter/hd.toml" ]; then
+say "fetching the starter"
+git clone --quiet --depth 1 "https://github.com/$starter" "$tmp/starter" ||
+  fail "cannot fetch $starter"
+rm -rf "$tmp/starter/.git"
+cp -R "$tmp/starter" "$name"
+
+if [ -n "$here" ] && [ -d "$here/native/provider" ]; then
   nippo="$here"
-  cp -R "$nippo/templates/starter" "$name"
 else
   version="${NIPPO_VERSION:-}"
   if [ -z "$version" ]; then
@@ -89,7 +96,6 @@ else
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$version" \
     "https://github.com/$repo" "$tmp/nippo" || fail "cannot fetch $repo at $version"
   rm -rf "$tmp/nippo/.git"
-  cp -R "$tmp/nippo/templates/starter" "$name"
   mv "$tmp/nippo" "$name/.nippo"
   nippo="$(cd "$name/.nippo" && pwd)"
 fi
