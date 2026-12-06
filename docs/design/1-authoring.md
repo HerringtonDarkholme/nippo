@@ -13,7 +13,7 @@
 | `Video` | Picture, audio, target, and delivery and verification policy |
 | `Project` | A name, `build!: fn!() -> Result[List[Video], PrepareError] $ Preparing` and the fonts its text names; a package's `main` hands its projects to `command_line!`, the CLI |
 
-A project is its own hd package that depends on nippo and names the library as `dep.nippo.X`. `src/lib.hd` is that surface: the prelude's names, plus `Project`, `FontFace`, `Preparing`, `Commands`, `command_line` and the native traits its `main` needs. It re-exports declarations, not modules. nippo's own `main` is the same thing over `src/examples/`; [nippo-starter](https://github.com/HerringtonDarkholme/nippo-starter) is the smallest project package.
+A project is its own hd package that depends on nippo and names the library as `dep.nippo.X`. `src/lib.hd` is that surface: the prelude's names, plus `Project`, `FontFace`, `Preparing`, `Commands`, `command_line` and the native traits its `main` needs. It re-exports declarations, not modules. nippo's example projects, on the [`examples` branch](https://github.com/HerringtonDarkholme/nippo/tree/examples), are the same thing over `src/examples/`; [nippo-starter](https://github.com/HerringtonDarkholme/nippo-starter) is the smallest project package.
 
 A component is not a special class. `series`, `parallel`, `at` and `clip.then(...)` combine clips and return clips. Grouping does not flatten content into pixels.
 

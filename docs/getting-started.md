@@ -134,7 +134,7 @@ trim and shape it. Fonts may be `.ttf`, `.otf` or `.ttc` collections. Images oth
 are refused when the video is prepared, naming the file.
 
 Everything a project names comes from `dep.nippo`, one flat list: `use dep.nippo.{Video, text, ...}`.
-[`src/lib.hd`](../src/lib.hd) lists it. The [examples](../src/examples/) show the rest of the API:
+[`src/lib.hd`](../src/lib.hd) lists it. The [examples](https://github.com/HerringtonDarkholme/nippo/tree/examples/src/examples), on their own branch, show the rest of the API:
 clips and transitions, looks, particles, charts, code, math, footage and sound.
 
 ## 5. When something goes wrong

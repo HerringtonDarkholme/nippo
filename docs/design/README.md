@@ -28,4 +28,4 @@ These chapters say what Nippo is and how it is built. Research, comparisons, mea
 6. [Verification](6-verification.md): agent workflow, checks, the example contracts
 7. [Status and roadmap](7-status.md): what is built, current numbers, open work, milestones
 
-The example projects in `src/examples/` are the executable reference for the API.
+The example projects in `src/examples/` on the [`examples` branch](https://github.com/HerringtonDarkholme/nippo/tree/examples) are the executable reference for the API.

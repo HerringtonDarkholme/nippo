@@ -38,8 +38,9 @@ pub fn video() -> Video:
         .picture(Clip::from_view(sec(3), fn(): title()))
 ```
 
-The full example is [`src/examples/first_light.hd`](src/examples/first_light.hd). Every project in
-[`src/examples/`](src/examples/) is a working reference for the API.
+The full example is [`src/examples/first_light.hd`](https://github.com/HerringtonDarkholme/nippo/blob/examples/src/examples/first_light.hd) on the
+[`examples` branch](https://github.com/HerringtonDarkholme/nippo/tree/examples), which keeps nippo's example projects and films apart from the library.
+Every project there is a working reference for the API.
 
 ## Get started
 
@@ -69,12 +70,13 @@ shows how.
 
 [Getting started](https://herringtondarkholme.github.io/nippo/docs/getting-started.html) covers the same steps by hand, what each file of the
 starter does, the commands, and the errors you might meet. For the API, read the
-[examples](src/examples/) and the [authoring chapter](https://herringtondarkholme.github.io/nippo/docs/design/1-authoring.html).
+[examples](https://github.com/HerringtonDarkholme/nippo/tree/examples/src/examples) and the [authoring chapter](https://herringtondarkholme.github.io/nippo/docs/design/1-authoring.html).
 
 ## Working on nippo
 
-To run the example projects in this repository you also need a Rust toolchain, to build the
-renderer.
+Working on the library itself also needs a Rust toolchain, to build the renderer. This branch holds
+only the library; the example projects, their assets and the benchmarks are on the
+[`examples` branch](https://github.com/HerringtonDarkholme/nippo/tree/examples).
 
 ```sh
 # Build the native renderer once (and after changes under native/). TRIPLE is this
@@ -84,24 +86,9 @@ hd build    # writes native/include/nippo.h, which the renderer compiles against
 mkdir -p native/TRIPLE
 cp native/provider/target/release/libhd_motion.dylib native/TRIPLE/
 
-hd run --release -- list                                          # the projects
-hd run --release -- still showcase --at 12000 --out frame.png      # one frame, at 12 s
-hd run --release -- render showcase --out showcase.mp4             # the whole video
-hd run --release -- deliver showcase --crf 16 --preset slow --out showcase.mp4   # with delivery checks
-hd run --release -- job showcase --workers 4 --out showcase.mp4    # in parallel processes
-hd run --release -- profile showcase --every 2000                  # where the time goes
+hd check && hd test     # the library
+tests/skill/check.sh    # a project that depends on this checkout: the skill's three examples
 ```
-
-Projects worth starting with:
-
-| Project | What it shows |
-|---|---|
-| `showcase` | every feature in 58 s, cut to a score written in code |
-| `construct` | *Particle Construct*, the new film built to a full design spec (in progress) |
-| `first-light` | the smallest video through the whole path |
-| `effects`, `transitions`, `surfaces` | looks, transitions and glass |
-| `footage`, `formula`, `data-story` | video files, Typst math, charts |
-| `bench-showcase` | the showcase's 42 s first cut, which [`bench/remotion`](bench/remotion) rebuilds in Remotion |
 
 ## With an AI agent
 
@@ -120,8 +107,8 @@ Or copy `skills/nippo` into your agent's skills folder (`.claude/skills/` for Cl
 ## Speed
 
 Speed comes first: an effect that costs too much gets a cheaper level or is cut. nippo renders in one
-process at roughly 160–200 frames per second for the 1080p showcase cut on an M3 Max, waiting mostly on x264. `bench/race.py`
-times nippo against the same film in Remotion with matching encoder settings. A clean, quiet-machine
+process at roughly 160–200 frames per second for the 1080p showcase cut on an M3 Max, waiting mostly on x264. `bench/race.py`, on the
+[`examples` branch](https://github.com/HerringtonDarkholme/nippo/tree/examples/bench), times nippo against the same film in Remotion with matching encoder settings. A clean, quiet-machine
 result is pending ([#17](https://github.com/HerringtonDarkholme/nippo/issues/17)), and the open speed
 work is tracked in issues [#13](https://github.com/HerringtonDarkholme/nippo/issues/13)–[#16](https://github.com/HerringtonDarkholme/nippo/issues/16).
 
@@ -130,4 +117,3 @@ work is tracked in issues [#13](https://github.com/HerringtonDarkholme/nippo/iss
 - [Design](https://herringtondarkholme.github.io/nippo/docs/design/index.html): goals, principles, and chapters on authoring, time, content,
   rendering, the native boundary, verification and status.
 - [Background](https://herringtondarkholme.github.io/nippo/docs/background.html): research, measurements and the reasoning behind decisions.
-- [Particle Construct](https://herringtondarkholme.github.io/nippo/docs/design/showcase/particle-construct.html): the design spec for the new film.

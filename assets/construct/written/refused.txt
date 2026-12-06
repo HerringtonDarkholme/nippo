@@ -1,4 +1,0 @@
-fn title() -> void $ Drawing:
-    notes := read_text!(Path("notes.txt"))
----
-missing-requirement: this needs `$ FsRead`, which the enclosing function's row does not name; `$ Drawing` is `$ Build + Frame`

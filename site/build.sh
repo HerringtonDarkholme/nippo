@@ -36,7 +36,7 @@ done
 # The markdown, as pages at the same paths: a.md is a.html, and a folder's
 # README.md its index.html. doc.html's sidebar lists them.
 NIPPO_PAGES="docs/getting-started.md docs/background.md $(echo docs/design/*.md) \
-docs/design/showcase/particle-construct.md skills/nippo/SKILL.md skills/nippo/api.md"
+skills/nippo/SKILL.md skills/nippo/api.md"
 export NIPPO_PAGES
 for md in $NIPPO_PAGES; do
   html=$(echo "$md" | sed 's#README\.md$#index.html#; s#\.md$#.html#')

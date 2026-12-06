@@ -3,7 +3,7 @@
 Every name here is in `dep.nippo`. For a signature and its documentation,
 run `hd doc dep.nippo.NAME` (a method: `hd doc dep.nippo.Clip`, then find
 it on the page). Where a nippo example shows the job, it is named; they are
-in [`src/examples/`](https://github.com/HerringtonDarkholme/nippo/tree/main/src/examples).
+in [`src/examples/`](https://github.com/HerringtonDarkholme/nippo/tree/examples/src/examples).
 
 ## The Video
 

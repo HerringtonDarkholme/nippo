@@ -1,8 +1,0 @@
-## The `nippo` command over the example projects in `src/examples/`.
-
-use std.process.ExitCode
-use pkg.cli.{Commands, command_line}
-use pkg.examples.projects
-
-pub fn main!() -> ExitCode $ Commands:
-    command_line!(projects())
