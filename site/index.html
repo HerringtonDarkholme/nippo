@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nippo · Motion, written.</title>
+<meta name="description" content="nippo is a code-first video library in hd. Every frame is a pure function of time, drawn on the GPU.">
+<meta property="og:title" content="nippo · Motion, written.">
+<meta property="og:description" content="Videos as code in hd, drawn on the GPU.">
+<meta property="og:image" content="media/poster.jpg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="nav">
+  <a class="mark" href="#">nippo</a>
+  <nav>
+    <a href="#start">Get started</a>
+    <a href="#tour">Tour</a>
+    <a href="#agents">Agents</a>
+    <a href="https://github.com/HerringtonDarkholme/nippo/blob/main/docs/getting-started.md">Docs</a>
+    <a class="gh" href="https://github.com/HerringtonDarkholme/nippo">GitHub</a>
+  </nav>
+</header>
+
+<main>
+
+<section class="hero">
+  <h1>Motion, <span class="grad">written.</span></h1>
+  <p class="lede">nippo is a video library for <a href="https://github.com/HerringtonDarkholme/hd-lang">hd</a>.
+    A video is a program, every frame is a pure function of time, and the GPU draws it.</p>
+  <div class="actions">
+    <a class="button primary" href="#start">Get started</a>
+    <a class="button" href="https://github.com/HerringtonDarkholme/nippo">View on GitHub</a>
+  </div>
+  <figure class="film">
+    <video id="film" src="media/construct.mp4" poster="media/poster.jpg" autoplay muted loop playsinline preload="metadata"></video>
+    <button id="sound" class="sound" type="button" aria-pressed="false">Play with sound</button>
+    <figcaption>“construct”, nippo’s 100-second showcase. Every frame, the 3D bottle and the score are hd code.
+      <a href="https://github.com/HerringtonDarkholme/nippo/tree/main/src/examples/construct">Read its source</a>.</figcaption>
+  </figure>
+</section>
+
+<section class="split">
+  <div class="pair">
+    <div class="copy">
+      <h2>A video is a program</h2>
+      <p>A view is an ordinary function that draws. It reads the time of the frame it is asked for, so
+        nothing carries over between frames: any frame renders on its own, in any order, with the same
+        result.</p>
+      <p>Animation is arithmetic on time: <code>progress</code> windows, springs, keyframe tracks and
+        staggers. Layout, text and effects are library calls, and the type checker reads all of it before
+        a pixel is drawn.</p>
+    </div>
+    <video class="clip" src="media/title.mp4" poster="media/title.jpg" autoplay muted loop playsinline></video>
+  </div>
+  <pre class="code" data-lang="hd"><code>fn heading() -> Child $ Drawing:
+    text("Motion, written.", size=120.0, weight=800.0, font=FONT)
+        .reveal_words(ms(200), ms(160), ms(420))
+        .style_words(.Last, color=.Some(hex(LIME)))
+        .look(glow(24.0, strength=0.6 * progress(ms(800), ms(1600))))
+
+fn rule() -> Child $ Drawing:
+    width := 640.0 * Spring {}.at(now() - ms(700))
+    rect(0.0, 0.0, width, 6.0, hex(LIME), radius=3.0)
+
+fn card() -> Child $ Drawing:
+    shown := column(gap=36.0, align=.Center):
+        heading()
+        rule()
+        text("Videos as code, drawn on the GPU", size=44.0, font=FONT)
+            .opacity(progress(ms(1200), ms(1900), ease=.EaseOut))
+    shown.center_in(1920.0, 1080.0)</code></pre>
+</section>
+
+<section class="features">
+  <article>
+    <h3>Fast by design</h3>
+    <p>One process: hd builds each frame, Vello and WebGPU draw it, ffmpeg encodes. The 100-second
+      showcase, 3,000 frames at 1080p, renders in about 12 seconds on an M3 Max.</p>
+  </article>
+  <article>
+    <h3>Looks are code</h3>
+    <p>Glow, blur, glass, light rays, film grain and transitions are hd functions over one primitive:
+      a WGSL shader over other nodes. Write your own the same way.</p>
+  </article>
+  <article>
+    <h3>Clips keep their own time</h3>
+    <p>Each clip starts at zero. Put clips in series with overlaps and transitions, layer them, or
+      retime them: speed, reverse, freeze, loop, echo, motion blur.</p>
+  </article>
+  <article>
+    <h3>Checked before it renders</h3>
+    <p>A video declares what must hold: no missing glyphs, text inside the safe area, chart labels
+      apart. <code>check</code> reports each failure with the time and the fix.</p>
+  </article>
+  <article>
+    <h3>Your own files</h3>
+    <p>Fonts, images, footage, music, sound effects and SVG are read once, before the first frame.
+      Views draw what was prepared, so frames stay pure.</p>
+  </article>
+  <article>
+    <h3>Batteries included</h3>
+    <p>Kinetic type and text morphs, particles, charts and counters, code with token morphs, Typst
+      math, captions, 3D lathes and extrusions, and a synthesizer for scores written in code.</p>
+  </article>
+</section>
+
+<section id="tour" class="tour">
+  <h2>A tour through the film</h2>
+  <p class="sub">Each scene of “construct” shows one part of nippo.</p>
+  <div class="gallery">
+    <figure><img src="media/scene-18.jpg" alt="" loading="lazy"><figcaption><b>The pipeline.</b> Prepare once, then view(t), resolve, GPU, encode.</figcaption></figure>
+    <figure><img src="media/scene-31.jpg" alt="" loading="lazy"><figcaption><b>Shaders.</b> Every pixel is a shader away.</figcaption></figure>
+    <figure><img src="media/scene-45.jpg" alt="" loading="lazy"><figcaption><b>Transitions.</b> A cut is a shader too: two scenes in, one pass out.</figcaption></figure>
+    <figure><img src="media/scene-52.jpg" alt="" loading="lazy"><figcaption><b>Surfaces.</b> Frosted glass whose pulse follows the score’s kick.</figcaption></figure>
+    <figure><img src="media/scene-60.jpg" alt="" loading="lazy"><figcaption><b>Data.</b> The chart follows a list of numbers in the code.</figcaption></figure>
+    <figure><img src="media/scene-70.jpg" alt="" loading="lazy"><figcaption><b>Footage.</b> One file, three clocks: normal, half speed, backwards.</figcaption></figure>
+    <figure><img src="media/scene-76.jpg" alt="" loading="lazy"><figcaption><b>Depth.</b> A lathed bottle, lit and shaded, on the same timeline.</figcaption></figure>
+    <figure><img src="media/scene-94.jpg" alt="" loading="lazy"><figcaption><b>Finale.</b> An extruded title with glow and an additive blend.</figcaption></figure>
+  </div>
+</section>
+
+<section id="start" class="start">
+  <h2>Get started</h2>
+  <p>You need <a href="https://github.com/HerringtonDarkholme/hd-lang">hd</a>, <code>ffmpeg</code> and a GPU
+    (Metal, Vulkan or DX12). Releases carry the renderer prebuilt for macOS and Linux, on arm64 and x86_64.</p>
+  <pre class="code shell"><code><span class="c"># hd itself</span>
+curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh | sh
+
+<span class="c"># a new project, from nippo's starter</span>
+curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/nippo/main/install.sh | sh -s my-video
+cd my-video
+hd run --release -- still hello --at 2000 --out frame.png   <span class="c"># one frame, to look at</span>
+hd run --release -- render hello --out hello.mp4            <span class="c"># the whole video</span></code></pre>
+  <p>The starter is a five-second video in its own font, with tests.
+    <a href="https://github.com/HerringtonDarkholme/nippo/blob/main/docs/getting-started.md">Getting started</a>
+    walks through it, and the <a href="https://github.com/HerringtonDarkholme/nippo/tree/main/src/examples">examples</a>
+    cover the rest of the API.</p>
+</section>
+
+<section id="agents" class="agents">
+  <div class="copy">
+    <h2>Made for AI agents, too</h2>
+    <p>nippo ships an agent skill. It teaches an agent the model, the loop of checking a few frames
+      before rendering, the API by job, and the mistakes the compiler can’t catch. Its three example
+      projects are checked against nippo.</p>
+    <p><a href="https://github.com/HerringtonDarkholme/nippo/blob/main/skills/nippo/SKILL.md">Read the skill</a></p>
+  </div>
+  <pre class="code shell"><code>npx skills add HerringtonDarkholme/hd-skill
+npx skills add HerringtonDarkholme/nippo</code></pre>
+</section>
+
+</main>
+
+<footer>
+  <span class="mark">nippo</span>
+  <span>Videos as code in hd, drawn on the GPU.</span>
+  <a href="https://github.com/HerringtonDarkholme/nippo">GitHub</a>
+  <a href="https://github.com/HerringtonDarkholme/nippo/tree/main/docs/design">Design</a>
+</footer>
+
+<script>
+// Sound: the film starts muted (browsers only autoplay muted video).
+const film = document.getElementById("film");
+const sound = document.getElementById("sound");
+sound.addEventListener("click", () => {
+  const on = film.muted;
+  film.muted = !on;
+  if (on) { film.currentTime = 0; film.play(); }
+  sound.textContent = on ? "Mute" : "Play with sound";
+  sound.setAttribute("aria-pressed", String(on));
+});
+
+// A small highlighter for the hd sample: comments, strings, numbers,
+// keywords, types and effects.
+const rules = [
+  ["c", /#[^\n]*/y],
+  ["s", /"(?:[^"\\]|\\.)*"/y],
+  ["n", /\b\d+(?:\.\d+)?\b/y],
+  ["k", /\b(?:fn|pub|use|let|mut|if|else|for|in|match|return|struct|enum|impl|tests|it)\b/y],
+  ["t", /\b[A-Z][A-Za-z0-9_]*\b/y],
+  ["e", /\$/y],
+  ["f", /\b[a-z_][a-z0-9_]*(?=\()/y],
+];
+const escape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+for (const el of document.querySelectorAll('pre[data-lang="hd"] code')) {
+  const src = el.textContent;
+  let out = "", i = 0, plain = "";
+  outer: while (i < src.length) {
+    for (const [cls, re] of rules) {
+      re.lastIndex = i;
+      const m = re.exec(src);
+      if (m) {
+        out += escape(plain) + `<span class="${cls}">${escape(m[0])}</span>`;
+        plain = ""; i += m[0].length;
+        continue outer;
+      }
+    }
+    plain += src[i]; i += 1;
+  }
+  el.innerHTML = out + escape(plain);
+}
+</script>
+</body>
+</html>
