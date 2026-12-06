@@ -19,5 +19,5 @@ Http = false
 
 [dependencies]
 # The newest nippo release, so `hd new -t` makes a project that builds
-# anywhere. Bump it with each release.
+# anywhere. Bump it with each release, and hd.sum with it (hd add).
 nippo = "github.com/HerringtonDarkholme/nippo@0.1.0"
