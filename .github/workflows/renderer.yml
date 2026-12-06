@@ -6,8 +6,9 @@
 # Runs when a v* tag is pushed, or by hand for a tag that exists already
 # (Actions → Renderer → Run workflow). It creates the GitHub release if the
 # tag has none. It never replaces a published renderer: projects pin each
-# renderer's hash in hd.sum, and a rebuild has other bytes, so replacing one
-# would break every project that pinned it. A run for a release that has
+# renderer's hash in hd.sum. The build is reproducible for the same source
+# and Rust, but a newer Rust gives other bytes, and replacing a renderer
+# with them would break every project that pinned it. A run for a release that has
 # any fails before uploading anything.
 
 name: Renderer
