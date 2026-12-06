@@ -2,7 +2,7 @@
   <img src="docs/images/nippo-banner.jpg" alt="nippo, its letters built from particles in blue to lime" width="100%">
 </p>
 
-<p align="center"><b>Motion, written.</b><br>Videos as code in <a href="https://github.com/HerringtonDarkholme/hd-lang">hd</a>, drawn on the GPU.</p>
+<p align="center"><b>Motion, written.</b><br>Videos as code in <a href="https://github.com/HerringtonDarkholme/hd-lang">hd</a>, drawn on the GPU.<br><a href="https://herringtondarkholme.github.io/nippo/">herringtondarkholme.github.io/nippo</a></p>
 
 ---
 
