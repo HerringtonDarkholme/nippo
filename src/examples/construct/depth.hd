@@ -107,24 +107,42 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
 
 # ---------------------------------------------------------------- the mesh
 
-## The spec's profile, (radius, height) with height up, from the top
-## center down to the bottom center so the lathe's normals face out.
-## Each hard edge gets a small rounded bevel ring.
+# Heights of the shoulder's start, the neck and the cap; the neck's and
+# the cap's radius. `BOTTLE`'s shader repeats them.
+SHOULDER := 0.6
+NECK_AT := 0.79
+CAP_AT := 0.82
+NECK_R := 0.07
+CAP_R := 0.092
+BODY_R := 0.205
+
+## The bottle's profile, (radius, height) with height up, from the top
+## center down to the bottom center so the lathe's normals face out: a
+## tall cap, a slim neck, shoulders easing into a straight body, and a
+## heavy rounded base. Each hard edge gets a small rounded bevel ring.
 fn profile() -> List[Point]:
-    spec := [
+    let mut spec: List[Point] = [
         Point { x: 0.000, y: 0.000 },
-        Point { x: 0.200, y: 0.000 },
-        Point { x: 0.230, y: 0.025 },
-        Point { x: 0.240, y: 0.080 },
-        Point { x: 0.240, y: 0.600 },
-        Point { x: 0.220, y: 0.700 },
-        Point { x: 0.170, y: 0.780 },
-        Point { x: 0.120, y: 0.830 },
-        Point { x: 0.120, y: 0.910 },
-        Point { x: 0.135, y: 0.915 },
-        Point { x: 0.135, y: 0.990 },
-        Point { x: 0.000, y: 0.990 },
+        Point { x: BODY_R - 0.03, y: 0.000 },
+        Point { x: BODY_R - 0.006, y: 0.012 },
+        Point { x: BODY_R, y: 0.045 },
+        Point { x: BODY_R, y: SHOULDER },
     ]
+    # The shoulders: from the body's radius to the neck's on a smooth S.
+    for k in 1..18:
+        u := f64(k) / 18.0
+        e := u * u * (3.0 - 2.0 * u)
+        spec.push(Point { x: BODY_R + (NECK_R - BODY_R) * e, y: SHOULDER + (NECK_AT - SHOULDER) * u })
+    spec.extend(
+        [
+            Point { x: NECK_R, y: NECK_AT },
+            Point { x: NECK_R, y: CAP_AT },
+            Point { x: CAP_R, y: CAP_AT },
+            Point { x: CAP_R, y: 0.985 },
+            Point { x: CAP_R - 0.012, y: 0.998 },
+            Point { x: 0.000, y: 0.998 },
+        ],
+    )
     # The lathe's y points down.
     down := [for i in 0..spec.len() => Point {
         x: spec[spec.len() - 1 - i].x,
@@ -296,44 +314,86 @@ fn label_at(x: f32, y: f32) -> f32 {
     return mix(top, bottom, ty);
 }
 
+// The studio the bottle reflects, by reflected direction in the
+// camera's frame: a key softbox that follows the key light, two tall
+// strips at the sides in the film's cyan and lime, a soft top light, and
+// a dark floor.
+fn studio(r: vec3<f32>, k: f32) -> vec3<f32> {
+    let cyan = vec3<f32>(0.22, 0.78, 0.95);
+    let lime = vec3<f32>(0.62, 1.0, 0.22);
+    let soft = vec3<f32>(0.92, 0.95, 1.0);
+    let up = smoothstep(-0.7, 0.0, r.y);
+    let key = exp(-pow((r.x - 0.6 * sin(k)) / 0.12, 2.0)) * up * (1.0 - smoothstep(0.55, 0.9, r.y));
+    let left = exp(-pow((r.x + 0.8) / 0.08, 2.0)) * up;
+    let right = exp(-pow((r.x - 0.82) / 0.07, 2.0)) * up;
+    let top = 0.4 * smoothstep(0.85, 0.99, r.y);
+    let floor = 0.02 * smoothstep(0.0, -0.5, r.y);
+    return soft * (1.6 * key + 0.7 * top) + cyan * 1.1 * left + lime * 1.0 * right + vec3<f32>(floor);
+}
+
 fn fragment(c: Corner) -> vec4<f32> {
     let m = c.extra.xyz;
     let height = -m.y;
     let angle = atan2(m.x, -m.z);
-    // A canvas each half turn, the wordmark centered at 0 and 180°;
-    // heights 0.57 down to 0.33.
-    let lx = fract(angle / 3.14159265 + 0.5) * 384.0;
-    let ly = (0.57 - height) / 0.24 * 128.0;
-    let wy = max(fwidth(ly), 0.02);
-    let d = label_at(lx, ly);
-    let wd = max(fwidth(d), 0.02);
-    var on_label = 0.0;
-    var ink = 0.0;
-    if length(m.xz) > 0.236 && height > 0.3 && height < 0.6 {
-        on_label = clamp(0.5 - (abs(ly - 64.0) - 64.0) / wy, 0.0, 1.0);
-        ink = clamp(0.5 - d / wd, 0.0, 1.0) * on_label;
-    }
-    let blue = lin(vec3<f32>(0.48235, 0.58039, 0.93725));
-    let paper = lin(vec3<f32>(0.92549, 0.93333, 0.90588));
-    let ink_c = lin(vec3<f32>(0.04314, 0.06275, 0.09020));
-    let lime = vec3<f32>(0.62, 1.0, 0.22);
-    let cyan = vec3<f32>(0.22, 0.78, 0.95);
-    let base = mix(mix(blue, paper, on_label), ink_c, ink);
     // Lighting in the camera's frame: x right, y up, z toward the camera.
     var n = normalize(c.color.xyz);
     n = vec3<f32>(n.x, -n.y, -n.z);
     let k = param(3);
-    let key = normalize(vec3<f32>(sin(k), 0.55, cos(k)));
     let v = vec3<f32>(0.0, 0.0, 1.0);
-    let diffuse = 0.05 + 0.8 * max(dot(n, key), 0.0) + 0.08 * max(n.y, 0.0);
-    // Satin: a broad sheen under a tighter highlight.
+    let key = normalize(vec3<f32>(sin(k), 0.55, cos(k)));
+    let facing = clamp(dot(n, v), 0.0, 1.0);
+    let fresnel = 0.12 + 0.88 * pow(1.0 - facing, 3.0);
+    let r = reflect(-v, n);
+    let env = studio(r, k);
     let h = normalize(key + v);
-    let facing = max(dot(n, h), 0.0);
-    let shine = (0.12 * pow(facing, 10.0) + 0.55 * pow(facing, 90.0)) * (1.0 - 0.5 * on_label);
-    // The edges catch the scene's light: cyan on the left, lime on the right.
-    let edge = pow(1.0 - clamp(n.z, 0.0, 1.0), 2.2);
-    let rim = mix(cyan, lime, clamp(0.5 + 0.8 * n.x, 0.0, 1.0)) * edge * 1.1;
-    let light = base * diffuse + vec3<f32>(shine) + rim;
+    let spec = pow(max(dot(n, h), 0.0), 160.0);
+    // Heights shared with the profile: the cap from 0.82, the shoulders
+    // from 0.6; the liquid fills to 0.66.
+    var light = vec3<f32>(0.0);
+    if height > 0.82 {
+        // The cap: brushed metal, its fine grooves catching the light,
+        // a lime ring glowing where it meets the neck.
+        let groove = 0.75 + 0.25 * sin(angle * 140.0);
+        let metal = lin(vec3<f32>(0.62, 0.68, 0.78));
+        let gleam = pow(max(dot(n, h), 0.0), 24.0);
+        light = metal * (0.05 + 0.2 * max(dot(n, key), 0.0)) + metal * (env * 1.2 + vec3<f32>(gleam * 0.9)) * groove + vec3<f32>(spec * 1.2);
+        let ring = 1.0 - smoothstep(0.0, 0.006, height - 0.825);
+        light = mix(light, vec3<f32>(0.62, 1.0, 0.22) * 1.4, ring);
+    } else {
+        // The glass: a dark tint over the liquid inside, with the studio
+        // reflected strongest at the edges.
+        let level = 0.66;
+        var inside = vec3<f32>(0.006, 0.01, 0.02);
+        if height < level {
+            // The liquid: the film's ramp from blue at the base to lime
+            // at the top, glowing through the middle of the body.
+            let u = clamp(height / level, 0.0, 1.0);
+            let deep = mix(lin(vec3<f32>(0.24, 0.42, 0.98)), lin(vec3<f32>(0.20, 0.82, 0.90)), smoothstep(0.0, 0.7, u));
+            let liquid = mix(deep, lin(vec3<f32>(0.70, 1.0, 0.28)), smoothstep(0.75, 1.0, u));
+            // Brightest through the middle, where the light crosses the
+            // most liquid; dark at the walls, seen edge on.
+            inside = liquid * (0.03 + 0.3 * pow(facing, 1.5) + 0.45 * pow(facing, 6.0));
+            // The meniscus: a bright line at the surface.
+            inside += vec3<f32>(0.85, 1.0, 0.6) * (1.0 - smoothstep(0.0, 0.008, level - height)) * 0.8;
+        }
+        // The heavy base lights up where light gathers in it.
+        inside += lin(vec3<f32>(0.3, 0.6, 1.0)) * 0.25 * (1.0 - smoothstep(0.0, 0.045, height)) * facing;
+        light = inside * (1.0 - fresnel) + env * fresnel + vec3<f32>(spec * 1.6);
+        // The print: the wordmark in white on the glass, between two thin
+        // lime lines, the canvas a half turn wide, heights 0.34 to 0.56.
+        let lx = fract(angle / 3.14159265 + 0.5) * 384.0;
+        let ly = (0.56 - height) / 0.22 * 128.0;
+        let d = label_at(lx, ly);
+        let wd = max(fwidth(d), 0.02);
+        if length(m.xz) > 0.2 && height > 0.3 && height < 0.6 {
+            let ink = clamp(0.5 - d / wd, 0.0, 1.0);
+            let print = vec3<f32>(0.93, 0.95, 0.97) * (0.35 + 0.65 * max(dot(n, key), 0.0)) + env * 0.15;
+            light = mix(light, print, ink);
+        }
+        let line_w = max(fwidth(height), 0.0005);
+        let lines = clamp(1.0 - abs(abs(height - 0.45) - 0.13) / (0.002 + line_w), 0.0, 1.0);
+        light = mix(light, vec3<f32>(0.62, 1.0, 0.22) * 1.2, lines * 0.9);
+    }
     let shown = enc(clamp(light, vec3<f32>(0.0), vec3<f32>(1.0)));
     if param(8) > 0.5 {
         // The reflection: added as light, fading away from the floor.
