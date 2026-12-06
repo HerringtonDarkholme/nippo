@@ -143,7 +143,7 @@ if [ ! -f "$built" ] || [ "$force" = 1 ]; then
 fi
 
 cd "$name"
-# The template depends on the nippo around it; point it at this one.
+# The template depends on the newest release; point it at this copy.
 hd remove nippo >/dev/null
 if [ "$nippo" = "$here" ]; then
   hd add "$nippo" >/dev/null || fail "hd add $nippo failed in $name"

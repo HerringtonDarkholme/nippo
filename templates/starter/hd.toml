@@ -18,4 +18,6 @@ Http = false
 "dep.nippo.native.Output" = true
 
 [dependencies]
-nippo = { path = "../.." }
+# The newest nippo release, so `hd new -t` makes a project that builds
+# anywhere. Bump it with each release.
+nippo = "github.com/HerringtonDarkholme/nippo@0.1.0"
