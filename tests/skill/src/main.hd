@@ -1,0 +1,13 @@
+## Checks the nippo skill's examples (skills/nippo/examples/) as a
+## project would use them: `hd check`, `hd test`, then
+## `hd run --release -- still NAME --at MS --out frame.png`. The media
+## example reads files that ./make-assets.sh makes.
+
+use std.process.ExitCode
+use dep.nippo.{Commands, command_line}
+use pkg.media
+use pkg.scenes
+use pkg.title
+
+pub fn main!() -> ExitCode $ Commands:
+    command_line!([title.project(), scenes.project(), media.project()])

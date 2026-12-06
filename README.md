@@ -100,6 +100,20 @@ Projects worth starting with:
 | `footage`, `formula`, `data-story` | video files, Typst math, charts |
 | `bench-showcase` | the showcase's 42 s first cut, which [`bench/remotion`](bench/remotion) rebuilds in Remotion |
 
+## With an AI agent
+
+[`skills/nippo`](skills/nippo/SKILL.md) is an agent skill for writing nippo videos. It teaches an
+agent the model, the loop of checking a few frames before rendering, the API by job, and the mistakes
+the compiler doesn't catch, with three complete examples that are checked against nippo. Use it with
+the [hd-lang skill](https://github.com/HerringtonDarkholme/hd-skill), since nippo code is hd. Install both:
+
+```sh
+npx skills add HerringtonDarkholme/hd-skill
+npx skills add HerringtonDarkholme/nippo
+```
+
+Or copy `skills/nippo` into your agent's skills folder (`.claude/skills/` for Claude Code).
+
 ## Speed
 
 Speed comes first: an effect that costs too much gets a cheaper level or is cut. nippo renders in one

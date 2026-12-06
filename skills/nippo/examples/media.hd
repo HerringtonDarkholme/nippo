@@ -1,0 +1,85 @@
+## A project's own files: an image, a video clip with its sound, music, a
+## sound effect and an SVG drawing. Files are read once, while the video
+## is prepared (`build!`, which may read and fail); views only draw what
+## was prepared. Paths are relative to the folder `hd` runs in.
+
+use dep.nippo.{
+    AudioClip,
+    Check,
+    Child,
+    Color,
+    Drawing,
+    FontFace,
+    FontSet,
+    Footage,
+    Node,
+    PrepareError,
+    Preparing,
+    Project,
+    Rate,
+    Still,
+    Svg,
+    Target,
+    Video,
+    audio_file,
+    group,
+    hex,
+    ms,
+    prepare_footage,
+    prepare_image,
+    prepare_svg,
+    sec,
+    text,
+}
+
+FONT := "Figtree"
+
+pub fn fonts() -> FontSet:
+    FontSet::of([FontFace { family: FONT, path: "fonts/Figtree.ttf" }])
+
+## Everything the video reads, prepared once.
+struct Assets:
+    logo: Still
+    clip: Footage
+    music: AudioClip
+    hit: AudioClip
+    mark: Svg
+
+fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
+    .Ok(
+        Assets {
+            logo: prepare_image!("assets/logo.png")?,
+            clip: prepare_footage!("assets/clip.mp4")?,
+            music: audio_file!("assets/music.mp3")?,
+            hit: audio_file!("assets/hit.wav")?,
+            mark: prepare_svg!("assets/mark.svg")?,
+        },
+    )
+
+## The frame: the image, the clip playing on the frame's clock, and the
+## drawing with its `dot` part recolored.
+fn frame(a: Assets) -> Child $ Drawing:
+    group:
+        text("Your own files", size=72.0, weight=800.0, font=FONT, color=Color::white()).translate(120.0, 80.0)
+        a.logo.draw(width=520.0).translate(120.0, 260.0)
+        a.clip.play(width=520.0).translate(700.0, 260.0)
+        a.mark.draw(fn(id: string, part: Node) -> Node:
+            if id == "dot": part.opacity(0.6) else: part
+        ).translate(1280.0, 260.0)
+
+fn build!() -> Result[List[Video], PrepareError] $ Preparing:
+    a := prepare!()?
+    video := Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(4), hex("#0b1020"), fonts())
+        .scene(fn(): frame(a))
+        # Every image a frame draws is listed here.
+        .images([a.logo])
+        # Each .audio(...) adds a track to the mix.
+        .audio(a.music.gain_db(-3.0).fade_out(ms(800)))
+        .audio(a.hit.at(ms(1500)))
+        .audio(a.clip.sound().gain_db(-12.0))
+        # Checked before rendering; a failing check stops the render.
+        .verify([Check::no_missing_glyphs(), Check::text_inside_safe_area()])
+    .Ok([video])
+
+pub fn project() -> Project:
+    Project { name: "media", about: "images, footage, audio and SVG from the project", build: build, fonts: fonts() }

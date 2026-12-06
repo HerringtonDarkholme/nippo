@@ -1,0 +1,119 @@
+## Three scenes on one timeline, 7.2 seconds. Each scene is a clip with
+## its own clock, starting at 0; `series` lays them end to end, each
+## overlapping the one before by 600 ms under a transition. Inside them:
+## staggered motion, a keyframed track, a retimed clip, and a look written
+## in WGSL.
+
+use dep.nippo.{
+    Child,
+    Clip,
+    Color,
+    Drawing,
+    Edge,
+    FontFace,
+    FontSet,
+    Key,
+    PrepareError,
+    Preparing,
+    Project,
+    Rate,
+    Target,
+    Time,
+    Track,
+    Video,
+    canvas,
+    circle,
+    column,
+    hex,
+    ms,
+    now,
+    progress,
+    rect,
+    sec,
+    series,
+    stagger,
+    text,
+    wipe_transition,
+}
+
+FONT := "Figtree"
+INK := "#0b1020"
+COLORS := ["#38bdf8", "#22d3ee", "#34d399", "#a3e635", "#facc15"]
+
+pub fn fonts() -> FontSet:
+    FontSet::of([FontFace { family: FONT, path: "fonts/Figtree.ttf" }])
+
+fn caption(words: string) -> Child $ Drawing:
+    text(words, size=56.0, weight=700.0, font=FONT, color=Color::white())
+
+## Scene 1: five bars rise one after another, 120 ms apart.
+fn bars() -> Child $ Drawing:
+    canvas(900.0, 420.0):
+        for i in 0..5:
+            start := stagger(ms(100), ms(120), i64(i))
+            up := progress(start, start + ms(700), ease=.EaseOut)
+            height := (120.0 + 60.0 * f64(i)) * up
+            rect(f64(i) * 180.0, 420.0 - height, 140.0, height, hex(COLORS[i]), radius=16.0)
+
+## Scene 2: a dot following keyframes; a track samples to a value at any
+## time, eased between keys.
+fn path() -> Track[f64]:
+    Track::new(
+        [
+            Key { at: ms(0), value: 0.0 },
+            Key { at: ms(900), value: 700.0, ease: .EaseInOut },
+            Key { at: ms(1500), value: 350.0, ease: .EaseOut },
+        ],
+    )
+
+fn dot() -> Child $ Drawing:
+    canvas(800.0, 200.0):
+        circle(50.0 + path().sample(now()), 100.0, 50.0, hex("#a3e635"))
+
+# A look in WGSL: `kernel` gets a pixel position and returns its color.
+# `source(p)` reads the node's own pixels; `param(i)` is `params[i]`.
+SPLIT := """
+fn kernel(p: vec2<f32>) -> vec4<f32> {
+    let d = vec2<f32>(param(0), 0.0);
+    let r = source(p + d);
+    let g = source(p);
+    let b = source(p - d);
+    return vec4<f32>(r.r, g.g, b.b, max(max(r.a, g.a), b.a));
+}
+"""
+
+## Scene 3: the same bars played back at half speed, under the split look
+## that widens as the scene goes on.
+fn slowed(clip: Clip) -> Child $ Drawing:
+    column(gap=40.0, align=.Center):
+        caption("half speed, split")
+        clip.show().shade(SPLIT, params=[12.0 * progress(ms(0), ms(2400))])
+
+fn scene(words: string, body: fn() -> Child $ Drawing) -> Child $ Drawing:
+    shown := column(gap=40.0, align=.Center):
+        caption(words)
+        body()
+    shown.center_in(1920.0, 1080.0)
+
+pub fn video() -> Video:
+    rise := Clip::from_view(ms(1400), fn(): bars())
+    first := Clip::from_view(sec(3), fn(): scene("staggered", fn(): bars()))
+    second := Clip::from_view(ms(2400), fn(): scene("keyframed", fn(): dot()))
+    third := Clip::from_view(sec(3), fn(): slowed(rise.speed(0.5)).center_in(1920.0, 1080.0))
+    timeline := series([first, second, third], overlap=ms(600), transition=wipe_transition(from=.Left))
+    Video::new(Target::landscape_1080p(), Rate::new(30, 1), timeline.duration, hex(INK), fonts())
+        .picture(timeline)
+
+pub fn project() -> Project:
+    Project { name: "scenes", about: "three scenes, transitions, retiming, WGSL", build: build, fonts: fonts() }
+
+fn build!() -> Result[List[Video], PrepareError] $ Preparing:
+    .Ok([video()])
+
+tests:
+    it("overlaps each cut by 600 ms"):
+        assert_equal(video().duration, sec(3) + ms(2400) + sec(3) - ms(1200))
+
+    it("eases the dot to its keys"):
+        assert_equal(path().sample(ms(900)), 700.0)
+        assert_equal(path().sample(ms(1500)), 350.0)
