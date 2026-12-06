@@ -32,6 +32,16 @@ TAU := 6.283185307179586
 fn headline_role() -> kit.Role:
     kit.Role { font: kit.DISPLAY, weight: 800.0, size: 164.0, tracking: -1.6, leading: 150.0 }
 
+## The line under the headline, and the captions under the stages.
+fn subline_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 600.0, size: 38.0, tracking: -0.2, leading: 46.0 }
+
+fn caption_role() -> kit.Role:
+    kit.Role { font: kit.DISPLAY, weight: 600.0, size: 27.0, tracking: 0.0, leading: 34.0 }
+
+fn muted() -> Color:
+    Color { r: 0.62, g: 0.68, b: 0.78, a: 1.0 }
+
 ## The stage labels.
 fn stage_role() -> kit.Role:
     kit.Role { font: kit.DISPLAY, weight: 700.0, size: 52.0, tracking: -0.4, leading: 60.0 }
@@ -41,6 +51,12 @@ HEAD_BASE_1 := 286.0
 HEAD_BASE_2 := 432.0
 
 STAGES := ["prepare!", "view(t)", "resolve", "GPU", "encode"]
+# What each stage does, in a viewer's words, under its label.
+CAPTIONS := ["reads assets, once", "your code draws frame t", "lays out text and boxes", "paints the pixels", "writes the video"]
+CAPTION_BASE := 716.0
+# The headline's plain meaning, under it.
+SUBLINE := "Your hd code says what each frame shows. A native engine draws and encodes it."
+SUBLINE_BASE := 528.0
 STAGE_X := [184.0, 586.0, 940.0, 1300.0, 1586.0]
 ROW_BASE := 666.0
 # The connectors' line, through the labels' x-height.
@@ -477,6 +493,24 @@ fn labels(a: Assets, t: f64) -> Child $ Build:
             else:
                 add(label_node(STAGES[j], kit.white(), STAGE_X[j]).translate(0.0, lift).opacity(u))
 
+## Each stage's caption, rising in as the traveler reaches its label.
+fn captions(a: Assets, t: f64) -> Child $ Build:
+    head := if t < DROP: -1.0e9 else: run_x(a, t)
+    group:
+        for j in 0..5:
+            reached := head >= a.boxes[j].x - 20.0 || t >= RUN_END
+            if !reached:
+                continue
+            # When the traveler reached it: the run is linear in time.
+            let (from, to) = (a.boxes[0].x, a.boxes[4].x + a.boxes[4].width)
+            at := if j == 0: DROP else: DROP + (RUN_END - DROP) * ((a.boxes[j].x - 20.0 - from) / (to - from)).max(0.0)
+            u := kit.progress(t, at, 400.0, kit.enter())
+            add(
+                on_baseline(CAPTIONS[j], caption_role(), muted(), a.boxes[j].x, CAPTION_BASE)
+                    .translate(0.0, 10.0 * (1.0 - u))
+                    .opacity(u),
+            )
+
 ## What the corner label names, by scene time.
 pub fn features(a: Assets) -> List[kit.Feature]:
     [
@@ -522,8 +556,17 @@ pub fn view(a: Assets) -> Child $ Drawing:
             add(on_baseline("hd decides.", headline_role(), kit.white(), HEAD_X, HEAD_BASE_1))
             add(on_baseline("native executes.", headline_role(), kit.white(), HEAD_X, HEAD_BASE_2))
         kit.show(headline, t, 0.0, duration=500.0, leave=PROOF - 300.0, leave_for=400.0)
+        kit.show(
+            add(on_baseline(SUBLINE, subline_role(), muted(), HEAD_X + 4.0, SUBLINE_BASE)),
+            t,
+            500.0,
+            duration=500.0,
+            leave=PROOF - 300.0,
+            leave_for=400.0,
+        )
         proof(a, t)
         connectors(a, t, gone)
         traveler_light(a, t)
         frames(a, t)
         labels(a, t)
+        captions(a, t)

@@ -1,10 +1,12 @@
 ## Scene 01, Intro (design spec §4, "01"). Times are milliseconds
 ## from the scene's start.
 ##
-## Exactly 3,000 particles fly in on seeded cubic paths and settle into the
-## lowercase `nippo` wordmark; the solid underlay fades in beneath them, a
-## light sweep crosses the glyphs, the tagline arrives, and thirty particles
-## peel off to (240, 424), where Scene 02's traveler starts.
+## Particles fly in on seeded cubic paths and settle into the lowercase
+## `nippo` wordmark, slanted and turned in depth: a bright rim of fine
+## dots along every edge, a web of strands inside each letter over a dim
+## fill, the n coming apart into the stream of dust that feeds it. The
+## word blooms, a light sweep crosses it, the tagline arrives, and thirty
+## particles peel off to (240, 424), where Scene 02's traveler starts.
 
 use pkg.prelude.{Child, Color, Drawing, Outline, Point, PrepareError, Rect}
 use pkg.node.{Build, Node, add, group, path}
@@ -23,11 +25,13 @@ LOGO_Y := 290.0
 LOGO_W := 1120.0
 LOGO_H := 440.0
 
-COUNT := 9000
 # Dust that keeps streaming in from the left once the word has formed.
 STREAM := 4200
+TRAIL := 240
 PEELED := 30
 FLIGHT := 1800.0
+# The wordmark's slant: tan(10 degrees).
+SLANT := 0.176
 TAU := 6.283185307179586
 
 ## One particle's prepared path: start, controls, target, and the fixed
@@ -54,19 +58,13 @@ pub struct Assets:
 
 pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
     glyphs := wordmark!()?
-    ink := logo.bounds(&glyphs)
-    targets := halton_targets(&glyphs)
+    dots := scattered(&glyphs, word_dots(&glyphs))
     seed := kit.seed(1)
     let mut flights: List[Flight] = []
-    for i in 0..COUNT:
-        q := targets[i]
+    for (i, d) in dots.iter().enumerate():
+        q := d.p
         n := u64(i)
         h := fn(c: u64) -> f64: kit.h(seed, n, c)
-        # Dots near an edge of their glyph light its rim, as in the design;
-        # the fill inside stays dimmer.
-        rim := near_edge(&glyphs, q, 7.0)
-        across := ((q.x - ink.x) / ink.width).max(0.0).min(1.0)
-        hue := light.ramp(letter_hue(across))
         flights.push(
             Flight {
                 start: Point { x: -240.0 + 600.0 * h(1), y: 160.0 + 760.0 * h(2) },
@@ -74,9 +72,8 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
                 c2: Point { x: q.x - 240.0, y: q.y + 120.0 * (TAU * h(5)).sin() },
                 target: q,
                 delay: 600.0 * h(0),
-                radius: if rim: 1.5 + 1.0 * h(6) else: 0.9 + 1.1 * h(6) * h(6),
-                # Blue only in the n: the design turns cyan by the i and lime by the o.
-                color: if rim: brighten(hue, 0.3) else: hue.fade(0.74),
+                radius: d.radius,
+                color: d.color,
                 phase_x: TAU * h(7),
                 phase_y: TAU * h(8),
             },
@@ -85,6 +82,127 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
     for f in flights:
         push_dot(&mut settled, f.target, f.radius, f.color, 1.0)
     .Ok(Assets { glyphs, flights, settled })
+
+## A dot of the word at rest.
+struct Dot:
+    p: Point
+    radius: f64
+    color: Color
+
+# How many dots trace the rims' edges apart, how many lie on the strands
+# inside the letters, and how many fill between them.
+RIM_STEP := 2.4
+STRANDS := 4200
+FILL := 8000
+
+## The word as the design draws it in light: a bright rim of fine dots
+## along every edge, and inside, dots strung along the contour lines of a
+## smooth noise field, so each letter holds a web of glowing strands over
+## a dim, sparse fill. Each dot takes its letter's color from the ramp.
+fn word_dots(glyphs: &List[Outline]) -> List[Dot]:
+    ink := logo.bounds(glyphs)
+    hue := fn(p: Point) -> Color: light.ramp(letter_hue(((p.x - ink.x) / ink.width).max(0.0).min(1.0)))
+    seed := kit.seed(2)
+    let mut dots: List[Dot] = []
+    # The rims: every RIM_STEP units along each contour, jittered a little.
+    let n = 0u64
+    for g in *glyphs:
+        for p in along(g, RIM_STEP):
+            n += 1
+            h := fn(c: u64) -> f64: kit.h(seed, n, c)
+            q := Point { x: p.x + 1.6 * (h(0) - 0.5), y: p.y + 1.6 * (h(1) - 0.5) }
+            dots.push(Dot { p: q, radius: 0.9 + 0.8 * h(2), color: brighten(hue(q), 0.35 + 0.3 * h(3)) })
+    # Inside: Halton points, kept on the field's contour lines as strands
+    # and, more sparsely, between them as fill.
+    boxes := [for g in *glyphs => g.bounds()]
+    let (strands, fill) = (0, 0)
+    let index = 1u64
+    while strands < STRANDS || fill < FILL:
+        p := Point { x: LOGO_X - 60.0 + (LOGO_W + 120.0) * halton(index, 2), y: LOGO_Y + LOGO_H * halton(index, 3) }
+        index += 1
+        let inside = false
+        for k in 0..glyphs.len():
+            b := boxes[k]
+            if p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height && glyphs[k].contains(p):
+                inside = true
+                break
+        if !inside:
+            continue
+        h := fn(c: u64) -> f64: kit.h(seed, index, c + 10)
+        # Distance to the nearest contour line, as a share of the spacing.
+        v := 2.6 * field_noise(p)
+        line := (v - v.floor() - 0.5).abs() * 2.0
+        if line > 0.9:
+            if strands < STRANDS:
+                strands += 1
+                lit := (line - 0.9) / 0.1
+                dots.push(Dot { p, radius: 0.9 + 0.6 * h(0), color: brighten(hue(p), 0.12 + 0.25 * lit) })
+        else if fill < FILL:
+            fill += 1
+            dots.push(Dot { p, radius: 0.9 + 0.8 * h(0) * h(0), color: hue(p).fade(0.7 + 0.3 * h(2)) })
+    dots
+
+## The n coming apart into the stream: dots near the word's left edge
+## are blown back toward the left, more of them the nearer the edge.
+fn scattered(glyphs: &List[Outline], dots: List[Dot]) -> List[Dot]:
+    ink := logo.bounds(glyphs)
+    seed := kit.seed(3)
+    [for (i, d) in dots.iter().enumerate() => blown(d, ink.x, kit.h(seed, u64(i), 0), kit.h(seed, u64(i), 1))]
+
+fn blown(d: Dot, left: f64, a: f64, b: f64) -> Dot:
+    reach := 1.0 - (d.p.x - left) / 170.0
+    if reach <= 0.0 || a > 0.85 * reach.powf(1.3):
+        return d
+    push := 30.0 + 190.0 * b * b
+    Dot {
+        p: Point { x: d.p.x - push, y: d.p.y + 0.18 * push * (2.0 * a - 1.0) + 0.12 * push },
+        radius: d.radius * (1.0 + 0.6 * b),
+        color: light.ramp(0.05).fade(0.5 + 0.4 * (1.0 - b)),
+    }
+
+## Points every `step` units along `o`'s contours.
+fn along(o: Outline, step: f64) -> List[Point]:
+    let mut out: List[Point] = []
+    let at = Point { x: 0.0, y: 0.0 }
+    let first = at
+    let carry = 0.0
+    for segment in o.segments:
+        let next = match segment:
+            .Move(p) =>
+                first = p
+                at = p
+                carry = 0.0
+                continue
+            .Line(p) => p
+            .Cubic(_, _, p) => p
+            .Close => first
+        dx := next.x - at.x
+        dy := next.y - at.y
+        length := (dx * dx + dy * dy).sqrt()
+        let d = step - carry
+        while d <= length:
+            out.push(Point { x: at.x + dx * d / length, y: at.y + dy * d / length })
+            d += step
+        carry = length - (d - step)
+        at = next
+    out
+
+## Smooth value noise in two octaves, about 0 to 1, features some 20
+## units across.
+fn field_noise(p: Point) -> f64:
+    (value_noise(p.x / 24.0, p.y / 24.0) + 0.5 * value_noise(p.x / 10.0 + 7.3, p.y / 10.0 - 3.1)) / 1.5
+
+fn value_noise(x: f64, y: f64) -> f64:
+    ix := x.floor()
+    iy := y.floor()
+    fx := x - ix
+    fy := y - iy
+    sx := fx * fx * (3.0 - 2.0 * fx)
+    sy := fy * fy * (3.0 - 2.0 * fy)
+    corner := fn(i: f64, j: f64) -> f64: kit.h(kit.seed(4), u64((i + 4096.0) * 8192.0 + (j + 4096.0)), 0)
+    a := corner(ix, iy) + (corner(ix + 1.0, iy) - corner(ix, iy)) * sx
+    b := corner(ix, iy + 1.0) + (corner(ix + 1.0, iy + 1.0) - corner(ix, iy + 1.0)) * sx
+    a + (b - a) * sy
 
 ## The stream at local time `t`: dust drifting right along a widening
 ## funnel from the left edge into the first letter, each mote on a loop of
@@ -98,15 +216,30 @@ fn stream(t: f64, opacity: f64) -> List[f32]:
         # Position along the funnel, 0 at the left edge, 1 at the word.
         period := 5200.0 + 3000.0 * h(0)
         u := ((t + period * h(1)) / period) % 1.0
-        x := -80.0 + (LOGO_X + 120.0) * u
-        spread := 420.0 * (1.0 - u) * (1.0 - u) + 60.0
-        centre := 430.0 + 90.0 * (1.0 - u)
-        y := centre + spread * (2.0 * h(2) - 1.0) * (0.35 + 0.65 * h(3)) + 18.0 * (t / 900.0 + 6.28 * h(4)).sin()
-        # Mostly fine dust, a few large soft motes near the edge.
-        size := 0.7 + 1.6 * h(5) * h(5) + 2.6 * h(8).powf(14.0) * (1.0 - u)
-        fade := (u / 0.1).min(1.0) * ((1.0 - u) / 0.15).min(1.0)
-        hue := 0.05 + 0.25 * u * h(6)
-        push_dot(&mut data, Point { x, y }, size, light.ramp(hue), opacity * fade * (0.35 + 0.65 * h(7)))
+        x := -80.0 + (LOGO_X + 160.0) * u
+        # A band sweeping down from the top left into the n, wide where it
+        # starts and tight where it meets the word.
+        far := 1.0 - u
+        spread := 330.0 * far.powf(1.6) + 50.0
+        centre := 520.0 - 250.0 * far.powf(1.3)
+        y := centre + spread * (2.0 * h(2) - 1.0) * (0.3 + 0.7 * h(3)) + 18.0 * (t / 900.0 + 6.28 * h(4)).sin()
+        # Fine dust, and far out, large out-of-focus motes.
+        bokeh := h(8) < 0.16 * far * far
+        size := if bokeh: 2.5 + 4.5 * h(5) else: 0.6 + 1.3 * h(5) * h(5)
+        fade := (u / 0.08).min(1.0) * ((1.0 - u) / 0.12).min(1.0)
+        hue := 0.03 + 0.2 * u * h(6)
+        glow := if bokeh: 0.3 + 0.25 * h(7) else: 0.35 + 0.65 * h(7)
+        push_dot(&mut data, Point { x, y }, size, brighten(light.ramp(hue), 0.25 * h(9)), opacity * fade * glow)
+    # A few lime motes drifting off the o to the right.
+    for i in 0..TRAIL:
+        n := u64(i + STREAM)
+        h := fn(c: u64) -> f64: kit.h(seed, n, c)
+        period := 3800.0 + 2400.0 * h(0)
+        u := ((t + period * h(1)) / period) % 1.0
+        x := LOGO_X + LOGO_W - 10.0 + 300.0 * u * (0.5 + 0.5 * h(2))
+        y := 500.0 + 150.0 * (2.0 * h(3) - 1.0) * (0.3 + u) - 40.0 * u
+        fade := (u / 0.1).min(1.0) * (1.0 - u)
+        push_dot(&mut data, Point { x, y }, 0.6 + 0.9 * h(4), light.ramp(0.9 + 0.1 * h(5)), opacity * fade * (0.4 + 0.6 * h(6)))
     data
 
 ## The light behind the word: a hot ribbon sweeping across the bottom
@@ -179,12 +312,15 @@ fn turned(o: Outline) -> Outline:
     Outline { segments, even_odd: o.even_odd }
 
 fn turn(p: Point) -> Point:
-    # 0 at the box's left edge, 1 at its right.
-    u := (p.x - LOGO_X) / LOGO_W
-    # The near (right) end at full size, the far end 86%.
-    s := 0.86 + 0.14 * u
     middle := LOGO_Y + LOGO_H / 2.0
-    Point { x: LOGO_X + LOGO_W * (0.04 + 0.96 * u.powf(0.94)), y: middle + (p.y - middle) * s }
+    # Slanted 10 degrees, about the middle line, as the design sets it.
+    x := p.x + SLANT * (middle - p.y)
+    # 0 at the box's left edge, 1 at its right.
+    u := ((x - LOGO_X) / LOGO_W).max(0.0)
+    # The near (right) end at full size, the far end 84%.
+    s := 0.84 + 0.16 * u
+    Point { x: LOGO_X + LOGO_W * (0.04 + 0.96 * u.powf(0.92)), y: middle + (p.y - middle) * s }
+
 
 ## Whether `p` lies within `reach` units of its glyph's edge.
 fn near_edge(glyphs: &List[Outline], p: Point, reach: f64) -> bool:
@@ -222,23 +358,6 @@ fn bounds_of(shapes: &List[Outline]) -> Rect?:
             .Some(a) => .Some(a.union(b))
             .None => .Some(b)
     area
-
-## The first 3,000 base-2/base-3 Halton points, from index 1, that land in
-## the wordmark's fill.
-fn halton_targets(glyphs: &List[Outline]) -> List[Point]:
-    boxes := [for g in glyphs => g.bounds()]
-    let mut found: List[Point] = []
-    let index = 1u64
-    while found.len() < COUNT:
-        p := Point { x: LOGO_X + LOGO_W * halton(index, 2), y: LOGO_Y + LOGO_H * halton(index, 3) }
-        index += 1
-        for k in 0..glyphs.len():
-            b := boxes[k]
-            if p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height:
-                if glyphs[k].contains(p):
-                    found.push(p)
-                    break
-    found
 
 ## The radical inverse of `index` in `base`.
 fn halton(index: u64, base: u64) -> f64:
@@ -278,13 +397,14 @@ fn fragment(c: Corner) -> vec4<f32> {
 }
 """
 
-# Glow sigma; the glow's share of each mote's light.
-SIGMA := 5.0
-HALO := 0.9
+# Glow sigma; the glow's share of each mote's light: small, so the dots
+# stay sharp and the letters' glow comes from the bloom.
+SIGMA := 1.8
+HALO := 0.4
 
 fn push_dot(data: &mut List[f32], p: Point, radius: f64, color: Color, opacity: f64) -> void:
     # Larger dots read as nearer: a touch brighter.
-    depth := 0.78 + 0.22 * (radius - 1.2) / 1.6
+    depth := (0.82 + 0.18 * (radius - 1.0) / 1.0).min(1.0)
     data.extend(
         [
             f32(p.x),
@@ -304,7 +424,7 @@ fn swarm(data: List[f32], count: usize) -> Child $ Build:
 ## The particles at local time `t`.
 fn particles(a: Assets, t: f64) -> Child $ Build:
     if t >= FLIGHT + 600.0 && t < 5600.0:
-        return swarm(a.settled, COUNT)
+        return swarm(a.settled, a.flights.len())
     if t >= 5600.0:
         let mut data = a.settled
         u := kit.progress(t, 5600.0, 400.0, kit.move())
@@ -320,7 +440,7 @@ fn particles(a: Assets, t: f64) -> Child $ Build:
             )
             data[7 * i] = f32(p.x)
             data[7 * i + 1] = f32(p.y)
-        return swarm(data, COUNT)
+        return swarm(data, a.flights.len())
     shown := kit.progress(t, 0.0, 500.0, kit.enter())
     enter := kit.enter()
     tau := t / 1000.0
@@ -334,7 +454,7 @@ fn particles(a: Assets, t: f64) -> Child $ Build:
             y: base.y + wobble * (2.0 * TAU * tau + f.phase_y).cos(),
         }
         push_dot(&mut data, p, f.radius, f.color, shown)
-    swarm(data, COUNT)
+    swarm(data, a.flights.len())
 
 ## The wordmark's glyphs as one filled path, in `paint`.
 fn glyph_fill(glyphs: List[Outline], paint: Paint) -> Child $ Build:
@@ -437,7 +557,7 @@ pub fn view(a: Assets) -> Child $ Drawing:
         field()
         ribbons(t, shown)
         # The solid underlay, in the same light, under the particles.
-        underlay := kit.tween(t, 1800.0, 700.0, 0.0, 0.18, kit.move())
+        underlay := kit.tween(t, 1800.0, 700.0, 0.0, 0.0, kit.move())
         if underlay > 0.0:
             glyph_fill(glyphs, light_across(underlay))
         light.sparks(stream(t, shown), glow=4.0, strength=0.8)
@@ -445,7 +565,7 @@ pub fn view(a: Assets) -> Child $ Drawing:
         # motes, so each letter glows and its dots stay crisp.
         bloom := kit.tween(t, 1600.0, 900.0, 0.0, 1.0, kit.move())
         if bloom > 0.0:
-            add(glyph_node(glyphs, light_across(0.5 * bloom)).look(blur(30.0)).blend(.Add))
+            add(glyph_node(glyphs, light_across(0.9 * bloom)).look(blur(30.0)).blend(.Add))
         particles(a, t)
         sweep(glyphs, t)
         kit.show(
