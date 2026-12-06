@@ -58,11 +58,15 @@ jobs:
         with:
           version: ${{ env.HD_VERSION }}
       - uses: dtolnay/rust-toolchain@stable
-      # ffmpeg for the smoke render; Mesa's lavapipe gives Linux runners,
-      # which have no GPU, a Vulkan device on the CPU.
-      - name: Install ffmpeg and a software Vulkan driver
+      # fontconfig's headers and pkg-config for the build (Parley finds
+      # system fonts through fontconfig on Linux); ffmpeg for the smoke
+      # render; Mesa's lavapipe gives Linux runners, which have no GPU, a
+      # Vulkan device on the CPU.
+      - name: Install fontconfig, ffmpeg and a software Vulkan driver
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg mesa-vulkan-drivers libvulkan1
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev pkg-config ffmpeg mesa-vulkan-drivers libvulkan1
       - name: Install ffmpeg
         if: runner.os == 'macOS'
         run: brew install ffmpeg

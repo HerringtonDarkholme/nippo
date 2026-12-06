@@ -11,7 +11,7 @@ arm64). On any other machine the installer builds it, inside each new project.
 | [hd](https://github.com/HerringtonDarkholme/hd-lang) | compiles and runs the project | `curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh \| sh`, then add the folder it prints to your `PATH` |
 | `ffmpeg` and `ffprobe` | encode the movie; read footage | `brew install ffmpeg`, or `apt install ffmpeg` |
 | `git` | `hd` fetches dependencies with it | `xcode-select --install`, or your package manager |
-| [Rust](https://rustup.rs), only off those platforms | builds the renderer where no release carries one | `curl https://sh.rustup.rs -sSf \| sh` |
+| [Rust](https://rustup.rs), only off those platforms | builds the renderer where no release carries one | `curl https://sh.rustup.rs -sSf \| sh`; on Linux also `apt install libfontconfig1-dev pkg-config` |
 | a GPU wgpu supports | the renderer draws with Metal, Vulkan or DX12 | on Linux, your GPU's Vulkan driver |
 
 On those four platforms you don't need Rust: each release attaches its renderers as downloads, one
