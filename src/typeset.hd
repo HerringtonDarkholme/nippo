@@ -356,7 +356,7 @@ tests:
     it("reveals words one after another without moving the box"):
         text := TextNode {
             content: "ab cd",
-            treatments: [.RevealWords(ms(100), ms(0), ms(100), ms(100), 20.0)],
+            treatments: [.RevealWords(100ms, 0ms, 100ms, 100ms, 20.0)],
         }
         runs := place(&sample(), &text)
         # At 100 ms the first word is fully in; the second has just begun.

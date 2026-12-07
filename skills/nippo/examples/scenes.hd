@@ -50,8 +50,8 @@ fn caption(words: string) -> Child $ Drawing:
 fn bars() -> Child $ Drawing:
     canvas(900.0, 420.0):
         for i in 0..5:
-            start := stagger(ms(100), ms(120), i64(i))
-            up := progress(start, start + ms(700), ease=.EaseOut)
+            start := stagger(100ms, 120ms, i64(i))
+            up := progress(start, start + 700ms, ease=.EaseOut)
             height := (120.0 + 60.0 * f64(i)) * up
             rect(f64(i) * 180.0, 420.0 - height, 140.0, height, hex(COLORS[i]), radius=16.0)
 
@@ -60,9 +60,9 @@ fn bars() -> Child $ Drawing:
 fn path() -> Track[f64]:
     Track::new(
         [
-            Key { at: ms(0), value: 0.0 },
-            Key { at: ms(900), value: 700.0, ease: .EaseInOut },
-            Key { at: ms(1500), value: 350.0, ease: .EaseOut },
+            Key { at: 0ms, value: 0.0 },
+            Key { at: 900ms, value: 700.0, ease: .EaseInOut },
+            Key { at: 1500ms, value: 350.0, ease: .EaseOut },
         ],
     )
 
@@ -87,7 +87,7 @@ fn kernel(p: vec2<f32>) -> vec4<f32> {
 fn slowed(clip: Clip) -> Child $ Drawing:
     column(gap=40.0, align=.Center):
         caption("half speed, split")
-        clip.show().shade(SPLIT, params=[12.0 * progress(ms(0), ms(2400))])
+        clip.show().shade(SPLIT, params=[12.0 * progress(0ms, 2400ms)])
 
 fn scene(words: string, body: fn() -> Child $ Drawing) -> Child $ Drawing:
     shown := column(gap=40.0, align=.Center):
@@ -96,11 +96,11 @@ fn scene(words: string, body: fn() -> Child $ Drawing) -> Child $ Drawing:
     shown.center_in(1920.0, 1080.0)
 
 pub fn video() -> Video:
-    rise := Clip::from_view(ms(1400), fn(): bars())
-    first := Clip::from_view(sec(3), fn(): scene("staggered", fn(): bars()))
-    second := Clip::from_view(ms(2400), fn(): scene("keyframed", fn(): dot()))
-    third := Clip::from_view(sec(3), fn(): slowed(rise.speed(0.5)).center_in(1920.0, 1080.0))
-    timeline := series([first, second, third], overlap=ms(600), transition=wipe_transition(from=.Left))
+    rise := Clip::from_view(1400ms, fn(): bars())
+    first := Clip::from_view(3sec, fn(): scene("staggered", fn(): bars()))
+    second := Clip::from_view(2400ms, fn(): scene("keyframed", fn(): dot()))
+    third := Clip::from_view(3sec, fn(): slowed(rise.speed(0.5)).center_in(1920.0, 1080.0))
+    timeline := series([first, second, third], overlap=600ms, transition=wipe_transition(from=.Left))
     Video::new(Target::landscape_1080p(), Rate::new(30, 1), timeline.duration, hex(INK), fonts())
         .picture(timeline)
 
@@ -112,8 +112,8 @@ fn build!() -> Result[List[Video], PrepareError] $ Preparing:
 
 tests:
     it("overlaps each cut by 600 ms"):
-        assert_equal(video().duration, sec(3) + ms(2400) + sec(3) - ms(1200))
+        assert_equal(video().duration, 3sec + 2400ms + 3sec - 1200ms)
 
     it("eases the dot to its keys"):
-        assert_equal(path().sample(ms(900)), 700.0)
-        assert_equal(path().sample(ms(1500)), 350.0)
+        assert_equal(path().sample(900ms), 700.0)
+        assert_equal(path().sample(1500ms), 350.0)

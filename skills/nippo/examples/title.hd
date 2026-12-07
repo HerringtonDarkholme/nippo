@@ -30,7 +30,7 @@ use dep.nippo.{
 FONT := "Figtree"
 LIME := "#a3e635"
 MUTED := "#94a3b8"
-LENGTH := sec(4)
+LENGTH := 4sec
 
 ## The fonts the text names: files of this package, by path.
 pub fn fonts() -> FontSet:
@@ -39,13 +39,13 @@ pub fn fonts() -> FontSet:
 ## The title, word by word, its last word lime and glowing.
 fn heading() -> Child $ Drawing:
     text("Motion, written.", size=120.0, weight=800.0, font=FONT, color=Color::white())
-        .reveal_words(ms(200), ms(160), ms(420))
+        .reveal_words(200ms, 160ms, 420ms)
         .style_words(.Last, color=.Some(hex(LIME)))
-        .look(glow(24.0, strength=0.6 * progress(ms(800), ms(1600))))
+        .look(glow(24.0, strength=0.6 * progress(800ms, 1600ms)))
 
 ## A rule that springs out to its full width.
 fn rule() -> Child $ Drawing:
-    width := 640.0 * Spring {}.at(now() - ms(700))
+    width := 640.0 * Spring {}.at(now() - 700ms)
     rect(0.0, 0.0, width, 6.0, hex(LIME), radius=3.0)
 
 fn card() -> Child $ Drawing:
@@ -53,7 +53,7 @@ fn card() -> Child $ Drawing:
         heading()
         rule()
         text("Videos as code, drawn on the GPU", size=44.0, font=FONT, color=hex(MUTED))
-            .opacity(progress(ms(1200), ms(1900), ease=.EaseOut))
+            .opacity(progress(1200ms, 1900ms, ease=.EaseOut))
     shown.center_in(1920.0, 1080.0)
 
 pub fn video() -> Video:
@@ -69,4 +69,4 @@ fn build!() -> Result[List[Video], PrepareError] $ Preparing:
 
 tests:
     it("lasts four seconds"):
-        assert_equal(video().duration, sec(4))
+        assert_equal(video().duration, 4sec)

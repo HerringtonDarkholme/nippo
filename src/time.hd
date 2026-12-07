@@ -8,7 +8,7 @@
 ## integers. A time computed by a speed curve rounds to the nearest flick.
 
 use std.contract.require
-use std.ops.{Add, Mul, Neg, Sub}
+use std.ops.{Add, Mul, Neg, Sub, num_suffix}
 
 pub let FLICKS_PER_SECOND: i64 = 705600000
 
@@ -17,9 +17,13 @@ pub let FLICKS_PER_SECOND: i64 = 705600000
 pub struct Time:
     pub flicks: i64
 
+@num_suffix
+## The `ms` suffix: a `Time` of that many milliseconds, as in `250ms`.
 pub fn ms(n: i64) -> Time:
     Time { flicks: n * (FLICKS_PER_SECOND / 1000) }
 
+@num_suffix
+## The `sec` suffix: a `Time` of that many seconds, as in `3sec`.
 pub fn sec(n: i64) -> Time:
     Time { flicks: n * FLICKS_PER_SECOND }
 
@@ -351,21 +355,21 @@ tests:
     it("puts every 30 fps frame on a whole flick"):
         rate := Rate::new(30, 1)
         assert_equal(rate.frame(), Time { flicks: 23520000 })
-        assert_equal(rate.at(30), sec(1))
-        assert_equal(Rate::new(30000, 1001).at(30000), sec(1001))
+        assert_equal(rate.at(30), 1sec)
+        assert_equal(Rate::new(30000, 1001).at(30000), 1001sec)
 
     it("counts frames that cover a duration, rounding up"):
         rate := Rate::new(30, 1)
-        assert_equal(rate.frames_in(sec(1)), 30)
-        assert_equal(rate.frames_in(sec(1) + Time { flicks: 1 }), 31)
+        assert_equal(rate.frames_in(1sec), 30)
+        assert_equal(rate.frames_in(1sec + Time { flicks: 1 }), 31)
         assert_equal(rate.frames_in(Time::zero()), 0)
-        assert_equal((ms(1010)).ceil_to_frame(rate), rate.at(31))
+        assert_equal(1010ms.ceil_to_frame(rate), rate.at(31))
 
     it("finds the frame a time falls in"):
         rate := Rate::new(24, 1)
-        assert_equal(ms(999).frame_index(rate), 23)
-        assert_equal(sec(1).frame_index(rate), 24)
-        assert_equal((-ms(1)).frame_index(rate), -1)
+        assert_equal(999ms.frame_index(rate), 23)
+        assert_equal(1sec.frame_index(rate), 24)
+        assert_equal((-1ms).frame_index(rate), -1)
 
     it("eases from 0 to 1"):
         for ease in [
@@ -380,18 +384,16 @@ tests:
             assert(ease.apply(-3.0).abs() < 1e-9)
 
     it("reads progress from the installed frame"):
-        $.with(Frame=box(Sample { local: ms(150), length: .None, grid: .None, output_index: 0 })):
-            assert_equal(progress(ms(100), ms(200)), 0.5)
-            assert_equal(progress(ms(200), ms(300)), 0.0)
-            assert_equal(now(), ms(150))
+        $.with(Frame=box(Sample { local: 150ms, length: .None, grid: .None, output_index: 0 })):
+            assert_equal(progress(100ms, 200ms), 0.5)
+            assert_equal(progress(200ms, 300ms), 0.0)
+            assert_equal(now(), 150ms)
 
     it("lets an inner frame shadow an outer one"):
-        $.with(Frame=box(Sample { local: sec(5), length: .None, grid: .None, output_index: 7 })):
-            $.with(
-                Frame=box(Sample { local: sec(1), length: .None, grid: .None, output_index: 7 }),
-            ):
-                assert_equal(now(), sec(1))
-            assert_equal(now(), sec(5))
+        $.with(Frame=box(Sample { local: 5sec, length: .None, grid: .None, output_index: 7 })):
+            $.with(Frame=box(Sample { local: 1sec, length: .None, grid: .None, output_index: 7 })):
+                assert_equal(now(), 1sec)
+            assert_equal(now(), 5sec)
 
     it("targets the last sample of a uniform grid"):
         rate := Rate::new(30, 1)
@@ -399,7 +401,7 @@ tests:
             Frame=box(
                 Sample {
                     local: Time::zero(),
-                    length: .Some(sec(1)),
+                    length: .Some(1sec),
                     grid: .Some(rate),
                     output_index: 0,
                 },
@@ -408,17 +410,17 @@ tests:
             assert_equal(last_sample_time(), rate.at(29))
 
     it("maps loops and ping-pongs into the source period"):
-        assert_equal(TimeMap.Loop(sec(2)).source(sec(5)), sec(1))
-        assert_equal(TimeMap.PingPong(sec(2)).source(sec(3)), sec(1))
-        assert_equal(TimeMap.Speed(2.0).then(.Offset(sec(1))).source(sec(2)), sec(5))
-        assert(!TimeMap.Freeze(sec(1)).invertible())
+        assert_equal(TimeMap.Loop(2sec).source(5sec), 1sec)
+        assert_equal(TimeMap.PingPong(2sec).source(3sec), 1sec)
+        assert_equal(TimeMap.Speed(2.0).then(.Offset(1sec)).source(2sec), 5sec)
+        assert(!TimeMap.Freeze(1sec).invertible())
 
     it("integrates a speed ramp"):
         steady := TimeMap.Ramp([RampPoint { at: Time::zero(), speed: 2.0 }])
-        assert_equal(steady.source(sec(3)), sec(6))
+        assert_equal(steady.source(3sec), 6sec)
         # From speed 1 to 3 over the first two seconds: 4 s of source, then 3 a second.
         ramped := TimeMap.Ramp(
-            [RampPoint { at: Time::zero(), speed: 1.0 }, RampPoint { at: sec(2), speed: 3.0 }],
+            [RampPoint { at: Time::zero(), speed: 1.0 }, RampPoint { at: 2sec, speed: 3.0 }],
         )
-        assert((ramped.source(sec(2)).seconds() - 4.0).abs() < 0.001)
-        assert((ramped.source(sec(3)).seconds() - 7.0).abs() < 0.001)
+        assert((ramped.source(2sec).seconds() - 4.0).abs() < 0.001)
+        assert((ramped.source(3sec).seconds() - 7.0).abs() < 0.001)

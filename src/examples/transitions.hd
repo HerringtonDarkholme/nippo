@@ -36,10 +36,10 @@ fn scene(title: string, note: string, back: string, accent: string) -> Child $ D
         text(note, size=44.0, weight=500.0, color=Color::white().fade(0.8)).translate(186.0, 560.0)
 
 fn slide(title: string, note: string, back: string, accent: string) -> Clip:
-    Clip::from_view(sec(2), fn(): scene(title, note, back, accent))
+    Clip::from_view(2sec, fn(): scene(title, note, back, accent))
 
 fn joined(a: Clip, b: Clip, effect: Transition) -> Clip:
-    a.then(b, overlap=ms(900), transition=effect)
+    a.then(b, overlap=900ms, transition=effect)
 
 pub fn video() -> Video:
     one := slide("Whip pan", "both samples rush left, streaked", "#1e3a8a", "#38bdf8")

@@ -68,15 +68,15 @@ whether one frame is right.
 
 ```hd
 pub fn video() -> Video:
-    Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(4), hex("#0b1020"), fonts())
+    Video::new(Target::landscape_1080p(), Rate::new(30, 1), 4sec, hex("#0b1020"), fonts())
         .scene(fn(): card())
 
 fn card() -> Child $ Drawing:
     shown := column(gap=36.0, align=.Center):
         text("Motion, written.", size=120.0, weight=800.0, font=FONT, color=Color::white())
-            .reveal_words(ms(200), ms(160), ms(420))
+            .reveal_words(200ms, 160ms, 420ms)
         text("Videos as code", size=44.0, font=FONT, color=hex(MUTED))
-            .opacity(progress(ms(1200), ms(1900), ease=.EaseOut))
+            .opacity(progress(1200ms, 1900ms, ease=.EaseOut))
     shown.center_in(1920.0, 1080.0)
 ```
 
@@ -90,7 +90,7 @@ fn card() -> Child $ Drawing:
   1 after `to`, eased between. Every animated value is computed from
   these. Write no counters and no state.
 - **Clips have their own clocks.** `Clip::from_view(duration, fn(): ...)`
-  is a view that starts at 0. `series([a, b, c], overlap=ms(600),
+  is a view that starts at 0. `series([a, b, c], overlap=600ms,
   transition=wipe_transition())` plays clips one after another;
   `parallel([...])` layers them; `at(start, clip)` places one. A
   `Video` plays a clip with `.picture(clip)`, or one view with
@@ -103,7 +103,7 @@ fn card() -> Child $ Drawing:
   `$ Preparing`) loads fonts, images, footage, audio and SVG; views only
   use what was prepared. See [examples/media.hd](examples/media.hd).
 - **Units are pixels of the target**, from the top left, as `f64`:
-  write `120.0`, not `120`. Times are `Time`: `ms(300)`, `sec(2)`.
+  write `120.0`, not `120`. Times are `Time`: `300ms`, `2sec`.
 
 ## Examples
 
@@ -133,7 +133,7 @@ and import `pkg.prelude`; in a project, import the same names from
 | text draws in a system face, not yours, with no error (`check` passes too) | `font=` must equal a `family` in `fonts()` exactly; look at a still to catch it |
 | `there is no image called "assets/logo.png"` from `check`, `still` or `render` | list every prepared image the frames draw: `.images([logo, photo])` |
 | `type-mismatch: expected f64, found an integer literal` | sizes and positions are `f64`: write `120.0` |
-| `type-mismatch` on arithmetic with a loop index | convert it: `f64(i) * 180.0`, `ms(150) * i64(i)` |
+| `type-mismatch` on arithmetic with a loop index | convert it: `f64(i) * 180.0`, `150ms * i64(i)` |
 | `doc-comment-without-target` | `##` documents a `fn`, `struct` or `enum`; above a `NAME := ...` constant write `#` |
 | `binding-not-yet-visible` | module constants are bound in order: move the constant above its first use |
 | a motion jumps instead of easing | its `progress` window is too short, or starts before the clip's clock does: each clip's time starts at 0 |
@@ -144,7 +144,7 @@ and import `pkg.prelude`; in a project, import the same names from
 
 - One view per idea, each named for what it draws. Keep colors, fonts and
   timings as module constants at the top.
-- Pace with named times (`TITLE_IN := ms(600)`), not scattered literals.
+- Pace with named times (`TITLE_IN := 600ms`), not scattered literals.
 - Give motion room: 400–800 ms for most moves, an ease on everything
   (`.EaseOut` for entrances, `.EaseInOut` for moves), and a hold after a
   motion settles so the viewer can read it.

@@ -89,9 +89,9 @@ pub fn prepare!() -> Result[Assets, PrepareError] $ Preparing:
     back := source.reverse()
     # end: clocks
     # show: effects
-    still := source.freeze(sec(2), sec(4))
-    echo := source.echo(3, ms(300), 0.6)
-    swing := source.retime(.PingPong(sec(1)), sec(4))
+    still := source.freeze(2sec, 4sec)
+    echo := source.echo(3, 300ms, 0.6)
+    swing := source.retime(.PingPong(1sec), 4sec)
     # end: effects
     .Ok(
         Assets {

@@ -89,7 +89,7 @@ fn product(p: Prepared) -> Child $ Drawing:
     shown := (now().seconds() / 0.6).min(1.0)
     canvas(1920.0, 1080.0):
         backdrop("#3b2414", "#0d0806")
-        turntable(&p.bottle, glass, Point { x: 700.0, y: 500.0 }, 400.0, period=sec(6), tilt=0.22)
+        turntable(&p.bottle, glass, Point { x: 700.0, y: 500.0 }, 400.0, period=6sec, tilt=0.22)
         text("Cold Brew No. 7", size=76.0, weight=800.0, color=Color::white())
             .translate(1130.0, 420.0)
             .opacity(shown)
@@ -108,16 +108,16 @@ fn title(p: Prepared) -> Child $ Drawing:
     under := ((now().seconds() - 1.1) / 0.5).max(0.0).min(1.0)
     canvas(1920.0, 1080.0):
         backdrop("#13233f", "#04070f")
-        swing_in(&p.title, blue, Point { x: 960.0, y: 470.0 }, 560.0, ms(200))
+        swing_in(&p.title, blue, Point { x: 960.0, y: 470.0 }, 560.0, 200ms)
         text("products and titles, in depth", size=44.0, weight=500.0, color=hex("#bae6fd"))
             .center_in(1920.0, 60.0)
             .translate(0.0, 800.0)
             .opacity(under)
 
 pub fn video(p: Prepared) -> Video:
-    first := Clip::from_view(ms(4500), fn(): product(p))
-    second := Clip::from_view(ms(3500), fn(): title(p))
-    show := first.then(second, overlap=ms(600), transition=prism_transition())
+    first := Clip::from_view(4500ms, fn(): product(p))
+    second := Clip::from_view(3500ms, fn(): title(p))
+    show := first.then(second, overlap=600ms, transition=prism_transition())
     Video::new(
         Target::landscape_1080p(),
         Rate::new(30, 1),
