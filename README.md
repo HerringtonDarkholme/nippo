@@ -25,17 +25,17 @@ draws it and encodes the result. hd decides; native executes.
 ```hd
 ## A title, word by word, with a rule that draws on.
 fn title() -> Child $ Drawing:
-    rule := progress(ms(600), ms(1400), ease=.EaseOut)
+    rule := progress(600ms, 1400ms, ease=.EaseOut)
     heading := column(gap=32.0, align=.Center):
         text("First light for nippo", size=96.0, weight=800.0, color=Color::white())
-            .reveal_words(ms(100), ms(140), ms(360))
+            .reveal_words(100ms, 140ms, 360ms)
             .style_words(.Last, color=.Some(hex("#67e8f9")))
         rect(0.0, 0.0, 720.0 * rule, 6.0, hex("#67e8f9"), radius=3.0)
     heading.center_in(1920.0, 1080.0)
 
 pub fn video() -> Video:
-    Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(3), hex("#0b1020"), FontSet::bundled())
-        .picture(Clip::from_view(sec(3), fn(): title()))
+    Video::new(Target::landscape_1080p(), Rate::new(30, 1), 3sec, hex("#0b1020"), FontSet::bundled())
+        .picture(Clip::from_view(3sec, fn(): title()))
 ```
 
 The full example is [`src/examples/first_light.hd`](https://github.com/HerringtonDarkholme/nippo/blob/examples/src/examples/first_light.hd) on the
@@ -44,7 +44,7 @@ Every project there is a working reference for the API.
 
 ## Get started
 
-You need [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.10 or later, `git` and `ffmpeg`,
+You need [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.11 or later, `git` and `ffmpeg`,
 and a GPU that wgpu supports (Metal, Vulkan or DX12). Releases carry the native renderer prebuilt
 for macOS (Apple silicon and Intel) and Linux (x86_64 and arm64), and hd downloads the one for your
 machine.

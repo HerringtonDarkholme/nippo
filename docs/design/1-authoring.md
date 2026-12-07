@@ -31,15 +31,15 @@ struct HeadlineProps:
 
 fn headline(p: HeadlineProps) -> Child $ Drawing:
     text(p.label, size=96.0, weight=700.0, max_width=p.width, color=p.color)
-        .reveal_words(ms(0), ms(90), ms(240))
+        .reveal_words(0ms, 90ms, 240ms)
         .look(glow(20.0, 0.3, .Some(p.color)))
 ```
 
 The author supplies content, timing and appearance without positioning each word. `reveal_words` keeps layout. To work with the whole component in time, retain its view:
 
 ```hd
-intro := Clip::from_view(sec(3), fn(): headline(props))
-picture := series([intro, explanation, outro], overlap=ms(400), transition=.Fade)
+intro := Clip::from_view(3sec, fn(): headline(props))
+picture := series([intro, explanation, outro], overlap=400ms, transition=.Fade)
 ```
 
 Build reusable clips while assembling the video, not on every frame. Scene code can call `headline(props)` directly. A clip installs its own `Frame` provider for what it draws, so delayed, retimed and echoed children see their own clocks; `clip.show()` draws a nested clip at the current time.
@@ -55,7 +55,7 @@ fn card(label: string) -> Child $ Drawing:
     face := group:
         rect(0.0, 0.0, 300.0, 64.0, hex("#111827"), radius=32.0)
         text(label, size=28.0).center_in(300.0, 64.0)
-    face.translate(40.0, 40.0).opacity(progress(ms(0), ms(400)))
+    face.translate(40.0, 40.0).opacity(progress(0ms, 400ms))
 
 fn scene() -> Child $ Drawing:
     canvas(1920.0, 1080.0):

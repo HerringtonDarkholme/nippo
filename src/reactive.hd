@@ -16,11 +16,7 @@ pub struct Reactive:
 
 ## Smooths `analysis`'s loudness with an `attack` and a `release` (an
 ## envelope follower: quick to rise, slow to fall) and scales it to peak 1.
-pub fn reactive(
-    analysis: &AudioAnalysis,
-    attack: Time = ms(10),
-    release: Time = ms(250),
-) -> Reactive:
+pub fn reactive(analysis: &AudioAnalysis, attack: Time = 10ms, release: Time = 250ms) -> Reactive:
     hop := analysis.hop.seconds()
     up := if attack.seconds() > 0.0: 1.0 - (-hop / attack.seconds()).exp() else: 1.0
     down := if release.seconds() > 0.0: 1.0 - (-hop / release.seconds()).exp() else: 1.0
@@ -66,7 +62,7 @@ impl Reactive:
 
     ## 1 at each onset, falling away over `decay`: a kick for scale, glow
     ## or exposure. 0 before the first onset.
-    pub fn pulse(&self, t: Time, decay: Time = ms(180)) -> f64:
+    pub fn pulse(&self, t: Time, decay: Time = 180ms) -> f64:
         n := self.beats(t)
         if n == 0 || decay.flicks <= 0:
             return 0.0
@@ -77,12 +73,12 @@ tests:
     it("smooths, scales and counts beats"):
         analysis := AudioAnalysis {
             rms: [0.0f32, 0.5f32, 0.5f32, 0.0f32],
-            hop: ms(100),
-            onsets: [ms(100), ms(300)],
+            hop: 100ms,
+            onsets: [100ms, 300ms],
         }
-        r := reactive(&analysis, attack=ms(0), release=ms(0))
-        assert_equal(r.level(ms(150)), 1.0)
-        assert_equal(r.beats(ms(50)), 0)
-        assert_equal(r.beats(ms(300)), 2)
-        assert_equal(r.pulse(ms(100)), 1.0)
-        assert(r.pulse(ms(280)) < 0.4)
+        r := reactive(&analysis, attack=0ms, release=0ms)
+        assert_equal(r.level(150ms), 1.0)
+        assert_equal(r.beats(50ms), 0)
+        assert_equal(r.beats(300ms), 2)
+        assert_equal(r.pulse(100ms), 1.0)
+        assert(r.pulse(280ms) < 0.4)
