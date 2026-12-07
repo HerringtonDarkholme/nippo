@@ -128,7 +128,7 @@ Prepare a stable point set from a source fill or edge and keep the exact source 
 
 ```hd
 assembly := prepare_particle_assembly!(source=prepared_title, count=2400, scatter_radius=220.0, seed=41)?
-art := assembly.sample(start=ms(200), duration=ms(1100), color=hex("#67e8f9"), radius=1.4)
+art := assembly.sample(start=200ms, duration=1100ms, color=hex("#67e8f9"), radius=1.4)
     .look(glow(12.0, 0.35))
 ```
 

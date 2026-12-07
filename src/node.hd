@@ -810,8 +810,8 @@ tests:
             _ => panic("expected a group")
 
     it("reaches text through wrappers, and stops at an effect"):
-        $.with(Frame=box(Sample { local: ms(0), length: .None, grid: .None, output_index: 0 })):
-            padded := Node::text("hi there").pad(10.0).id("t").reveal_words(ms(0), ms(90), ms(240))
+        $.with(Frame=box(Sample { local: 0ms, length: .None, grid: .None, output_index: 0 })):
+            padded := Node::text("hi there").pad(10.0).id("t").reveal_words(0ms, 90ms, 240ms)
             match padded:
                 .Named(child, _) =>
                     match *child:
@@ -821,7 +821,7 @@ tests:
                                 _ => panic("expected text")
                         _ => panic("expected padding")
                 _ => panic("expected a name")
-            shaded := Node::text("hi").shade("").reveal_words(ms(0), ms(90), ms(240))
+            shaded := Node::text("hi").shade("").reveal_words(0ms, 90ms, 240ms)
             match shaded:
                 .Invalid(_, fix) => assert(fix.contains("before the shader"))
                 _ => panic("expected an invalid node")

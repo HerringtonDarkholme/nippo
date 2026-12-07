@@ -252,7 +252,7 @@ pub fn turntable(
     material: Material,
     center: Point,
     radius: f64,
-    period: Time = sec(8),
+    period: Time = 8sec,
     tilt: f64 = 0.3,
     start: f64 = 0.0,
 ) -> Child $ Build + Frame:
@@ -278,7 +278,7 @@ pub fn swing_in(
     center: Point,
     radius: f64,
     start: Time,
-    duration: Time = ms(1200),
+    duration: Time = 1200ms,
     swing: f64 = -1.3,
 ) -> Child $ Build + Frame:
     span := if duration.seconds() > 0.0: duration.seconds() else: 0.001

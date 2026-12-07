@@ -145,16 +145,16 @@ tests:
     use pkg.time.{ms, sec}
 
     it("samples a track between keys, holding and looping outside"):
-        track := Track::new([Key { at: sec(1), value: 10.0 }, Key { at: sec(2), value: 20.0 }])
-        assert_equal(track.sample(ms(1500)), 15.0)
-        assert_equal(track.sample(ms(0)), 10.0)
-        assert_equal(track.sample(sec(3)), 20.0)
+        track := Track::new([Key { at: 1sec, value: 10.0 }, Key { at: 2sec, value: 20.0 }])
+        assert_equal(track.sample(1500ms), 15.0)
+        assert_equal(track.sample(0ms), 10.0)
+        assert_equal(track.sample(3sec), 20.0)
         looped := Track { ...track, after: .Loop }
-        assert_equal(looped.sample(ms(2500)), 15.0)
+        assert_equal(looped.sample(2500ms), 15.0)
 
     it("starts a spring at 0 and settles it near 1"):
         spring := Spring {}
         assert_equal(spring.at(Time::zero()), 0.0)
         end := spring.settle()
         assert((spring.at(end) - 1.0).abs() <= spring.tolerance)
-        assert(end < sec(2))
+        assert(end < 2sec)
