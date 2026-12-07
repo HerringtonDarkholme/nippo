@@ -251,7 +251,7 @@ pub fn prepare!() -> Result[Prepared, PrepareError] $ Preparing:
     .Ok(
         Prepared {
             score: track.clip("pkg.synth: showcase score"),
-            drive: reactive(&analysis, release=ms(160)),
+            drive: reactive(&analysis, release=160ms),
             gather,
             words,
             code,
@@ -290,7 +290,7 @@ fn finished(art: Node, number: string, name: string, seed: u64) -> Child $ Drawi
 
 ## The beat pulse at a scene's local time.
 fn kick(p: &Prepared, scene: usize) -> f64:
-    p.drive.pulse(now() + Time::from_seconds(STARTS[scene]), decay=ms(220))
+    p.drive.pulse(now() + Time::from_seconds(STARTS[scene]), decay=220ms)
 
 # ---------------------------------------------------------------- 1 gather
 
@@ -304,21 +304,21 @@ fn gather(p: Prepared) -> Child $ Drawing:
             Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 4)
                 .opacity(0.35 + 0.4 * ease((t - 1.6) / 1.0))
             ParticleEffect::dust(9, .Normal, 1920.0, 1080.0, hex("#a5b4fc"))
-            title := p.gather.sample(ms(200), ms(1800), hex("#e0f2fe"), 2.4)
+            title := p.gather.sample(200ms, 1800ms, hex("#e0f2fe"), 2.4)
             if landed:
                 title.look(glow(18.0 + 14.0 * pulse, 0.55 + 0.45 * pulse, .Some(hex("#38bdf8"))))
-                    .look(light_sweep(progress(ms(2100), ms(3100), ease=.EaseInOut), 0.6))
+                    .look(light_sweep(progress(2100ms, 3100ms, ease=.EaseInOut), 0.6))
             ParticleEffect::sparks(
-                ms(2000),
-                ms(300),
-                ms(1500),
+                2000ms,
+                300ms,
+                1500ms,
                 23,
                 .Lavish,
                 Point { x: 960.0, y: 470.0 },
                 hex("#7dd3fc"),
             )
             text("motion graphics, written in code", size=46.0, weight=500.0, color=hex("#bae6fd"))
-                .reveal_words(ms(2600), ms(110), ms(450), rise=30.0)
+                .reveal_words(2600ms, 110ms, 450ms, rise=30.0)
                 .center_in(1920.0, 80.0)
                 .translate(0.0, 760.0)
     finished(art, "01", "particles", 3)
@@ -328,7 +328,7 @@ fn gather(p: Prepared) -> Child $ Drawing:
 fn words(p: Prepared) -> Child $ Drawing:
     t := now().seconds()
     pulse := kick(&p, 1)
-    morph := progress(ms(3200), ms(4400), ease=.EaseInOut)
+    morph := progress(3200ms, 4400ms, ease=.EaseInOut)
     art := node:
         canvas(1920.0, 1080.0):
             rect(0.0, 0.0, 1920.0, 1080.0, hex("#0b1020"))
@@ -340,7 +340,7 @@ fn words(p: Prepared) -> Child $ Drawing:
                 .translate(-40.0 * t, -20.0 * t)
             let line: Child = if morph <= 0.0:
                 add(sentence("Every frame is a function of time"))
-                    .reveal_words(ms(250), ms(140), ms(500), rise=70.0)
+                    .reveal_words(250ms, 140ms, 500ms, rise=70.0)
                     .style_words(
                         .Word("function"),
                         color=.Some(hex("#f472b6")),
@@ -439,9 +439,9 @@ fn data(p: Prepared) -> Child $ Drawing:
         .size(680.0, 380.0)
         .value_labels(NumberFormat::integer())
         .color(hex("#22d3ee"))
-        .reveal(progress(ms(500), ms(2200), ease=.EaseOut))
+        .reveal(progress(500ms, 2200ms, ease=.EaseOut))
     counter := Node::number(
-        340.0 * progress(ms(800), ms(2600), ease=.EaseOut),
+        340.0 * progress(800ms, 2600ms, ease=.EaseOut),
         format=NumberFormat::integer(),
         size=64.0,
         weight=800.0,
@@ -461,13 +461,13 @@ fn data(p: Prepared) -> Child $ Drawing:
                     chart.draw()
                     row_of(counter)
                 charts.pad(36.0)
-            left.look(card_flip(progress(ms(100), ms(800), ease=.EaseOut), .Left))
+            left.look(card_flip(progress(100ms, 800ms, ease=.EaseOut), .Left))
                 .translate(110.0, 200.0)
             right := panel(900.0, 580.0):
                 morph := column(gap=24.0):
                     text("Code that morphs", size=34.0, weight=700.0, color=Color::white())
-                    code := p.code.sample(progress(ms(1800), ms(3400), ease=.EaseInOut))
-                        .focus_source(.After, "fold", progress(ms(3800), ms(4400)), dim=0.35)
+                    code := p.code.sample(progress(1800ms, 3400ms, ease=.EaseInOut))
+                        .focus_source(.After, "fold", progress(3800ms, 4400ms), dim=0.35)
                     code.translate(0.0, 40.0)
                     text(
                         "tokens keep their identity through the edit",
@@ -475,14 +475,14 @@ fn data(p: Prepared) -> Child $ Drawing:
                         color=hex("#94a3b8"),
                     )
                         .translate(0.0, 110.0)
-                        .opacity(progress(ms(3800), ms(4400)))
+                        .opacity(progress(3800ms, 4400ms))
                 morph.pad(36.0)
-            right.look(card_flip(progress(ms(350), ms(1050), ease=.EaseOut), .Right))
+            right.look(card_flip(progress(350ms, 1050ms, ease=.EaseOut), .Right))
                 .translate(910.0, 200.0)
             p.euler.draw(size=72.0, color=hex("#f9a8d4"))
                 .translate((1920.0 - p.euler.width(72.0)) / 2.0, 860.0)
                 .look(glow(16.0, 0.6, .Some(hex("#f472b6"))))
-                .opacity(progress(ms(2400), ms(3000)))
+                .opacity(progress(2400ms, 3000ms))
     finished(art, "04", "charts, code and math", 11)
 
 fn row_of(counter: Node) -> Child $ Build:
@@ -529,14 +529,7 @@ fn depth(p: Prepared) -> Child $ Drawing:
             rect(0.0, 0.0, 1920.0, 1080.0, hex("#060914"))
             Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 21)
                 .opacity(0.5)
-            turntable(
-                &p.bottle,
-                glossy,
-                Point { x: 680.0, y: 520.0 },
-                420.0,
-                period=sec(5),
-                tilt=0.2,
-            )
+            turntable(&p.bottle, glossy, Point { x: 680.0, y: 520.0 }, 420.0, period=5sec, tilt=0.2)
             text("Depth, when it helps", size=76.0, weight=800.0, color=Color::white())
                 .translate(1120.0 + 40.0 * (1.0 - shown), 400.0)
                 .opacity(shown)
@@ -600,17 +593,10 @@ fn finale_art(p: Prepared) -> Child $ Drawing:
         rect(0.0, 0.0, 1920.0, 1080.0, hex(INK))
         Background::aurora(Size { width: 1920.0, height: 1080.0 }, .MidnightCyan, 31)
             .opacity(0.6 + 0.3 * pulse)
-        swing_in(&p.title, blue, Point { x: 960.0, y: 400.0 }, 560.0, ms(300))
-        ParticleEffect::confetti(
-            ms(1000),
-            ms(400),
-            ms(2600),
-            77,
-            .Lavish,
-            Point { x: 960.0, y: 380.0 },
-        )
+        swing_in(&p.title, blue, Point { x: 960.0, y: 400.0 }, 560.0, 300ms)
+        ParticleEffect::confetti(1000ms, 400ms, 2600ms, 77, .Lavish, Point { x: 960.0, y: 380.0 })
         text("write motion · render video", size=48.0, weight=600.0, color=hex("#e0f2fe"))
-            .reveal_words(ms(1700), ms(120), ms(450), rise=26.0)
+            .reveal_words(1700ms, 120ms, 450ms, rise=26.0)
             .center_in(1920.0, 70.0)
             .translate(0.0, 690.0)
         grid(10, 5, 330.0, 90.0, fn(i): chip(i, t)).translate(145.0, 800.0)
@@ -623,14 +609,14 @@ fn finale_frame(p: Prepared) -> Child $ Drawing:
     finished(art, "07", "all of it", 19).opacity(out)
 
 fn finale(p: Prepared) -> Clip:
-    length := sec(8)
+    length := 8sec
     parallel(
         [
             at(Time::zero(), Clip::from_view(length, fn(): finale_frame(p))),
             at(
                 Time::zero(),
-                Clip::from_view(ms(2000), fn(): comet())
-                    .trail(ms(320), samples=14)
+                Clip::from_view(2000ms, fn(): comet())
+                    .trail(320ms, samples=14)
                     .look(glow(16.0, 0.9))
             )
         ]
@@ -639,18 +625,18 @@ fn finale(p: Prepared) -> Clip:
 # ---------------------------------------------------------------- the video
 
 pub fn video(p: Prepared) -> Video:
-    one := Clip::from_view(ms(6500), fn(): gather(p))
-    two := Clip::from_view(ms(6600), fn(): words(p))
-    three := Clip::from_view(ms(6600), fn(): surfaces(p))
-    four := Clip::from_view(ms(6800), fn(): data(p))
-    five := Clip::from_view(ms(4500), fn(): footage(p))
-    six := Clip::from_view(ms(6600), fn(): depth(p))
-    show := one.then(two, overlap=ms(500), transition=whip_pan())
-        .then(three, overlap=ms(600), transition=prism_transition())
-        .then(four, overlap=ms(600), transition=film_burn())
-        .then(five, overlap=ms(800), transition=page_curl(radius=120.0))
-        .then(six, overlap=ms(500), transition=whip_pan(toward=.Right))
-        .then(finale(p), overlap=ms(600), transition=prism_transition(amount=120.0))
+    one := Clip::from_view(6500ms, fn(): gather(p))
+    two := Clip::from_view(6600ms, fn(): words(p))
+    three := Clip::from_view(6600ms, fn(): surfaces(p))
+    four := Clip::from_view(6800ms, fn(): data(p))
+    five := Clip::from_view(4500ms, fn(): footage(p))
+    six := Clip::from_view(6600ms, fn(): depth(p))
+    show := one.then(two, overlap=500ms, transition=whip_pan())
+        .then(three, overlap=600ms, transition=prism_transition())
+        .then(four, overlap=600ms, transition=film_burn())
+        .then(five, overlap=800ms, transition=page_curl(radius=120.0))
+        .then(six, overlap=500ms, transition=whip_pan(toward=.Right))
+        .then(finale(p), overlap=600ms, transition=prism_transition(amount=120.0))
     Video::new(
         Target::landscape_1080p(),
         Rate::new(30, 1),

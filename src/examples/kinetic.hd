@@ -122,14 +122,14 @@ fn backdrop() -> Child $ Drawing:
             .translate(162.0, 240.0)
 
 fn flight() -> Clip:
-    length := ms(3000)
+    length := 3000ms
     parallel(
         [
             at(Time::zero(), Clip::from_view(length, fn(): backdrop())),
             at(
                 Time::zero(),
                 Clip::from_view(length, fn(): comet())
-                    .trail(ms(260), samples=14)
+                    .trail(260ms, samples=14)
                     .look(glow(14.0, 0.9))
             ),
             at(Time::zero(), Clip::from_view(length, fn(): flyers()).motion_blur(0.5, 8))
@@ -151,10 +151,10 @@ fn ending() -> Child $ Drawing:
             .translate(0.0, 600.0)
 
 pub fn video() -> Video:
-    opening := Clip::from_view(ms(2600), fn(): wall())
-    closing := Clip::from_view(ms(2400), fn(): ending())
-    show := opening.then(flight(), overlap=ms(500), transition=whip_pan())
-        .then(closing, overlap=ms(900), transition=page_curl(radius=110.0))
+    opening := Clip::from_view(2600ms, fn(): wall())
+    closing := Clip::from_view(2400ms, fn(): ending())
+    show := opening.then(flight(), overlap=500ms, transition=whip_pan())
+        .then(closing, overlap=900ms, transition=page_curl(radius=110.0))
     Video::new(
         Target::landscape_1080p(),
         Rate::new(30, 1),

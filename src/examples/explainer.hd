@@ -89,23 +89,23 @@ fn diagram(cache: f64, compute_dim: f64, moving: fn() -> void $ Drawing) -> Chil
 
 ## "ask": a request travels all the way to compute.
 fn ask() -> Child $ Drawing:
-    travel := progress(ms(200), ms(1400), ease=.EaseInOut)
+    travel := progress(200ms, 1400ms, ease=.EaseInOut)
     diagram(0.0, 0.0):
         circle(140.0 + 1040.0 * travel, 160.0, 12.0, hex("#fbbf24")).id("miss-packet")
 
 ## "store": the cache appears between them.
 fn store() -> Child $ Drawing:
-    diagram(progress(ms(0), ms(500), ease=.EaseOut), 0.0, fn() -> void: pass)
+    diagram(progress(0ms, 500ms, ease=.EaseOut), 0.0, fn() -> void: pass)
 
 ## "reuse": a request stops at the cache and the answer comes straight back.
 fn reuse() -> Child $ Drawing:
-    hit_in := progress(ms(0), ms(600), ease=.EaseInOut)
-    hit_out := progress(ms(700), ms(1300), ease=.EaseInOut)
-    dim := progress(ms(0), ms(800), ease=.EaseInOut)
+    hit_in := progress(0ms, 600ms, ease=.EaseInOut)
+    hit_out := progress(700ms, 1300ms, ease=.EaseInOut)
+    dim := progress(0ms, 800ms, ease=.EaseInOut)
     diagram(1.0, dim):
-        if now() < ms(650):
+        if now() < 650ms:
             circle(140.0 + 520.0 * hit_in, 190.0, 12.0, hex("#a5f3fc")).id("hit-packet")
-        else if now() < ms(1450):
+        else if now() < 1450ms:
             circle(660.0 - 520.0 * hit_out, 240.0, 12.0, hex("#86efac")).id("cached-answer")
         text("Cache hit → same answer", size=32.0, color=hex("#86efac"))
             .translate(440.0, 270.0)
@@ -127,8 +127,8 @@ pub fn video(p: Props, a: Prepared) -> Video:
     rate := Rate::new(30, 1)
     store_at := a.voice.cue("store").start
     reuse_at := a.voice.cue("reuse").start
-    final_motion := reuse_at + ms(1450)
-    duration := (a.voice.duration + ms(700)).max(final_motion + ms(700)).ceil_to_frame(rate)
+    final_motion := reuse_at + 1450ms
+    duration := (a.voice.duration + 700ms).max(final_motion + 700ms).ceil_to_frame(rate)
     beats := series(
         [
             Clip::from_view(store_at, fn(): ask()),
@@ -141,7 +141,7 @@ pub fn video(p: Props, a: Prepared) -> Video:
     show := fn() -> void $ Drawing:
         beat := node:
             beats.show()
-        frame_around(title, beat, progress(reuse_at, reuse_at + ms(800)))
+        frame_around(title, beat, progress(reuse_at, reuse_at + 800ms))
     words := a.voice.words
     band := fn() -> void $ Drawing:
         area := Rect { x: 160.0, y: 875.0, width: 1600.0, height: 150.0 }

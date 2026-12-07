@@ -56,12 +56,12 @@
   </div>
   <pre class="code" data-lang="hd"><code>fn heading() -> Child $ Drawing:
     text("Motion, written.", size=120.0, weight=800.0, font=FONT)
-        .reveal_words(ms(200), ms(160), ms(420))
+        .reveal_words(200ms, 160ms, 420ms)
         .style_words(.Last, color=.Some(hex(LIME)))
-        .look(glow(24.0, strength=0.6 * progress(ms(800), ms(1600))))
+        .look(glow(24.0, strength=0.6 * progress(800ms, 1600ms)))
 
 fn rule() -> Child $ Drawing:
-    width := 640.0 * Spring {}.at(now() - ms(700))
+    width := 640.0 * Spring {}.at(now() - 700ms)
     rect(0.0, 0.0, width, 6.0, hex(LIME), radius=3.0)
 
 fn card() -> Child $ Drawing:
@@ -69,7 +69,7 @@ fn card() -> Child $ Drawing:
         heading()
         rule()
         text("Videos as code, drawn on the GPU", size=44.0, font=FONT)
-            .opacity(progress(ms(1200), ms(1900), ease=.EaseOut))
+            .opacity(progress(1200ms, 1900ms, ease=.EaseOut))
     shown.center_in(1920.0, 1080.0)</code></pre>
 </section>
 
@@ -123,7 +123,7 @@ fn card() -> Child $ Drawing:
 
 <section id="start" class="start">
   <h2>Get started</h2>
-  <p>You need <a href="https://github.com/HerringtonDarkholme/hd-lang">hd</a> 0.0.10 or later, <code>ffmpeg</code>
+  <p>You need <a href="https://github.com/HerringtonDarkholme/hd-lang">hd</a> 0.0.11 or later, <code>ffmpeg</code>
     and a GPU (Metal, Vulkan or DX12). Releases carry the renderer prebuilt for macOS and Linux, on arm64 and
     x86_64, and hd downloads the one for your machine.</p>
   <pre class="code shell"><code><span class="c"># hd itself</span>

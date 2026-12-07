@@ -173,7 +173,7 @@ fn build_first_light!() -> Result[List[Video], PrepareError] $ Preparing:
 
 fn build_first_light_long!() -> Result[List[Video], PrepareError] $ Preparing:
     one := first_light.video()
-    length := sec(44)
+    length := 44sec
     .Ok([Video { ...one, duration: length, picture: one.picture.loop_for(length) }])
 
 fn build_effects!() -> Result[List[Video], PrepareError] $ Preparing:

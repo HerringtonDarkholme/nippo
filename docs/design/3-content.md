@@ -14,9 +14,9 @@ fn neon_treatment(content: Node, color: Color) -> Node:
     content.look(glow(20.0, 0.3, .Some(color)))
 
 fn emphasized_headline(p: HeadlineProps) -> Node $ Frame:
-    accent := 1.0 + 0.12 * progress(ms(800), ms(1100), .EaseOut)
+    accent := 1.0 + 0.12 * progress(800ms, 1100ms, .EaseOut)
     content := text(p.label, size=96.0, weight=700.0, max_width=p.width, color=p.color)
-        .reveal_words(ms(0), ms(90), ms(240))
+        .reveal_words(0ms, 90ms, 240ms)
         .style_words(select=.Last, scale=accent)
     neon_treatment(content, p.color)
 ```

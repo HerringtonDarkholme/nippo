@@ -33,7 +33,7 @@ env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
   # The hd that writes the header the renderer compiles against, and runs
   # the checks below.
-  HD_VERSION: v0.0.10
+  HD_VERSION: v0.0.11
 
 jobs:
   build:

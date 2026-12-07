@@ -114,7 +114,7 @@ fn dial(u: f64) -> Child $ Build:
     rings.clip_path(star.close())
 
 fn lab() -> Child $ Drawing:
-    u := progress(Time::zero(), sec(3), ease=.EaseInOut)
+    u := progress(Time::zero(), 3sec, ease=.EaseInOut)
     sweep := 0.2 + 0.6 * u
     halo := glow(20.0, color=.Some(hex(CYAN)))
     wiped := wipe(sweep, feather=30.0)
@@ -179,8 +179,8 @@ fn sparks() -> Child $ Drawing:
         card(320.0, 160.0)
         ParticleEffect::sparks(
             Time::zero(),
-            sec(1),
-            sec(2),
+            1sec,
+            2sec,
             7,
             .Normal,
             Point { x: 160.0, y: 110.0 },
@@ -194,7 +194,7 @@ fn confetti() -> Child $ Drawing:
         ParticleEffect::confetti(
             Time::zero(),
             Time::zero(),
-            sec(3),
+            3sec,
             11,
             .Normal,
             Point { x: 160.0, y: 150.0 },
@@ -208,7 +208,7 @@ fn dust() -> Child $ Drawing:
     motes.clip_path(rounded_rect(0.0, 0.0, 320.0, 160.0, 18.0))
 
 pub fn video() -> Video:
-    Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(3), hex(INK), FontSet::bundled())
+    Video::new(Target::landscape_1080p(), Rate::new(30, 1), 3sec, hex(INK), FontSet::bundled())
         .scene(fn(): lab())
 
 ## A busy frame: a title, a moving row and a progress bar, with `level`
@@ -216,7 +216,7 @@ pub fn video() -> Video:
 ## (the 3, with the row's glow nested inside its shadow). Level -1 is no
 ## effects, with about 960 particles over the frame.
 fn busy(level: i64) -> Child $ Drawing:
-    u := progress(Time::zero(), sec(4))
+    u := progress(Time::zero(), 4sec)
     frame := node:
         content := column(gap=90.0, align=.Center):
             title := text("Effects cost", size=120.0, weight=800.0, color=Color::white())
@@ -241,23 +241,16 @@ fn busy(level: i64) -> Child $ Drawing:
         add(frame)
         ParticleEffect::sparks(
             Time::zero(),
-            sec(1),
-            sec(3),
+            1sec,
+            3sec,
             9,
             .Lavish,
             Point { x: 960.0, y: 700.0 },
             hex(AMBER),
         )
-        ParticleEffect::confetti(
-            Time::zero(),
-            sec(1),
-            sec(3),
-            4,
-            .Normal,
-            Point { x: 960.0, y: 900.0 },
-        )
+        ParticleEffect::confetti(Time::zero(), 1sec, 3sec, 4, .Normal, Point { x: 960.0, y: 900.0 })
 
 pub fn bench(level: i64) -> Video:
     view := fn() -> void $ Drawing: busy(level)
-    Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(44), hex(INK), FontSet::bundled())
-        .picture(Clip::from_view(sec(4), view).loop_for(sec(44)))
+    Video::new(Target::landscape_1080p(), Rate::new(30, 1), 44sec, hex(INK), FontSet::bundled())
+        .picture(Clip::from_view(4sec, view).loop_for(44sec))

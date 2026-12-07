@@ -40,7 +40,7 @@ fn label(words: string, x: f64, y: f64, delay: Time) -> Child $ Drawing:
     text(words, size=36.0, weight=600.0, color=hex("#e2e8f0"))
         .center_in(400.0, 50.0)
         .translate(x - 200.0, y)
-        .opacity(progress(delay, delay + ms(400)))
+        .opacity(progress(delay, delay + 400ms))
 
 ## After it draws on: the cache breathes, the hit path brightens, and the
 ## miss path fades back.
@@ -50,27 +50,27 @@ fn edit(id: string, part: Node) -> Node $ Frame:
         "cache" =>
             s := 1.0 + 0.035 * (6.283 * (t - 2.0) / 1.6).sin().max(0.0)
             part.transform_centered(Affine::scale(s, s))
-        "miss" => part.opacity(1.0 - 0.65 * progress(sec(3), ms(3600)))
-        "hit" => part.opacity(0.6 + 0.4 * progress(ms(2400), sec(3)))
+        "miss" => part.opacity(1.0 - 0.65 * progress(3sec, 3600ms))
+        "hit" => part.opacity(0.6 + 0.4 * progress(2400ms, 3sec))
         _ => part
 
 fn scene(a: Prepared) -> Child $ Drawing:
-    drawn := progress(Time::zero(), sec(2), ease=.EaseInOut)
+    drawn := progress(Time::zero(), 2sec, ease=.EaseInOut)
     canvas(1920.0, 1080.0):
         text("SVG in, parts by id", size=64.0, weight=800.0, color=Color::white())
             .center_in(1920.0, 120.0)
             .translate(0.0, 80.0)
         art := if drawn < 1.0: trace(a.drawing.node, drawn) else: a.drawing.draw(edit)
         art.translate(LEFT, TOP)
-        label("Client", 390.0, 720.0, ms(1600))
-        label("Cache", 960.0, 720.0, ms(1800))
-        label("Database", 1530.0, 720.0, ms(2000))
+        label("Client", 390.0, 720.0, 1600ms)
+        label("Cache", 960.0, 720.0, 1800ms)
+        label("Database", 1530.0, 720.0, 2000ms)
 
 pub fn video(a: Prepared) -> Video:
     Video::new(
         Target::landscape_1080p(),
         Rate::new(30, 1),
-        sec(5),
+        5sec,
         hex("#060a16"),
         FontSet::bundled(),
     )

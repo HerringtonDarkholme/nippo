@@ -9,7 +9,7 @@ from nippo's source.
 
 | Tool | Why | Install |
 |---|---|---|
-| [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.10 or later | compiles and runs the project; downloads the renderer | `curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh \| sh`, then add the folder it prints to your `PATH` |
+| [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.11 or later | compiles and runs the project; downloads the renderer | `curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh \| sh`, then add the folder it prints to your `PATH` |
 | `ffmpeg` and `ffprobe` | encode the movie; read footage | `brew install ffmpeg`, or `apt install ffmpeg` |
 | `git` | `hd` fetches dependencies with it | `xcode-select --install`, or your package manager |
 | [Rust](https://rustup.rs), only off those platforms | builds the renderer where no release carries one | `curl https://sh.rustup.rs -sSf \| sh`; on Linux also `apt install libfontconfig1-dev pkg-config` |
@@ -117,7 +117,7 @@ fn build!() -> Result[List[Video], PrepareError] $ Preparing:
     music := audio_file!("assets/music.mp3")?       # anything ffmpeg reads: MP3, WAV, M4A, FLAC, Ogg
     clip := prepare_footage!("assets/clip.mp4")?    # a video file, with its sound
     shape := prepare_svg!("assets/shape.svg")?      # an SVG drawing
-    video := Video::new(Target::landscape_1080p(), Rate::new(30, 1), sec(3), hex("#0b1020"), fonts())
+    video := Video::new(Target::landscape_1080p(), Rate::new(30, 1), 3sec, hex("#0b1020"), fonts())
         .scene(fn():
             logo.draw(width=480.0)
             clip.play(width=480.0).translate(560.0, 0.0)
@@ -129,7 +129,7 @@ fn build!() -> Result[List[Video], PrepareError] $ Preparing:
     .Ok([video])
 ```
 
-`AudioClip.at(ms(1000))` starts a sound later, and `.from(...)`, `.gain_db(...)` and `.fade_out(...)`
+`AudioClip.at(1000ms)` starts a sound later, and `.from(...)`, `.gain_db(...)` and `.fade_out(...)`
 trim and shape it. Fonts may be `.ttf`, `.otf` or `.ttc` collections. Images other than PNG and JPEG
 are refused when the video is prepared, naming the file.
 
