@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "the release tag to build, for example v0.2.2"
+        description: "the release tag to build, for example v0.2.3"
         required: true
 
 permissions:
