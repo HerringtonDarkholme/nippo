@@ -187,8 +187,14 @@ impl Resolver {
     ) -> (Layout, Ramps<'a>, Images<'a>) {
         let resources = &encoding.resources;
         if resources.patches.is_empty() {
+            // nippo: from upstream main, the fix for linebender/vello#1948.
+            // This resolve has no images to upload, but images uploaded
+            // before are resident and clean: report the atlas they sample
+            // from, or the renderer frees it as resized and they draw as
+            // transparent from then on.
+            self.image_cache.begin_resolve();
             let layout = resolve_solid_paths_only(encoding, packed);
-            return (layout, Ramps::default(), Images::default());
+            return (layout, Ramps::default(), self.image_cache.images_for_patchless_resolve());
         }
         let patch_sizes = self.resolve_patches(encoding);
         self.resolve_pending_images();
@@ -657,4 +663,50 @@ fn size_to_words(byte_size: usize) -> u32 {
 
 fn align_up(len: usize, alignment: u32) -> usize {
     len + (len.wrapping_neg() & (alignment as usize - 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use peniko::{Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
+    use std::sync::Arc;
+
+    /// Test for <https://github.com/linebender/vello/issues/1948>: a scene
+    /// with no images, gradients or glyphs between two scenes with an
+    /// image must keep reporting the atlas the resident image lives in, so
+    /// the renderer neither frees it nor uploads the image again.
+    #[test]
+    fn patchless_resolve_keeps_the_atlas_of_resident_images() {
+        let image = ImageData {
+            data: Blob::new(Arc::new(vec![255; 4 * 64 * 64])),
+            format: ImageFormat::Rgba8,
+            width: 64,
+            height: 64,
+            alpha_type: ImageAlphaType::Alpha,
+        };
+        let mut with_image = Encoding::new();
+        with_image.encode_image(&ImageBrush::new(image), 1.0);
+        let mut resolver = Resolver::new();
+        let mut packed = Vec::new();
+
+        let (_, _, images) = resolver.resolve(&with_image, &mut packed);
+        let atlas = (images.width, images.height);
+        assert!(atlas.0 > 0 && atlas.1 > 0);
+        assert_eq!(images.images.len(), 1);
+
+        let (_, _, images) = resolver.resolve(&Encoding::new(), &mut packed);
+        assert_eq!((images.width, images.height), atlas);
+        assert!(images.images.is_empty());
+
+        let (_, _, images) = resolver.resolve(&with_image, &mut packed);
+        assert_eq!((images.width, images.height), atlas);
+        assert!(images.images.is_empty());
+    }
+
+    #[test]
+    fn patchless_resolve_with_nothing_resident_reports_no_atlas() {
+        let mut resolver = Resolver::new();
+        let (_, _, images) = resolver.resolve(&Encoding::new(), &mut Vec::new());
+        assert_eq!((images.width, images.height), (0, 0));
+    }
 }

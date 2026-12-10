@@ -6,7 +6,8 @@
 ##   scope's contents, so identical scopes share a level.
 ## - **Reuse.** A scope identical to one met earlier in the frame (same
 ##   region, scale, passes and inputs; its placement may differ) reuses
-##   that one's result.
+##   that one's result. So does a scope identical to one the frame before
+##   drew: its result texture is kept, and nothing is drawn or run again.
 ## - **Batching.** Each level's inputs are packed into shared atlases, each
 ##   drawn by one Vello render. A scope's inputs share one atlas.
 ## - **Textures.** Pooled across frames by size and format.
@@ -70,6 +71,15 @@ struct Scope:
     result: u32 = 0
     ## Set for geometry: drawn rather than loaded from inputs.
     drawn: Geometry? = .None
+
+## A scope the last planned frame drew, and the texture holding its result.
+struct Kept:
+    region: Rect
+    scale: f64
+    passes: List[Pass]
+    raw: List[List[Op]]
+    drawn: Geometry?
+    result: u32
 
 ## A texture native holds for the planner.
 struct Pooled:
@@ -217,6 +227,8 @@ impl Shelf:
 ## Textures native holds for the planner, reused across frames.
 pub struct Planner:
     pool: List[Pooled] = []
+    ## The last planned frame's scopes, whose results are still on the GPU.
+    kept: List[Kept] = []
     next: u32 = 0
     ## Storage buffers used this frame: one per geometry, numbered from 0.
     buffers: u32 = 0
@@ -232,23 +244,53 @@ impl Planner:
         let mut scopes: List[Scope] = []
         let (main, _) = parse(&program.ops, 0, &mut scopes)
         if !scopes.is_empty():
-            self.begin(&mut out)
+            # Scopes the frame before drew just so keep their results.
+            let mut reused: List[u32] = []
+            let mut fresh: List[bool] = []
+            for i in 0..scopes.len():
+                match self.kept_result(&scopes[i]):
+                    .Some(id) =>
+                        scopes[i].result = id
+                        reused.push(id)
+                        fresh.push(false)
+                    .None => fresh.push(true)
+            self.begin(&mut out, &reused)
             let tallest = 0
             for i in 0..scopes.len():
                 tallest = larger(tallest, scopes[i].height)
             for level in 0..tallest + 1:
                 let mut batch: List[usize] = []
                 for i in 0..scopes.len():
-                    if scopes[i].height == level:
+                    if scopes[i].height == level && fresh[i]:
                         batch.push(i)
-                self.level(&mut out, &mut scopes, &batch, pipelines)
+                if !batch.is_empty():
+                    self.level(&mut out, &mut scopes, &batch, pipelines)
+            self.kept = [
+                for scope in scopes => Kept {
+                    region: scope.region,
+                    scale: scope.scale,
+                    passes: scope.passes,
+                    raw: scope.raw,
+                    drawn: scope.drawn,
+                    result: scope.result,
+                }
+            ]
         for item in main:
             draw(&mut out, item, &scopes)
         out
 
-    ## Starts a frame: every pooled texture is free again, and if the pool
-    ## has grown large, the ones the last frame didn't use are dropped.
-    fn begin(&mut self, out: &mut List[f32]) -> void:
+    ## The texture holding the result of a scope identical to `scope` that
+    ## the last planned frame drew, if there is one.
+    fn kept_result(&self, scope: &Scope) -> u32?:
+        for k in self.kept:
+            if k.region == scope.region && k.scale == scope.scale && k.drawn == scope.drawn && k.passes == scope.passes && k.raw == scope.raw:
+                return .Some(k.result)
+        .None
+
+    ## Starts a frame: every pooled texture but the `reused` results is free
+    ## again, and if the pool has grown large, the ones the last frame
+    ## didn't use are dropped.
+    fn begin(&mut self, out: &mut List[f32], reused: &List[u32]) -> void:
         if self.pool.len() > MAX_POOLED:
             let mut kept: List[Pooled] = []
             for t in self.pool:
@@ -258,7 +300,7 @@ impl Planner:
                     out.extend([FREE, f32(t.id)])
             self.pool = kept
         for i in 0..self.pool.len():
-            self.pool[i].used = false
+            self.pool[i].used = reused.contains(&self.pool[i].id)
         self.buffers = 0
 
     fn texture(&mut self, out: &mut List[f32], width: u32, height: u32, format: u32) -> u32:
@@ -586,6 +628,40 @@ tests:
         second := planner.plan(&program, &pipelines())
         assert(count(&first, TEXTURE) > 0)
         assert_equal(count(&second, TEXTURE), 0)
+
+    it("keeps a scope the frame before drew, and draws nothing for it"):
+        program := Program { background: Color::black(), ops: scope(Affine::identity()) }
+        let mut planner = Planner::new()
+        first := planner.plan(&program, &pipelines())
+        second := planner.plan(&program, &pipelines())
+        assert_equal(count(&first, RENDER), 1)
+        assert_equal(count(&second, RENDER), 0)
+        assert_equal(count(&second, DISPATCH), 0)
+        assert_equal(count(&second, DRAW_TEXTURE), 1)
+
+    it("keeps a scope that only moved"):
+        let mut planner = Planner::new()
+        _ := planner.plan(&Program { background: Color::black(), ops: scope(Affine::identity()) }, &pipelines())
+        moved := Program { background: Color::black(), ops: scope(Affine::translate(40.0, 0.0)) }
+        assert_equal(count(&planner.plan(&moved, &pipelines()), DISPATCH), 0)
+
+    it("draws a changed scope again, into a texture no kept result holds"):
+        let mut planner = Planner::new()
+        fn tinted(amount: f64) -> List[Op]:
+            [
+                Op::Isolate(Rect { width: 10.0, height: 10.0 }, 1.0, Affine::identity(), 1, [Pass { wgsl: "k", params: [amount] }]),
+                square(),
+                .EndInput,
+            ]
+        _ := planner.plan(&Program { background: Color::black(), ops: [scope(Affine::identity())..., tinted(2.0)...] }, &pipelines())
+        kept := planner.kept[0].result
+        # The first scope is kept; the second changed and runs again, and
+        # must not write over the first's result.
+        out := planner.plan(&Program { background: Color::black(), ops: [scope(Affine::identity())..., tinted(3.0)...] }, &pipelines())
+        assert_equal(count(&out, RENDER), 1)
+        assert_equal(planner.kept.len(), 2)
+        assert_equal(planner.kept[0].result, kept)
+        assert(planner.kept[1].result != kept)
 
     it("draws geometry with no render or dispatch"):
         g := Geometry {

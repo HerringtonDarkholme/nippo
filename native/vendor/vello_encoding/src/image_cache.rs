@@ -98,6 +98,18 @@ impl ImageCache {
         }
     }
 
+    /// The atlas a resolve with no late-bound resources reports: the current
+    /// one while images are resident, so the renderer keeps the GPU atlas
+    /// those clean images sample from. (nippo: from upstream main, the fix
+    /// for linebender/vello#1948.)
+    pub(crate) fn images_for_patchless_resolve(&self) -> Images<'_> {
+        if self.map.is_empty() {
+            Images::default()
+        } else {
+            self.images()
+        }
+    }
+
     pub(crate) fn bump_size(&mut self) -> bool {
         let mut new_size = self.atlas.size().width * 2;
         while new_size <= self.max_size {
