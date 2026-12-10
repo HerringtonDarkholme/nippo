@@ -16,6 +16,10 @@ use vello::Renderer;
 /// alignment every backend accepts.
 const RECORD: usize = 256;
 
+/// The most passes (dispatches and draws) one command buffer of `flush`
+/// holds; more go in further command buffers.
+const PASSES_PER_BUFFER: usize = 64;
+
 struct Texture {
     width: u32,
     height: u32,
@@ -396,8 +400,17 @@ impl Resources {
         }
         self.validated.extend(fresh);
         let mut commands = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hd work") });
+        // Passes in the current command buffer. A frame with hundreds of
+        // shader passes in one command buffer can stall a Metal GPU for good
+        // (and nothing can cancel committed work), so they go in pieces.
+        let mut recorded = 0;
         let mut at = 0;
         while at < pending.len() {
+            if recorded >= PASSES_PER_BUFFER {
+                let full = std::mem::replace(&mut commands, device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hd work") }));
+                renderer.record(queue, full.finish());
+                recorded = 0;
+            }
             if let Work::Draw { target, clear, depth, smooth, vertices, instances } = pending[at].work {
                 let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
                 let t = &self.textures[&target];
@@ -433,6 +446,7 @@ impl Resources {
                 pass.set_bind_group(0, &binds[at], &[]);
                 pass.draw(0..vertices, 0..instances);
                 at += 1;
+                recorded += 1;
                 continue;
             }
             let labeled = std::env::var_os("NIPPO_PASS_LABELS").is_some();
@@ -441,7 +455,7 @@ impl Resources {
             let first = at;
             while at < pending.len() {
                 let Work::Dispatch { groups } = pending[at].work else { break };
-                if labeled && at > first {
+                if (labeled && at > first) || recorded >= PASSES_PER_BUFFER {
                     break;
                 }
                 if let Pipeline::Compute(p) = &self.pipelines[pending[at].pipeline] {
@@ -450,6 +464,7 @@ impl Resources {
                 pass.set_bind_group(0, &binds[at], &[]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
                 at += 1;
+                recorded += 1;
             }
         }
         renderer.record(queue, commands.finish());

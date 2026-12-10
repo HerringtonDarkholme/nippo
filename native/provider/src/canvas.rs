@@ -16,7 +16,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
 use vello::peniko::{Blob, BlendMode, FontData, Brush, Color, Compose, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix};
@@ -410,6 +410,10 @@ struct Context<'a> {
     fonts: &'a [(FontData, Vec<i16>)],
     frames: &'a Frames,
     images: &'a [ImageBrush],
+    /// Why decoding stopped, when the GPU (not the list) was the problem.
+    failed: Option<i32>,
+    /// Offscreen renders so far this frame, to name one that times out.
+    renders: usize,
 }
 
 /// Decoded footage frames by slot, as `Media` left them for one frame.
@@ -535,6 +539,11 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
                 if !ops(&mut sub, r, Rect::new(0.0, 0.0, width as f64, height as f64), context)? {
                     return None; // the render never ended
                 }
+                if !renderable(width, height) {
+                    eprintln!("nippo: an offscreen render of {width}×{height} is too large for Vello: it would overflow Vello's command buffer and hang the GPU, so the frame stops here");
+                    context.failed = Some(GPU_FAILED);
+                    return None;
+                }
                 let gpu = &mut *context.gpu;
                 // Dispatches queued before this render run before it.
                 context.resources.flush(&gpu.device, &gpu.queue, &mut gpu.renderer)?;
@@ -542,6 +551,12 @@ fn ops(scene: &mut Scene, r: &mut Reader, full: Rect, context: &mut Context) -> 
                 let params = RenderParams { base_color: Color::TRANSPARENT, width, height, antialiasing_method: AaConfig::Area };
                 gpu.renderer.render_to_texture(&gpu.device, &gpu.queue, &sub, view, &params).ok()?;
                 context.resources.touched(&mut gpu.renderer, id);
+                context.renders += 1;
+                let code = bound(gpu, &format!("offscreen render {} ({width}×{height}) and the work queued before it", context.renders));
+                if code != OK {
+                    context.failed = Some(code);
+                    return None;
+                }
             }
             23 => return Some(true),
             24 | 26 => {
@@ -630,6 +645,64 @@ fn in_flight() -> usize {
     std::env::var("NIPPO_IN_FLIGHT").ok().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).unwrap_or(IN_FLIGHT) + 1
 }
 
+/// Command buffers a frame may gather before they go to the GPU and the
+/// frame waits for them; NIPPO_BATCH overrides it. A heavy frame (many
+/// offscreen renders and shader passes) then reaches the GPU as several
+/// bounded submissions instead of one, and the buffers each part freed
+/// return to the pool. Committed GPU work can't be cancelled, and one
+/// huge submission has hung Apple GPUs for good.
+const BATCH: usize = 8;
+
+fn batch_limit() -> usize {
+    std::env::var("NIPPO_BATCH").ok().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).unwrap_or(BATCH)
+}
+
+/// Whether Vello can render a `width`×`height` target. It reserves 64
+/// command slots for each 16×16 tile in a buffer of 2^23 slots; past half
+/// of it there's too little room left for the commands, and an overflow
+/// makes its GPU stages loop forever rather than fail.
+fn renderable(width: u32, height: u32) -> bool {
+    let tiles = (width as u64).div_ceil(16) * (height as u64).div_ceil(16);
+    tiles * 64 <= 1 << 22
+}
+
+/// Seconds nippo waits for the GPU to finish a submission before it gives
+/// up on the render; NIPPO_GPU_TIMEOUT overrides it.
+const GPU_TIMEOUT: u64 = 20;
+
+fn gpu_timeout() -> Duration {
+    Duration::from_secs(std::env::var("NIPPO_GPU_TIMEOUT").ok().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).unwrap_or(GPU_TIMEOUT))
+}
+
+/// Waits for `submission`. Past the timeout it says so and fails, rather
+/// than waiting forever on a GPU that has stopped.
+fn wait(gpu: &Gpu, submission: wgpu::SubmissionIndex, what: &str) -> i32 {
+    let timeout = gpu_timeout();
+    match gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(timeout) }) {
+        Ok(_) => OK,
+        Err(wgpu::PollError::Timeout) => {
+            eprintln!(
+                "nippo: the GPU did not finish {what} in {} s, so the render stops here. Work already on the GPU can't be cancelled: if it stays busy, restart the machine. NIPPO_GPU_TIMEOUT sets the wait; NIPPO_BATCH=2 submits a heavy frame in smaller parts.",
+                timeout.as_secs()
+            );
+            GPU_FAILED
+        }
+        Err(_) => GPU_FAILED,
+    }
+}
+
+/// Once the open batch holds `batch_limit()` command buffers, submits
+/// them and waits for them to finish; `what` names them if they time out.
+fn bound(gpu: &mut Gpu, what: &str) -> i32 {
+    if gpu.renderer.batch_len() < batch_limit() {
+        return OK;
+    }
+    match gpu.renderer.submit_part(&gpu.queue) {
+        Some(submission) => wait(gpu, submission, what),
+        None => OK,
+    }
+}
+
 /// Reads back every pending frame, oldest first.
 fn drain(gpu: &Gpu, target: &mut Target) -> i32 {
     while !target.pending.is_empty() {
@@ -646,10 +719,10 @@ fn drain(gpu: &Gpu, target: &mut Target) -> i32 {
 /// them to the encoder.
 fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
     let Some((slot, submission)) = target.pending.pop_front() else { return OK };
-    let wait = wgpu::PollType::Wait { submission_index: Some(submission), timeout: None };
     let started = Instant::now();
-    if gpu.device.poll(wait).is_err() {
-        return GPU_FAILED;
+    let code = wait(gpu, submission, "the frame's main picture and its readback");
+    if code != OK {
+        return code;
     }
     target.gpu_wait += started.elapsed().as_nanos() as f64;
     let buffer = &target.readback[slot];
@@ -694,17 +767,21 @@ fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames) -> i32 {
     }
     let (Some(gpu), Some(target)) = (canvas.gpu.as_mut(), canvas.target.as_mut()) else { return NOT_OPEN };
     let full = Rect::new(0.0, 0.0, target.width as f64, target.height as f64);
-    // The whole frame, offscreen work included, goes to the GPU as one
-    // submission.
+    // The frame, offscreen work included, goes to the GPU as one
+    // submission, or as several bounded ones when it is heavy (`bound`).
     gpu.renderer.begin_batch();
     let t0 = Instant::now();
     let background = {
-        let mut context = Context { gpu, resources: &mut canvas.resources, fonts: &canvas.fonts, frames, images: &canvas.images };
+        let mut context = Context { gpu, resources: &mut canvas.resources, fonts: &canvas.fonts, frames, images: &canvas.images, failed: None, renders: 0 };
         match decode(&mut canvas.scene, list, full, &mut context) {
             Some(background) => background,
-            None => return BAD_INPUT,
+            None => return context.failed.unwrap_or(BAD_INPUT),
         }
     };
+    let code = bound(gpu, "the frame's last shader passes");
+    if code != OK {
+        return code;
+    }
     let t1 = Instant::now();
     let params = RenderParams { base_color: background, width: target.width, height: target.height, antialiasing_method: AaConfig::Area };
     // The queue runs in order, so this render starts after the last frame's copy.

@@ -535,6 +535,26 @@ impl Renderer {
         }
     }
 
+    /// nippo: how many command buffers the open batch holds (0 when none is open).
+    pub fn batch_len(&self) -> usize {
+        self.engine.batch.as_ref().map_or(0, Vec::len)
+    }
+
+    /// nippo: submits what the open batch holds so far and keeps the batch
+    /// open, so one heavy frame reaches the GPU as several bounded
+    /// submissions; what those submissions free goes back to the pool.
+    /// `None` when no batch is open or it is empty.
+    pub fn submit_part(&mut self, queue: &Queue) -> Option<wgpu::SubmissionIndex> {
+        let batch = self.engine.batch.as_mut()?;
+        if batch.is_empty() {
+            return None;
+        }
+        let part = std::mem::take(batch);
+        let index = queue.submit(part);
+        self.engine.release_deferred();
+        Some(index)
+    }
+
     /// nippo: submits everything recorded since [`begin_batch`](Self::begin_batch)
     /// in one submission, and ends the batch.
     pub fn submit_batch(&mut self, queue: &Queue) -> Option<wgpu::SubmissionIndex> {

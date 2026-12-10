@@ -87,6 +87,13 @@ PREMULTIPLIED := 2u32
 # The longest atlas side, and how many pooled textures to keep before
 # dropping the ones a frame didn't use.
 MAX_SIDE := 8192u32
+# The most pixels an atlas holds. Vello reserves 64 command slots for each
+# 16×16 tile it renders, in a buffer of 2^23 slots: from 8192×4096 up the
+# reservation alone overflows it, and Vello's GPU stages then loop forever
+# (the machine's GPU hangs until a restart). Half that buffer leaves the
+# rest for the drawing commands. A scope too big for this still gets an
+# atlas of its own, up to MAX_SIDE.
+MAX_AREA := 16777216u64
 MAX_POOLED := 64usize
 GROUP := 16u32
 
@@ -196,6 +203,10 @@ impl Shelf:
             self.x = 0
             self.row = 0
         if self.y + h > MAX_SIDE || w > MAX_SIDE:
+            return .None
+        wide := if self.x + w > self.width: self.x + w else: self.width
+        tall := self.y + (if h > self.row: h else: self.row)
+        if (self.x > 0 || self.y > 0) && u64(bucket(f64(wide))) * u64(bucket(f64(tall))) > MAX_AREA:
             return .None
         corner := (self.x, self.y)
         self.x += w
@@ -551,6 +562,22 @@ tests:
         assert_equal(count(&out, RENDER), 1)
         assert_equal(count(&out, TEXTURE), 2)
         assert_equal(count(&out, DISPATCH), 1)
+
+    it("keeps every atlas within the area Vello can render"):
+        # 162 glow inputs of 600×300, about what a busy portrait frame has:
+        # once one atlas grew to 8192×4352 and hung the GPU.
+        let mut shelves: List[Shelf] = [Shelf {}]
+        for _ in 0..162:
+            let mut last = shelves[shelves.len() - 1]
+            match last.place(600u32, 300u32):
+                .Some(_) => shelves[shelves.len() - 1] = last
+                .None =>
+                    let mut fresh = Shelf {}
+                    assert(fresh.place(600u32, 300u32).is_some())
+                    shelves.push(fresh)
+        assert(shelves.len() > 1)
+        for shelf in shelves:
+            assert(u64(bucket(f64(shelf.width))) * u64(bucket(f64(shelf.y + shelf.row))) <= MAX_AREA)
 
     it("reuses textures across frames"):
         program := Program { background: Color::black(), ops: scope(Affine::identity()) }
