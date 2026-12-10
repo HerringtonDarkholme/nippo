@@ -120,9 +120,27 @@ pub fn gpu_yuv(video: &Video, profile: ExportProfile) -> bool:
         .HevcHardware(_) => tiles
         _ => false
 
-## The ffmpeg arguments that read raw frames and encode `profile`.
+## Whether `profile` keeps a held frame as one longer frame (variable
+## frame rate, on the video's frame grid) rather than encoding it again
+## for every frame it is held. The delivery codecs do: a held frame costs
+## the encoder as much as a new one, and most of an explainer is held.
+## ProRes and VP9 go to editors, which want every frame; PNG is one.
+pub fn holds_frames(profile: ExportProfile) -> bool:
+    match profile:
+        .H264(_, _) => true
+        .Hevc(_) => true
+        .H264Hardware(_) => true
+        .HevcHardware(_) => true
+        _ => false
+
+## The ffmpeg arguments that read the frames and encode `profile`.
 ## `inputs` are the output's numbers for the audio files, in order.
 ## `yuv`: frames arrive as `YUV420` writes them (see `gpu_yuv`).
+##
+## Native sends the frames as Matroska, each stamped with its time; a
+## repeated frame isn't sent, so the one before lasts until the next.
+## The first argument, `{frames W H FOURCC NUM DEN}`, tells native the
+## frames' size, layout and rate; it never reaches ffmpeg.
 pub fn encoder_args(
     video: &Video,
     profile: ExportProfile,
@@ -130,21 +148,24 @@ pub fn encoder_args(
     level: Leveling? = .None,
     yuv: bool = false,
 ) -> List[string]:
+    width := u32(video.target.width)
+    height := u32(video.target.height)
     input := [
+        "{frames $width $height ${(if yuv: "I420" else: "RGBA")} ${video.rate.num} ${video.rate.den}}",
         "-y",
         "-loglevel",
         "error",
         "-f",
-        "rawvideo",
-        "-pix_fmt",
-        if yuv: "yuv420p" else: "rgba",
-        "-s",
-        "${u32(video.target.width)}x${u32(video.target.height)}",
-        "-r",
-        rate_arg(video.rate),
+        "matroska",
         "-i",
         "-",
     ]
+    # Held frames stay held, their times put on the frame grid exactly;
+    # or every frame comes back, at the video's rate.
+    timing := if holds_frames(profile):
+        ["-fps_mode", "vfr", "-enc_time_base", "${video.rate.den}/${video.rate.num}"]
+    else:
+        ["-fps_mode", "cfr", "-r", rate_arg(video.rate)]
     let mut audio: List[string] = []
     if !inputs.is_empty():
         for number in inputs:
@@ -178,6 +199,7 @@ pub fn encoder_args(
         "bt709",
         "-color_range",
         "tv",
+        timing...,
     ]
     match profile:
         .H264(preset, crf) =>

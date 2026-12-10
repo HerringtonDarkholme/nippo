@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
@@ -77,16 +77,19 @@ struct Canvas {
     resources: Resources,
 }
 
-/// The canvas runs on a thread of its own, so hd builds the next frame
+/// The canvas runs on a thread of its own, so hd builds the next frames
 /// while this one is encoded, drawn and read back. Draws and repeats are
-/// posted: hd goes on at once, at most one frame ahead, and a failure is
-/// reported by the next call. Every other call waits for its answer. The
-/// canvas is made on its thread and never leaves it.
+/// posted: hd goes on at once, up to `AHEAD` posts and `DRAWS_AHEAD` draws
+/// ahead, and a failure is reported by a later call. Every other call
+/// waits for its answer. The canvas is made on its thread and never
+/// leaves it.
 struct Worker {
     jobs: Option<SyncSender<Job>>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// The first failure of a posted job, `OK` until then.
     failed: Arc<AtomicI32>,
+    /// Draws posted and not yet run, and the signal that one has run.
+    draws: Arc<(Mutex<usize>, Condvar)>,
     /// Nanoseconds hd spent in canvas calls.
     in_calls: f64,
 }
@@ -95,7 +98,7 @@ type Job = Box<dyn FnOnce(&mut Canvas) + Send>;
 
 impl Worker {
     fn new() -> Worker {
-        let (jobs, inbox) = sync_channel::<Job>(1);
+        let (jobs, inbox) = sync_channel::<Job>(ahead());
         let thread = std::thread::Builder::new()
             .name("nippo canvas".into())
             .spawn(move || {
@@ -105,7 +108,7 @@ impl Worker {
                 }
             })
             .ok();
-        Worker { jobs: Some(jobs), thread, failed: Arc::new(AtomicI32::new(OK)), in_calls: 0.0 }
+        Worker { jobs: Some(jobs), thread, failed: Arc::new(AtomicI32::new(OK)), draws: Arc::new((Mutex::new(0), Condvar::new())), in_calls: 0.0 }
     }
 
     /// Runs `f` on the canvas's thread and waits for its answer.
@@ -139,6 +142,33 @@ impl Worker {
         if sent.is_err() { GPU_FAILED } else { OK }
     }
 
+    /// Posts a draw once fewer than `DRAWS_AHEAD` wait to run: a draw
+    /// holds its frame's footage until it runs.
+    fn post_draw(&mut self, f: impl FnOnce(&mut Canvas) -> i32 + Send + 'static) -> i32 {
+        let started = Instant::now();
+        {
+            let (count, ran) = &*self.draws;
+            let mut waiting = count.lock().unwrap_or_else(|e| e.into_inner());
+            while *waiting >= DRAWS_AHEAD {
+                // A canvas thread that died (a panic) never counts down.
+                if self.thread.as_ref().is_none_or(|t| t.is_finished()) {
+                    return GPU_FAILED;
+                }
+                waiting = ran.wait_timeout(waiting, Duration::from_millis(100)).map(|(w, _)| w).unwrap_or_else(|e| e.into_inner().0);
+            }
+            *waiting += 1;
+        }
+        self.in_calls += started.elapsed().as_nanos() as f64;
+        let draws = Arc::clone(&self.draws);
+        self.post(move |canvas| {
+            let code = f(canvas);
+            let (count, ran) = &*draws;
+            *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            ran.notify_one();
+            code
+        })
+    }
+
     /// The failure of a posted job, if any, else `code`.
     fn or_failed(&self, code: i32) -> i32 {
         let failed = self.failed.load(Ordering::Acquire);
@@ -153,6 +183,22 @@ impl Drop for Worker {
             let _ = thread.join();
         }
     }
+}
+
+/// Frames hd may post before it waits for the canvas. A held frame costs
+/// hd a whole frame's build but the canvas almost nothing, and a new one
+/// the other way round: with room to run ahead through a hold, hd builds
+/// while the GPU and the encoder catch up. A posted repeat holds nothing;
+/// a posted draw holds its command list and its footage, so fewer of them
+/// wait (`DRAWS_AHEAD`). NIPPO_AHEAD overrides it.
+const AHEAD: usize = 1024;
+
+/// Draws hd may post before it waits for the canvas: each may hold
+/// decoded footage frames, 8 MB each at 1080p.
+const DRAWS_AHEAD: usize = 16;
+
+fn ahead() -> usize {
+    std::env::var("NIPPO_AHEAD").ok().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).unwrap_or(AHEAD)
 }
 
 unsafe fn worker<'a>(this: *mut c_void) -> &'a mut Worker {
@@ -755,7 +801,7 @@ pub unsafe extern "C" fn canvas_draw(this: *mut c_void, list: *const f32, list_l
     // The footage frames this frame draws, as Media left them for it:
     // Media fills the table for the next frame while this one draws.
     let frames = shared().frames.clone();
-    worker(this).post(move |canvas| draw(canvas, &list, &frames))
+    worker(this).post_draw(move |canvas| draw(canvas, &list, &frames))
 }
 
 fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames) -> i32 {
