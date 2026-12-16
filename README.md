@@ -46,7 +46,7 @@ Every project there is a working reference for the API.
 
 You need [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.12 or later, `git` and `ffmpeg`,
 and a GPU that wgpu supports (Metal, Vulkan or DX12). Releases carry the native renderer prebuilt
-for macOS (Apple silicon and Intel) and Linux (x86_64 and arm64), and hd downloads the one for your
+for macOS (Apple silicon) and Linux (x86_64 and arm64), and hd downloads the one for your
 machine.
 
 ```sh

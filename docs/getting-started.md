@@ -1,7 +1,7 @@
 # Getting started
 
 From nothing to a rendered video, on macOS or Linux (Windows through WSL). nippo's renderer is
-native code: releases carry it prebuilt for macOS (Apple silicon and Intel) and Linux (x86_64 and
+native code: releases carry it prebuilt for macOS (Apple silicon) and Linux (x86_64 and
 arm64), and `hd fetch` downloads the one for your machine. On any other machine you build it once
 from nippo's source.
 
