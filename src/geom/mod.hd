@@ -118,29 +118,27 @@ pub struct Outline:
 KAPPA := 0.5522847498307936
 
 impl Outline:
-    pub fn move_to(self, x: f64, y: f64) -> Outline:
-        Outline { ...self, segments: [self.segments..., .Move(Point { x, y })] }
+    pub fn move_to(mut self, x: f64, y: f64) -> Outline:
+        self.segments.push(.Move(Point { x, y }))
+        self
 
-    pub fn line_to(self, x: f64, y: f64) -> Outline:
-        Outline { ...self, segments: [self.segments..., .Line(Point { x, y })] }
+    pub fn line_to(mut self, x: f64, y: f64) -> Outline:
+        self.segments.push(.Line(Point { x, y }))
+        self
 
-    pub fn cubic_to(self, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) -> Outline:
-        Outline {
-            ...self,
-            segments: [
-                self.segments...,
-                .Cubic(Point { x: x1, y: y1 }, Point { x: x2, y: y2 }, Point { x, y }),
-            ],
-        }
+    pub fn cubic_to(mut self, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) -> Outline:
+        self.segments.push(.Cubic(Point { x: x1, y: y1 }, Point { x: x2, y: y2 }, Point { x, y }))
+        self
 
-    pub fn close(self) -> Outline:
-        Outline { ...self, segments: [self.segments..., .Close] }
+    pub fn close(mut self) -> Outline:
+        self.segments.push(.Close)
+        self
 
     ## A quadratic curve, as the cubic that draws it.
     pub fn quad_to(self, cx: f64, cy: f64, x: f64, y: f64) -> Outline:
         let from = Point { x: 0.0, y: 0.0 }
-        for segment in self.segments:
-            match segment:
+        for segment in &self.segments:
+            match *segment:
                 .Move(p) => from = p
                 .Line(p) => from = p
                 .Cubic(_, _, p) => from = p
@@ -159,12 +157,13 @@ impl Outline:
         Outline { ...self, even_odd: true }
 
     ## Another outline's segments after this one's: several shapes as one path.
-    pub fn and(self, other: Outline) -> Outline:
-        Outline { ...self, segments: [self.segments..., other.segments...] }
+    pub fn and(mut self, other: Outline) -> Outline:
+        self.segments.extend(other.segments)
+        self
 
     ## The outline moved by `t`.
     pub fn transformed(&self, t: Affine) -> Outline:
-        segments := [for segment in self.segments => match segment:
+        segments := [for segment in &self.segments => match *segment:
             .Move(p) => Segment.Move(t.apply(p))
             .Line(p) => Segment.Line(t.apply(p))
             .Cubic(a, b, p) => Segment.Cubic(t.apply(a), t.apply(b), t.apply(p))
@@ -177,8 +176,8 @@ impl Outline:
         let winding = 0
         let start = Point { x: 0.0, y: 0.0 }
         let at = Point { x: 0.0, y: 0.0 }
-        for segment in self.segments:
-            match segment:
+        for segment in &self.segments:
+            match *segment:
                 .Move(to) =>
                     winding += crossing(at, start, p)
                     start = to
@@ -221,7 +220,7 @@ impl Outline:
     ## where the cut falls: a stroke that draws on.
     pub fn trimmed(&self, fraction: f64) -> Outline:
         if fraction >= 1.0:
-            return *self
+            return self.clone()
         if fraction <= 0.0:
             return Outline { even_odd: self.even_odd }
         let left = self.length() * fraction
@@ -284,8 +283,8 @@ impl Outline:
     pub fn bounds(&self) -> Rect:
         let mut xs: List[f64] = []
         let mut ys: List[f64] = []
-        for segment in self.segments:
-            match segment:
+        for segment in &self.segments:
+            match *segment:
                 .Move(p) =>
                     xs.push(p.x)
                     ys.push(p.y)
@@ -309,8 +308,8 @@ impl Outline:
     ## The numbers the native canvas takes: verbs, each followed by its points.
     pub fn encode(&self) -> List[f32]:
         let mut out: List[f32] = []
-        for segment in self.segments:
-            match segment:
+        for segment in &self.segments:
+            match *segment:
                 .Move(p) => out.extend([0.0f32, f32(p.x), f32(p.y)])
                 .Line(p) => out.extend([1.0f32, f32(p.x), f32(p.y)])
                 .Cubic(c1, c2, p) =>
@@ -361,7 +360,8 @@ fn pieces(o: &Outline) -> List[Piece]:
     let mut out: List[Piece] = []
     let at = Point { x: 0.0, y: 0.0 }
     let start = Point { x: 0.0, y: 0.0 }
-    for segment in o.segments:
+    for s in &o.segments:
+        segment := *s
         match segment:
             .Move(to) =>
                 out.push(Piece { segment, from: at, to, length: 0.0 })
@@ -489,7 +489,7 @@ tests:
     it("trims a polyline by length"):
         line := [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 10.0, y: 10.0 }]
         assert_equal(
-            trim(line, 0.75),
+            trim(line.clone(), 0.75),
             [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 10.0, y: 5.0 }],
         )
         assert_equal(trim(line, 0.0), [Point { x: 0.0, y: 0.0 }, Point { x: 0.0, y: 0.0 }])

@@ -77,7 +77,7 @@ pub fn integrated(samples: &List[f32]) -> f64:
     let sum = 0.0
     let count = 0
     for s in samples:
-        y := high.step(shelf.step(f64(s)))
+        y := high.step(shelf.step(f64(*s)))
         sum += y * y
         count += 1
         if count == step:
@@ -102,7 +102,7 @@ pub fn integrated(samples: &List[f32]) -> f64:
 pub fn peak(samples: &List[f32]) -> f64:
     let top = 0.0
     for s in samples:
-        a := f64(s).abs()
+        a := f64(*s).abs()
         if a > top:
             top = a
     if top > 0.0: 20.0 * top.log10() else: -200.0

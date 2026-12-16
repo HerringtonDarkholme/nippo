@@ -244,12 +244,17 @@ fn nippo_main(@builtin(global_invocation_id) id: vec3<u32>) {
 
 fn frame_head(last: bool) -> string:
     output := if last: "rgba8unorm" else: "rgba16float"
-    finish := if last: STORE_COLOR else: "fn nippo_finish(c: vec4<f32>) -> vec4<f32> { return c; }\n"
+    finish := if last:
+        STORE_COLOR
+    else:
+        "fn nippo_finish(c: vec4<f32>) -> vec4<f32> { return c; }\n"
     (
         UNIFORMS
         + "@group(0) @binding(1) var nippo_source: texture_2d<f32>;\n"
         + "@group(0) @binding(2) var nippo_atlas: texture_2d<f32>;\n"
-        + "@group(0) @binding(3) var nippo_output: texture_storage_2d<" + output + ", write>;\n"
+        + "@group(0) @binding(3) var nippo_output: texture_storage_2d<"
+        + output
+        + ", write>;\n"
         + "@group(0) @binding(4) var nippo_sampler: sampler;\n"
         + finish
         + FRAME_BODY

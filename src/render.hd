@@ -303,7 +303,7 @@ pub fn encoder_args(
 ## The geometry shaders a program draws, each once, in order of first use.
 fn geometry_sources(program: &Program) -> List[string]:
     let mut out: List[string] = []
-    for op in program.ops:
+    for op in &program.ops:
         match op:
             .Draw(_, _, _, g) if !out.contains(&g.wgsl) => out.push(g.wgsl)
             _ => pass
@@ -316,7 +316,8 @@ pub fn compile_shaders!(video: &Video, times: &List[Time]) -> List[Finding] $ Gp
     let mut resolver = Resolver::with_pictures(video.pictures())
     let mut tried: Map[string, bool] = {}
     let mut out: List[Finding] = []
-    for t in times:
+    for at in times:
+        t := *at
         index := video.rate.frames_in(t)
         node := video.picture.sample(t, .Some(video.rate), index)
         program := match resolver.resolve(&node, video.background):
@@ -328,7 +329,7 @@ pub fn compile_shaders!(video: &Video, times: &List[Time]) -> List[Finding] $ Gp
         for wgsl in geometry_sources(&program):
             framed.push((wgsl, geometry_frame(wgsl), "geometry shader"))
         for (wgsl, full, kind) in framed:
-            if tried.contains_key(wgsl):
+            if tried.contains_key(&wgsl):
                 continue
             _ := tried.insert(wgsl, true)
             match compile_wgsl(full):
@@ -364,7 +365,7 @@ fn compile_wgsl(wgsl: string) -> Result[u32, RenderError] $ Gpu:
 ## The shaders a program runs, each once, in order of first use.
 fn kernel_sources(program: &Program) -> List[string]:
     let mut out: List[string] = []
-    for op in program.ops:
+    for op in &program.ops:
         match op:
             .Isolate(_, _, _, _, passes) =>
                 for step in passes:
@@ -399,28 +400,29 @@ impl Painter:
         shapes := geometry_sources(program)
         if sources.is_empty() && shapes.is_empty() && self.pipelines.is_none():
             return .Ok(())
-        let mut pipelines = match self.pipelines:
-            .Some(p) => p
-            .None =>
+        if self.pipelines.is_none():
+            self.pipelines = .Some(
                 Pipelines {
                     load: compile_wgsl(LOAD)?,
                     store: compile_wgsl(STORE)?,
                     linear: self.linear,
-                }
+                },
+            )
+        let .Some(pipelines) = self.pipelines.as_mut() else:
+            return .Ok(())
         for wgsl in sources:
-            if !pipelines.kernels.contains_key(wgsl):
+            if !pipelines.kernels.contains_key(&wgsl):
                 _ := pipelines.kernels.insert(wgsl, compile_wgsl(frame(wgsl))?)
                 _ := pipelines.stores.insert(wgsl, compile_wgsl(last_frame(wgsl))?)
         for wgsl in shapes:
-            if !pipelines.geometry.contains_key(wgsl):
+            if !pipelines.geometry.contains_key(&wgsl):
                 _ := pipelines.geometry.insert(wgsl, compile_wgsl(geometry_frame(wgsl))?)
-        self.pipelines = .Some(pipelines)
         .Ok(())
 
     ## The frame's command list.
     fn commands(&mut self, program: &Program) -> List[f32]:
-        match self.pipelines:
-            .Some(pipelines) => self.planner.plan(program, &pipelines)
+        match &self.pipelines:
+            .Some(pipelines) => self.planner.plan(program, pipelines)
             .None =>
                 self.planner.plan(program, &Pipelines { load: 0, store: 0, linear: self.linear })
 
@@ -431,13 +433,13 @@ impl Painter:
     ) -> Result[void, RenderError] $ Gpu + Shaper + Media:
         program := self.frame(video, index)?
         self.report.frames += 1
-        if self.last == .Some(program):
+        if self.last.as_ref() == .Some(&program):
             self.report.repeated += 1
             return check($.use(Gpu).repeat(), "repeat a frame")
         # Footage frames are decoded before the program that draws them, in
         # one batch for the frame.
         let mut requests: List[f64] = []
-        for op in program.ops:
+        for op in &program.ops:
             match op:
                 .Footage(handle, slot, at, _, _, _) =>
                     # 705.6 flicks to a microsecond.
@@ -451,15 +453,17 @@ impl Painter:
         .Ok(())
 
 ## Hands the audio to the output, starts it, and opens the GPU on it.
+## Without `sound`, the output gets the picture alone.
 fn start!(
     video: &Video,
     profile: ExportProfile,
     path: string,
+    sound: bool = true,
 ) -> Result[Painter, RenderError] $ Gpu + Output + Media:
-    level := level_for!(video, profile)?
+    level := if sound: level_for!(video, profile)? else: .None
     let mut inputs: List[i32] = []
-    if profile != .Png:
-        for track in video.audio:
+    if sound && profile != .Png:
+        for track in &video.audio:
             number := $.use(Output).input(&track.bytes)
             check(number, "add an audio track")?
             inputs.push(number)
@@ -483,7 +487,7 @@ fn start!(
         )?
     # Still images go to the GPU once; the resolver draws them by id.
     let mut pictures = video.pictures()
-    for still in video.images:
+    for still in &video.images:
         let mut size: List[f32] = [0.0, 0.0]
         id := $.use(Gpu).image(&still.bytes, &mut size)
         check(id, "decode image ${still.provenance.source}")?
@@ -521,18 +525,18 @@ fn finish!(
 ## error how many frames are done every 10 (`frames 120`), and `encoding`
 ## when the last frame is handed to the encoder: for timed logs.
 pub fn render!(
-    video: Video,
+    video: &Video,
     path: string,
     profile: ExportProfile,
     progress: bool = false,
 ) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock + Console:
     started := monotonic()
-    let mut painter = start!(&video, profile, path)?
+    let mut painter = start!(video, profile, path)?
     frames := video.rate.frames_in(video.duration)
     if progress:
         eprintln("frames 0")
     for index in 0..frames:
-        painter.paint(&video, index)?
+        painter.paint(video, index)?
         if progress && ((index + 1) % 10 == 0 || index + 1 == frames):
             eprintln("frames ${index + 1}")
     if progress:
@@ -553,14 +557,14 @@ pub struct Slice:
 ## Renders `from` up to `until` (the end if zero) like `render!`,
 ## measuring every `every`.
 pub fn profile_render!(
-    video: Video,
+    video: &Video,
     path: string,
     export: ExportProfile,
     from: Time,
     until: Time,
     every: Time,
 ) -> Result[List[Slice], RenderError] $ Gpu + Output + Shaper + Media + Clock:
-    let mut painter = start!(&video, export, path)?
+    let mut painter = start!(video, export, path)?
     let mut slices: List[Slice] = []
     let mut timings: List[f64] = [0.0, 0.0, 0.0]
     _ := $.use(Gpu).timings(&mut timings)
@@ -574,7 +578,7 @@ pub fn profile_render!(
         last := if first + step < frames: first + step else: frames
         started := monotonic()
         for index in first..last:
-            painter.paint(&video, index)?
+            painter.paint(video, index)?
         _ := $.use(Gpu).timings(&mut timings)
         slices.push(
             Slice {
@@ -602,19 +606,18 @@ fn level_for!(video: &Video, profile: ExportProfile) -> Result[Leveling?, Render
 ## Frames `first` up to `last` (not included) as their own file, picture
 ## only: one segment of a job.
 pub fn frames!(
-    video: Video,
+    video: &Video,
     first: i64,
     last: i64,
     path: string,
     profile: ExportProfile,
 ) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
-    silent := Video { ...video, audio: [] }
-    let mut painter = start!(&silent, profile, path)?
+    let mut painter = start!(video, profile, path, sound=false)?
     total := video.rate.frames_in(video.duration)
     end := if last < total: last else: total
     for index in first..end:
-        painter.paint(&silent, index)?
+        painter.paint(video, index)?
     finish!(painter, started)
 
 ## Joins a job's segment files, listed in `list` (ffmpeg's concat format,
@@ -641,7 +644,7 @@ pub fn assemble!(
         list,
     ]
     if !video.audio.is_empty():
-        for track in video.audio:
+        for track in &video.audio:
             number := $.use(Output).input(&track.bytes)
             check(number, "add an audio track")?
             args.extend(["-i", "{input$number}"])
@@ -673,30 +676,30 @@ pub fn assemble!(
 
 ## A short piece of the video, for motion review.
 pub fn interval!(
-    video: Video,
+    video: &Video,
     span: Span,
     path: string,
     profile: ExportProfile,
 ) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
-    let mut painter = start!(&video, profile, path)?
+    let mut painter = start!(video, profile, path)?
     first := span.start.frame_index(video.rate)
     end := video.rate.frames_in(span.end)
     total := video.rate.frames_in(video.duration)
     last := if end < total: end else: total
     for index in first..last:
-        painter.paint(&video, index)?
+        painter.paint(video, index)?
     finish!(painter, started)
 
 ## One frame as a PNG.
 pub fn still!(
-    video: Video,
+    video: &Video,
     time: Time,
     path: string,
 ) -> Result[void, RenderError] $ Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
-    let mut painter = start!(&video, .Png, path)?
-    painter.paint(&video, time.frame_index(video.rate))?
+    let mut painter = start!(video, .Png, path)?
+    painter.paint(video, time.frame_index(video.rate))?
     _ := finish!(painter, started)?
     .Ok(())
 
@@ -748,8 +751,8 @@ pub fn sheet!(
         duration: video.rate.frame(),
         background: hex("#1f2937"),
         audio: [],
-    }.scene(fn() -> void $ Drawing: add(page))
-    still!(one, Time::zero(), path)
+    }.scene(fn() -> void $ Drawing: add(page.clone()))
+    still!(&one, Time::zero(), path)
 
 ## Builds every frame in hd without drawing: sampling, layout and program
 ## encoding. Returns milliseconds; with `render!`, it splits hd's cost from
@@ -765,13 +768,13 @@ pub fn build_only(video: &Video) -> Result[(i64, i64), RenderError] $ Shaper + C
     for index in 0..frames:
         program := painter.frame(video, index)?
         # No GPU here: number the pipelines as the GPU would.
-        let mut pipelines = painter.pipelines.unwrap_or(Pipelines { load: 0, store: 1 })
+        let mut pipelines = painter.pipelines.take().unwrap_or(Pipelines { load: 0, store: 1 })
         for wgsl in kernel_sources(&program):
-            if !pipelines.kernels.contains_key(wgsl):
+            if !pipelines.kernels.contains_key(&wgsl):
                 _ := pipelines.kernels.insert(wgsl, u32(2 * pipelines.kernels.len() + 2))
                 _ := pipelines.stores.insert(wgsl, u32(2 * pipelines.stores.len() + 3))
         for wgsl in geometry_sources(&program):
-            if !pipelines.geometry.contains_key(wgsl):
+            if !pipelines.geometry.contains_key(&wgsl):
                 _ := pipelines.geometry.insert(wgsl, u32(1000 + pipelines.geometry.len()))
         painter.pipelines = .Some(pipelines)
         floats += i64(painter.commands(&program).len())

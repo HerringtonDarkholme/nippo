@@ -109,7 +109,7 @@ impl Clip:
 
     ## Draws the clip at local time `t`; `base` carries the delivery facts.
     fn draw(&self, t: Time, base: Sample) -> Node:
-        match self.tree:
+        match &self.tree:
             .View(view, outside) =>
                 let local = t
                 if t < Time::zero() || t >= self.duration:
@@ -128,7 +128,7 @@ impl Clip:
             .Retimed(clip, map) =>
                 # A retimed clip's samples are no longer on the caller's grid,
                 # except when it is only shifted.
-                grid := if on_grid(&map, base.grid): base.grid else: .None
+                grid := if on_grid(map, base.grid): base.grid else: .None
                 clip.draw(map.source(t), Sample { ...base, grid })
             .Lifted(clip, look) => look(clip.draw(t, base))
             .Timed(clip, look) =>
@@ -202,7 +202,8 @@ impl Clip:
     ## The clip, then its last sample held for `extra`.
     pub fn hold(self, extra: Time) -> Clip:
         length := self.duration
-        last := self.freeze(length - tick(), extra)
+        # The clip plays and its frozen copy follows: two placements.
+        last := self.clone().freeze(length - tick(), extra)
         parallel([at(Time::zero(), self), at(length, last)])
 
     # Effects.
@@ -252,7 +253,7 @@ impl Clip:
         out
 
     fn collect_spans(&self, offset: Time, out: &mut List[Span]) -> void:
-        match self.tree:
+        match &self.tree:
             .Placed(children) =>
                 for child in children:
                     start := offset + child.start
@@ -270,7 +271,7 @@ impl Clip:
 
     ## The clip's structure, for checks and reports.
     pub fn describe(&self) -> string:
-        kind := match self.tree:
+        kind := match &self.tree:
             .View(_, _) => "view"
             .Retimed(clip, map) => "retimed ${debug(map)} of ${clip.describe()}"
             .Lifted(clip, _) => "a look over ${clip.describe()}"
@@ -291,7 +292,7 @@ pub fn series(
 ) -> Clip:
     let mut placed: List[Placement] = []
     let start = Time::zero()
-    for (i, clip) in clips.iter().enumerate():
+    for (i, clip) in clips.into_iter().enumerate():
         length := clip.duration
         if i == 0:
             placed.push(Placement { start, clip })
@@ -304,7 +305,7 @@ pub fn series(
 ## Clips at their own starts; the duration is the latest end.
 pub fn parallel(children: List[Placement]) -> Clip:
     let end = Time::zero()
-    for child in children:
+    for child in &children:
         end = end.max(child.start + child.clip.duration)
     Clip { duration: end, tree: .Placed(children) }
 
@@ -348,17 +349,13 @@ tests:
     it("orders echo and speed as the design says"):
         c := Clip::from_view(10sec, fn(): stamp())
         # echo(speed(C, 2), d) samples C(2t - 2kd); speed(echo(C, d), 2) samples C(2t - kd).
-        first := c.speed(2.0).echo(1, 100ms, 0.5)
+        first := c.clone().speed(2.0).echo(1, 100ms, 0.5)
         second := c.echo(1, 100ms, 0.5).speed(2.0)
         assert_equal(stamps(first.sample(1sec, .None, 0)), [at_ms(1800), at_ms(2000)])
         assert_equal(stamps(second.sample(1sec, .None, 0)), [at_ms(1900), at_ms(2000)])
 
     fn stamp_over(frame: Node) -> Node $ Frame:
-        node(fn() -> void $ Drawing: stamp_both(frame))
-
-    fn stamp_both(frame: Node) -> Child $ Drawing:
-        add(frame)
-        stamp()
+        Node::group([frame, node(fn() -> void $ Drawing: stamp())])
 
     it("gives a timed look the outer clock and keeps transitions visible"):
         a := Clip::from_view(5sec, fn(): stamp())
@@ -370,7 +367,8 @@ tests:
 
     it("shows a nested clip at the view's own time"):
         inner := Clip::from_view(1sec, fn(): stamp())
-        outer := Clip::from_view(3sec, fn() -> void $ Drawing: inner.speed(0.5).show())
+        slow := inner.speed(0.5)
+        outer := Clip::from_view(3sec, fn() -> void $ Drawing: slow.show())
         assert_equal(stamps(outer.sample(1sec, .None, 0)), [at_ms(500)])
 
     it("holds the last sample"):
@@ -381,7 +379,7 @@ tests:
     it("knows where transitions run, nested ones included"):
         still := fn() -> void $ Drawing: add(Node.Empty)
         a := Clip::from_view(2sec, still)
-        inner := series([a, a], overlap=500ms, transition=.Fade)
+        inner := series([a.clone(), a.clone()], overlap=500ms, transition=.Fade)
         outer := series([a, inner], overlap=300ms, transition=.Fade)
         assert_equal(
             outer.transition_spans(),

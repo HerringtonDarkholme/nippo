@@ -61,7 +61,7 @@ impl Footage:
 
     ## The file's sound as an audio clip, for `Video.audio`.
     pub fn sound(&self) -> AudioClip:
-        AudioClip { bytes: self.bytes, provenance: self.provenance }
+        AudioClip { bytes: self.bytes.clone(), provenance: self.provenance }
 
 ## Reads the file at `path` under the asset root and probes it.
 pub fn prepare_footage!(path: string) -> Result[Footage, PrepareError] $ Reading + Media:
@@ -80,7 +80,7 @@ pub fn prepare_footage!(path: string) -> Result[Footage, PrepareError] $ Reading
             rate: Rate::new(i64(info[2]), i64(info[3])),
             duration: Time::from_seconds(info[4]),
             has_sound: info[5] > 0.0,
-            provenance: Provenance { source: path, hash: sha256(bytes).to_hex() },
+            provenance: Provenance { source: path, hash: sha256(&bytes).to_hex() },
             bytes,
         },
     )

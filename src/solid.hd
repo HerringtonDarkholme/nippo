@@ -10,7 +10,7 @@
 
 use pkg.geom.{Affine, Outline, Point, Rect, ellipse}
 use pkg.native.Shaper
-use pkg.node.{Build, Child, Node, add, group, path}
+use pkg.node.{Build, Child, Node, add, node, path}
 use pkg.prepare.PrepareError
 use pkg.resolve.Resolver
 use pkg.style.{Color, radial}
@@ -34,15 +34,14 @@ impl Mesh:
     ## bands and two-tone parts. Triangles blend between their corners, so
     ## a paint edge is only as sharp as the mesh is fine there: give a
     ## lathe's profile points where its paint changes.
-    pub fn paint[$ R](&self, color: fn(f64, f64, f64) -> Color $ R) -> Mesh $ R:
-        let mut corners = self.corners
-        for i in 0..(corners.len() / STRIDE):
+    pub fn paint[$ R](mut self, color: fn(f64, f64, f64) -> Color $ R) -> Mesh $ R:
+        for i in 0..(self.corners.len() / STRIDE):
             at := i * STRIDE
-            c := color(f64(corners[at]), f64(corners[at + 1]), f64(corners[at + 2]))
-            corners[at + 6] = f32(linear(c.r))
-            corners[at + 7] = f32(linear(c.g))
-            corners[at + 8] = f32(linear(c.b))
-        Mesh { corners }
+            c := color(f64(self.corners[at]), f64(self.corners[at + 1]), f64(self.corners[at + 2]))
+            self.corners[at + 6] = f32(linear(c.r))
+            self.corners[at + 7] = f32(linear(c.g))
+            self.corners[at + 8] = f32(linear(c.b))
+        self
 
     ## The largest y of any corner: where it rests, turned about the
     ## vertical axis.
@@ -61,10 +60,10 @@ impl Mesh:
 
     ## Centered on its bounding box and scaled so every corner lies within
     ## 1 of the center: the form `solid` frames.
-    pub fn fitted(&self) -> Mesh:
+    pub fn fitted(mut self) -> Mesh:
         n := self.corners.len() / STRIDE
         if n == 0:
-            return *self
+            return self
         let mut low: List[f64] = [1e300, 1e300, 1e300]
         let mut high: List[f64] = [-1e300, -1e300, -1e300]
         for i in 0..n:
@@ -84,13 +83,11 @@ impl Mesh:
             if sum > reach:
                 reach = sum
         scale := if reach > 0.0: 1.0 / reach.sqrt() else: 1.0
-        let mut corners = self.corners
         for i in 0..n:
             for k in 0..3:
-                corners[i * STRIDE + k] = f32(
-                    (f64(self.corners[i * STRIDE + k]) - middle[k]) * scale,
-                )
-        Mesh { corners }
+                at := i * STRIDE + k
+                self.corners[at] = f32((f64(self.corners[at]) - middle[k]) * scale)
+        self
 
 ## Where a solid is seen from: turned `yaw` about its vertical axis, then
 ## tilted `pitch` (positive shows its top) and rolled `roll`, by a camera
@@ -220,7 +217,7 @@ fn solid_node(mesh: &Mesh, pose: Pose, material: Material, center: Point, radius
     }
     Node::geometry(
         SOLID,
-        mesh.corners,
+        mesh.corners.clone(),
         STRIDE,
         1,
         bounds,
@@ -265,10 +262,8 @@ pub fn turntable(
         x: center.x,
         y: center.y + radius * lift * (pose.distance ** 2.0 - 1.0).sqrt() / pose.distance,
     }
-    body := solid_node(mesh, pose, material, center, radius)
-    group:
-        shadow(floor, radius * 1.1, strength=0.75)
-        add(body)
+    under := node(fn() -> void $ Build: shadow(floor, radius * 1.1, strength=0.75))
+    add(Node::group([under, solid_node(mesh, pose, material, center, radius)]))
 
 ## An extruded title swinging into place: it turns in from `swing` radians
 ## and settles over `duration` from `start`, then holds a slight angle.
@@ -334,7 +329,7 @@ pub fn extrude(shapes: List[Outline], depth: f64, tolerance: f64 = 0.4, crease: 
     let mut out: List[f32] = []
     front := -depth / 2.0
     back := depth / 2.0
-    caps := triangulate(polygons)
+    caps := triangulate(&polygons)
     for t in 0..(caps.len() / 3):
         for k in 0..3:
             p := caps[3 * t + k]
@@ -423,8 +418,8 @@ pub fn contours(outline: &Outline, tolerance: f64) -> List[List[Point]]:
     let mut out: List[List[Point]] = []
     let mut current: List[Point] = []
     let at = Point { x: 0.0, y: 0.0 }
-    for segment in outline.segments:
-        match segment:
+    for segment in &outline.segments:
+        match *segment:
             .Move(to) =>
                 finish(&mut out, current)
                 current = [to]
@@ -494,14 +489,17 @@ fn reversed(poly: &List[Point]) -> List[Point]:
 ## a polygon inside an odd number of others is a hole in the smallest one
 ## around it. Holes are bridged into their outline, then the result is
 ## cut by ear clipping.
-pub fn triangulate(polygons: List[List[Point]]) -> List[Point]:
+pub fn triangulate(polygons: &List[List[Point]]) -> List[Point]:
     n := polygons.len()
-    depth := [for i in 0..n => count_around(&polygons, i)]
+    depth := [for i in 0..n => count_around(polygons, i)]
     let mut out: List[Point] = []
     for i in 0..n:
         if depth[i] % 2 != 0:
             continue
-        let mut outer = if area(&polygons[i]) < 0.0: reversed(&polygons[i]) else: polygons[i]
+        let mut outer = if area(&polygons[i]) < 0.0:
+            reversed(&polygons[i])
+        else:
+            polygons[i].clone()
         # This outline's holes: one level deeper, inside it, and in no
         # smaller outline that is also inside it.
         let mut holes: List[List[Point]] = []
@@ -509,9 +507,11 @@ pub fn triangulate(polygons: List[List[Point]]) -> List[Point]:
             if (
                 depth[j] == depth[i] + 1
                 && inside(&polygons[i], polygons[j][0])
-                && parent_of(&polygons, &depth, j) == i
+                && parent_of(polygons, &depth, j) == i
             ):
-                holes.push(if area(&polygons[j]) > 0.0: reversed(&polygons[j]) else: polygons[j])
+                holes.push(
+                    if area(&polygons[j]) > 0.0: reversed(&polygons[j]) else: polygons[j].clone()
+                )
         holes.sort_by(fn(a, b): rightmost_x(b).total_cmp(rightmost_x(a)))
         for k in 0..holes.len():
             outer = bridge(outer, &holes, k)
@@ -547,7 +547,7 @@ fn rightmost_x(poly: &List[Point]) -> f64:
 ## `outer` with hole `k` spliced in through a bridge from the hole's
 ## rightmost point to the nearest outer point it can see.
 fn bridge(outer: List[Point], holes: &List[List[Point]], k: usize) -> List[Point]:
-    hole := holes[k]
+    hole := &holes[k]
     let m = 0
     for i in 0..hole.len():
         if hole[i].x > hole[m].x:
@@ -572,7 +572,7 @@ fn sees(outer: &List[Point], holes: &List[List[Point]], a: Point, b: Point) -> b
     if crosses(outer, a, b):
         return false
     for h in holes:
-        if crosses(&h, a, b):
+        if crosses(h, a, b):
             return false
     mid := Point { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 }
     inside(outer, mid)
@@ -637,7 +637,7 @@ fn ears(poly: &List[Point]) -> List[Point]:
 
 fn is_ear(poly: &List[Point], left: &List[usize], a: Point, b: Point, c: Point) -> bool:
     for k in left:
-        p := poly[k]
+        p := poly[*k]
         if distance(p, a) < 1e-9 || distance(p, b) < 1e-9 || distance(p, c) < 1e-9:
             continue
         if turn(a, b, p) >= 0.0 && turn(b, c, p) >= 0.0 && turn(c, a, p) >= 0.0:
@@ -666,7 +666,7 @@ tests:
             Point { x: 7.0, y: 7.0 },
             Point { x: 3.0, y: 7.0 },
         ]
-        triangles := triangulate([outer, hole])
+        triangles := triangulate(&[outer, hole])
         assert((covered(&triangles) - 84.0).abs() < 1e-6)
 
     it("triangulates a ring of curves, two holes and a concave outline"):
@@ -676,7 +676,7 @@ tests:
         polygons := contours(&ring, 0.5)
         assert_equal(polygons.len(), 3)
         expected := area(&polygons[0]).abs() - area(&polygons[1]).abs() - area(&polygons[2]).abs()
-        assert((covered(&triangulate(polygons)) - expected).abs() < expected * 1e-6)
+        assert((covered(&triangulate(&polygons)) - expected).abs() < expected * 1e-6)
         l := [
             Point { x: 0.0, y: 0.0 },
             Point { x: 4.0, y: 0.0 },
@@ -685,7 +685,7 @@ tests:
             Point { x: 1.0, y: 4.0 },
             Point { x: 0.0, y: 4.0 },
         ]
-        assert((covered(&triangulate([l])) - 7.0).abs() < 1e-9)
+        assert((covered(&triangulate(&[l])) - 7.0).abs() < 1e-9)
 
     it("extrudes, lathes and fits"):
         box_ := extrude([rounded_rect(0.0, 0.0, 10.0, 10.0)], 4.0)

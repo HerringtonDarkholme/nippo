@@ -31,11 +31,13 @@ use pkg.display.{
     RENDER,
     TEXTURE,
     encode_op,
+    push_all,
     push_color,
     push_transform,
 }
 use pkg.geom.{Affine, Rect, rounded_rect}
 use pkg.node.Geometry
+use std.mem.take
 
 ## The pipelines a plan dispatches, as native numbered them.
 pub struct Pipelines:
@@ -52,9 +54,9 @@ pub struct Pipelines:
     ## encodes it again (`ColorPipeline::LinearToSdr`).
     pub linear: bool = false
 
-## One thing a scene draws: an operation, or a scope's result.
+## One thing a scene draws: the program's operation at `at`, or a scope's result.
 enum Item:
-    Draw(op: Op)
+    Draw(at: usize)
     Use(scope: usize, transform: Affine)
 
 ## A scope, once per frame however often it's drawn.
@@ -122,7 +124,7 @@ fn parse(ops: &List[Op], start: usize, scopes: &mut List[Scope]) -> (List[Item],
     let mut items: List[Item] = []
     let at = start
     while at < ops.len():
-        op := ops[at]
+        op := &ops[at]
         at += 1
         match op:
             .EndInput => return (items, at)
@@ -134,7 +136,7 @@ fn parse(ops: &List[Op], start: usize, scopes: &mut List[Scope]) -> (List[Item],
                     begin := at
                     let (inner, next) = parse(ops, at, scopes)
                     raw.push(ops.slice(begin, next - 1))
-                    for item in inner:
+                    for item in &inner:
                         match item:
                             .Use(s, _) => height = larger(height, scopes[s].height + 1)
                             _ => pass
@@ -143,7 +145,12 @@ fn parse(ops: &List[Op], start: usize, scopes: &mut List[Scope]) -> (List[Item],
                 let found: usize? = .None
                 for i in 0..scopes.len():
                     s := &scopes[i]
-                    if s.region == region && s.scale == scale && s.passes == passes && s.raw == raw:
+                    if (
+                        s.region == region
+                        && s.scale == scale
+                        && s.passes == *passes
+                        && s.raw == raw
+                    ):
                         found = .Some(i)
                         break
                 index := match found:
@@ -153,7 +160,7 @@ fn parse(ops: &List[Op], start: usize, scopes: &mut List[Scope]) -> (List[Item],
                             Scope {
                                 region,
                                 scale,
-                                passes,
+                                passes: passes.clone(),
                                 raw,
                                 inputs,
                                 height,
@@ -167,7 +174,7 @@ fn parse(ops: &List[Op], start: usize, scopes: &mut List[Scope]) -> (List[Item],
                 let found: usize? = .None
                 for i in 0..scopes.len():
                     s := &scopes[i]
-                    if s.region == region && s.scale == scale && s.drawn == .Some(geometry):
+                    if s.region == region && s.scale == scale && same(&s.drawn, geometry):
                         found = .Some(i)
                         break
                 index := match found:
@@ -183,13 +190,18 @@ fn parse(ops: &List[Op], start: usize, scopes: &mut List[Scope]) -> (List[Item],
                                 height: 0,
                                 width: bucket(region.width * scale),
                                 tall: bucket(region.height * scale),
-                                drawn: .Some(geometry),
+                                drawn: .Some(geometry.clone()),
                             },
                         )
                         scopes.len() - 1
                 items.push(.Use(index, transform))
-            other => items.push(.Draw(other))
+            _ => items.push(.Draw(at - 1))
     (items, at)
+
+fn same(drawn: &(Geometry?), geometry: &Geometry) -> bool:
+    match drawn:
+        .Some(g) => g == geometry
+        .None => false
 
 ## Where a scope's results go, by atlas.
 struct Spot:
@@ -264,26 +276,31 @@ impl Planner:
                     if scopes[i].height == level && fresh[i]:
                         batch.push(i)
                 if !batch.is_empty():
-                    self.level(&mut out, &mut scopes, &batch, pipelines)
-            self.kept = [
-                for scope in scopes => Kept {
-                    region: scope.region,
-                    scale: scope.scale,
-                    passes: scope.passes,
-                    raw: scope.raw,
-                    drawn: scope.drawn,
-                    result: scope.result,
-                }
-            ]
-        for item in main:
-            draw(&mut out, item, &scopes)
+                    self.level(&mut out, &program.ops, &mut scopes, &batch, pipelines)
+        for item in &main:
+            draw(&mut out, item, &program.ops, &scopes)
+        if !scopes.is_empty():
+            self.kept = [for scope in scopes => Kept {
+                region: scope.region,
+                scale: scope.scale,
+                passes: scope.passes,
+                raw: scope.raw,
+                drawn: scope.drawn,
+                result: scope.result,
+            }]
         out
 
     ## The texture holding the result of a scope identical to `scope` that
     ## the last planned frame drew, if there is one.
     fn kept_result(&self, scope: &Scope) -> u32?:
-        for k in self.kept:
-            if k.region == scope.region && k.scale == scope.scale && k.drawn == scope.drawn && k.passes == scope.passes && k.raw == scope.raw:
+        for k in &self.kept:
+            if (
+                k.region == scope.region
+                && k.scale == scope.scale
+                && k.drawn == scope.drawn
+                && k.passes == scope.passes
+                && k.raw == scope.raw
+            ):
                 return .Some(k.result)
         .None
 
@@ -293,7 +310,7 @@ impl Planner:
     fn begin(&mut self, out: &mut List[f32], reused: &List[u32]) -> void:
         if self.pool.len() > MAX_POOLED:
             let mut kept: List[Pooled] = []
-            for t in self.pool:
+            for t in take(&mut self.pool):
                 if t.used:
                     kept.push(t)
                 else:
@@ -325,15 +342,15 @@ impl Planner:
         slot: u32,
         pipelines: &Pipelines,
     ) -> u32:
-        pipeline := match pipelines.geometry.get(g.wgsl):
-            .Some(id) => id
+        pipeline := match pipelines.geometry.get(&g.wgsl):
+            .Some(id) => *id
             .None => panic("geometry was planned before it was compiled")
         result := self.texture(out, scope.width, scope.tall, PREMULTIPLIED)
         out.extend([BUFFER, f32(slot), f32(g.data.len())])
-        out.extend(g.data)
+        push_all(out, &g.data)
         let mut uniforms = record(
             scope,
-            g.params,
+            &g.params,
             &[for _ in 0..16 => 0.0],
             scope.region,
             pipelines.linear,
@@ -361,6 +378,7 @@ impl Planner:
     fn level(
         &mut self,
         out: &mut List[f32],
+        ops: &List[Op],
         scopes: &mut List[Scope],
         batch: &List[usize],
         pipelines: &Pipelines,
@@ -369,7 +387,8 @@ impl Planner:
         let mut atlases: List[List[Spot]] = [[]]
         let mut shelves: List[Shelf] = [Shelf {}]
         let mut home: List[usize] = []
-        for s in batch:
+        for b in batch:
+            s := *b
             scope := &scopes[s]
             if scope.drawn != .None:
                 home.push(0)
@@ -400,7 +419,7 @@ impl Planner:
         let mut ids: List[u32] = []
         let shaded = false
         for s in batch:
-            if scopes[s].drawn == .None:
+            if scopes[*s].drawn == .None:
                 shaded = true
         for a in 0..atlases.len():
             if !shaded:
@@ -414,12 +433,12 @@ impl Planner:
             )
             ids.push(id)
             out.extend([RENDER, f32(id)])
-            for spot in atlases[a]:
+            for spot in &atlases[a]:
                 scope := &scopes[spot.scope]
                 corner := Affine::translate(f64(spot.x), f64(spot.y))
                 encode_op(
                     out,
-                    .PushClip(rounded_rect(0.0, 0.0, f64(scope.width), f64(scope.tall)), corner),
+                    &.PushClip(rounded_rect(0.0, 0.0, f64(scope.width), f64(scope.tall)), corner),
                 )
                 out.push(PUSH_TRANSFORM)
                 push_transform(
@@ -427,27 +446,29 @@ impl Planner:
                     corner.then(Affine::scale(scope.scale, scope.scale))
                         .then(Affine::translate(-scope.region.x, -scope.region.y)),
                 )
-                for item in scope.inputs[spot.input]:
-                    draw(out, item, scopes)
+                for item in &scope.inputs[spot.input]:
+                    draw(out, item, ops, scopes)
                 out.push(POP_TRANSFORM)
-                encode_op(out, .PopLayer)
+                encode_op(out, &.PopLayer)
             out.push(END_RENDER)
         # Run each scope's passes.
-        for (n, s) in batch.iter().enumerate():
-            match scopes[s].drawn:
+        for (n, b) in batch.iter().enumerate():
+            s := *b
+            match &scopes[s].drawn:
                 .Some(g) =>
                     slot := self.buffers
                     self.buffers += 1
-                    scopes[s].result = self.draw_geometry(out, &scopes[s], &g, slot, pipelines)
+                    result := self.draw_geometry(out, &scopes[s], g, slot, pipelines)
+                    scopes[s].result = result
                     continue
                 .None => pass
             a := home[n]
             let mut origins: List[f64] = [for _ in 0..16 => 0.0]
-            for spot in atlases[a]:
+            for spot in &atlases[a]:
                 if spot.scope == s && spot.input < 4:
                     origins[spot.input * 4] = f64(spot.x)
                     origins[spot.input * 4 + 1] = f64(spot.y)
-            scope := scopes[s]
+            scope := &scopes[s]
             atlas := ids[a]
             result := self.texture(out, scope.width, scope.tall, RGBA8)
             groups := ((scope.width + GROUP - 1) / GROUP, (scope.tall + GROUP - 1) / GROUP)
@@ -460,14 +481,14 @@ impl Planner:
                     pipelines.load,
                     groups,
                     [atlas, current],
-                    record(&scope, [], &origins, scope.region, pipelines.linear),
+                    record(scope, &[], &origins, scope.region, pipelines.linear),
                 )
                 dispatch(
                     out,
                     pipelines.store,
                     groups,
                     [current, result],
-                    record(&scope, [], &origins, scope.region, pipelines.linear),
+                    record(scope, &[], &origins, scope.region, pipelines.linear),
                 )
                 scopes[s].result = result
                 continue
@@ -480,7 +501,7 @@ impl Planner:
             if count >= 3:
                 halves.push(self.texture(out, scope.width, scope.tall, HALF))
             let total = 0.0
-            for step in scope.passes:
+            for step in &scope.passes:
                 total += step.reach
             let grown = 0.0
             let source = atlas
@@ -491,9 +512,12 @@ impl Planner:
                 inset := ((total - grown) * scope.scale).round() / scope.scale
                 bounds := scope.region.grow(-inset, -inset, -inset, -inset)
                 last := k + 1 == count
-                compiled := if last: pipelines.stores.get(step.wgsl) else: pipelines.kernels.get(step.wgsl)
+                compiled := if last:
+                    pipelines.stores.get(&step.wgsl)
+                else:
+                    pipelines.kernels.get(&step.wgsl)
                 kernel := match compiled:
-                    .Some(id) => id
+                    .Some(id) => *id
                     .None => panic("a shader was planned before it was compiled")
                 target := if last: result else: halves[k % 2]
                 dispatch(
@@ -501,16 +525,16 @@ impl Planner:
                     kernel,
                     groups,
                     [source, atlas, target],
-                    record(&scope, step.params, &origins, bounds, pipelines.linear, first=k == 0),
+                    record(scope, &step.params, &origins, bounds, pipelines.linear, first=k == 0),
                     sampler=true,
                 )
                 source = target
             scopes[s].result = result
 
 ## One item into the scene being built.
-fn draw(out: &mut List[f32], item: Item, scopes: &List[Scope]) -> void:
+fn draw(out: &mut List[f32], item: &Item, ops: &List[Op], scopes: &List[Scope]) -> void:
     match item:
-        .Draw(op) => encode_op(out, op)
+        .Draw(at) => encode_op(out, &ops[at])
         .Use(s, transform) =>
             scope := &scopes[s]
             out.push(DRAW_TEXTURE)
@@ -542,7 +566,7 @@ fn dispatch(
 ## The uniform record `pkg.shading` describes.
 fn record(
     scope: &Scope,
-    params: List[f64],
+    params: &List[f64],
     origins: &List[f64],
     bounds: Rect,
     linear: bool,
@@ -561,7 +585,7 @@ fn record(
     for i in 0..16:
         out.push(if i < params.len(): f32(params[i]) else: 0.0)
     for value in origins:
-        out.push(f32(value))
+        out.push(f32(*value))
     out.extend([f32(bounds.x), f32(bounds.y), f32(bounds.width), f32(bounds.height)])
     out.extend([if linear: 1.0 else: 0.0, if first: 1.0 else: 0.0, 0.0, 0.0])
     out
@@ -619,7 +643,9 @@ tests:
                     shelves.push(fresh)
         assert(shelves.len() > 1)
         for shelf in shelves:
-            assert(u64(bucket(f64(shelf.width))) * u64(bucket(f64(shelf.y + shelf.row))) <= MAX_AREA)
+            assert(
+                u64(bucket(f64(shelf.width))) * u64(bucket(f64(shelf.y + shelf.row))) <= MAX_AREA,
+            )
 
     it("reuses textures across frames"):
         program := Program { background: Color::black(), ops: scope(Affine::identity()) }
@@ -641,7 +667,10 @@ tests:
 
     it("keeps a scope that only moved"):
         let mut planner = Planner::new()
-        _ := planner.plan(&Program { background: Color::black(), ops: scope(Affine::identity()) }, &pipelines())
+        _ := planner.plan(
+            &Program { background: Color::black(), ops: scope(Affine::identity()) },
+            &pipelines(),
+        )
         moved := Program { background: Color::black(), ops: scope(Affine::translate(40.0, 0.0)) }
         assert_equal(count(&planner.plan(&moved, &pipelines()), DISPATCH), 0)
 
@@ -649,15 +678,33 @@ tests:
         let mut planner = Planner::new()
         fn tinted(amount: f64) -> List[Op]:
             [
-                Op::Isolate(Rect { width: 10.0, height: 10.0 }, 1.0, Affine::identity(), 1, [Pass { wgsl: "k", params: [amount] }]),
+                Op::Isolate(
+                    Rect { width: 10.0, height: 10.0 },
+                    1.0,
+                    Affine::identity(),
+                    1,
+                    [Pass { wgsl: "k", params: [amount] }],
+                ),
                 square(),
                 .EndInput,
             ]
-        _ := planner.plan(&Program { background: Color::black(), ops: [scope(Affine::identity())..., tinted(2.0)...] }, &pipelines())
+        _ := planner.plan(
+            &Program {
+                background: Color::black(),
+                ops: [scope(Affine::identity())..., tinted(2.0)...],
+            },
+            &pipelines(),
+        )
         kept := planner.kept[0].result
         # The first scope is kept; the second changed and runs again, and
         # must not write over the first's result.
-        out := planner.plan(&Program { background: Color::black(), ops: [scope(Affine::identity())..., tinted(3.0)...] }, &pipelines())
+        out := planner.plan(
+            &Program {
+                background: Color::black(),
+                ops: [scope(Affine::identity())..., tinted(3.0)...],
+            },
+            &pipelines(),
+        )
         assert_equal(count(&out, RENDER), 1)
         assert_equal(planner.kept.len(), 2)
         assert_equal(planner.kept[0].result, kept)

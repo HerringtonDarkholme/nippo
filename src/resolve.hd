@@ -10,6 +10,7 @@ use pkg.node.{CodeNode, CodeToken, Extent, Node, Shader, TextNode}
 use pkg.style.{Color, StrokeStyle}
 use pkg.time.Time
 use pkg.typeset.{Shaped, decode, extent, line_count, place, tracked, word_origins as origins_of}
+use std.mem.take
 
 # What one shader pass may take: the native uniform record holds 16
 # parameters, and binds input 0 plus three more.
@@ -138,10 +139,9 @@ impl Resolver:
         self.effect_texts = []
         let mut ops: List[Op] = []
         walked := self.walk(node, Affine::identity(), Size {}, &mut ops)
-        let mut found = self.found.unwrap_or(Inspection { time })
-        self.found = .None
+        let mut found = self.found.take().unwrap_or(Inspection { time })
         walked?
-        for shown in self.effect_texts:
+        for shown in take(&mut self.effect_texts):
             if !found.texts.any(fn(t): t.content == shown.content):
                 found.texts.push(shown)
         .Ok(found)
@@ -193,14 +193,14 @@ impl Resolver:
     ## Records a text node an inspection walked past: where it painted, and
     ## the characters no font had a glyph for.
     fn note_text(&mut self, text: &TextNode, shaped: &Shaped, transform: Affine):
-        let mut found = self.found.unwrap_or(Inspection { time: Time::zero() })
+        let mut found = self.found.take().unwrap_or(Inspection { time: Time::zero() })
         paint := transformed(extent(shaped, text), transform)
         shown := Shown { content: text.content, paint, path: self.path.join("/") }
         if self.effect > 0:
             self.effect_texts.push(shown)
         else:
             found.texts.push(shown)
-        for g in shaped.glyphs:
+        for g in &shaped.glyphs:
             if g.id == 0:
                 rest := text.content.slice(g.offset, text.content.len())
                 first := rest.chars().next().unwrap_or(' ')
@@ -216,8 +216,8 @@ impl Resolver:
         .Ok(Size { width: probe.width / 10.0, height: code.size * 1.5 })
 
     fn picture(&self, name: string) -> Result[Picture, ResolveError]:
-        match self.pictures.get(name):
-            .Some(found) => .Ok(found)
+        match self.pictures.get(&name):
+            .Some(found) => .Ok(*found)
             .None => .Err(.NoImage(name))
 
     ## Draws `node` under `transform`. `given` is the slot a layout gave it.
@@ -230,11 +230,13 @@ impl Resolver:
     ) -> Result[void, ResolveError] $ Shaper:
         match node:
             .Empty => pass
-            .Fill(outline, paint) => ops.push(.Fill(outline, paint, transform))
-            .Stroke(outline, style, paint) => ops.push(.Stroke(outline, style, paint, transform))
+            # The program owns what it draws; the node keeps its own.
+            .Fill(outline, paint) => ops.push(.Fill(outline.clone(), paint.clone(), transform))
+            .Stroke(outline, style, paint) =>
+                ops.push(.Stroke(outline.clone(), style.clone(), paint.clone(), transform))
             .Text(text) =>
-                shaped := self.shape(&text)?
-                for run in place(&shaped, &text):
+                shaped := self.shape(text)?
+                for run in place(&shaped, text):
                     ops.push(
                         .Glyphs(
                             run.font,
@@ -245,11 +247,11 @@ impl Resolver:
                         ),
                     )
                 if self.found.is_some() && self.quiet == 0:
-                    self.note_text(&text, &shaped, transform)
+                    self.note_text(text, &shaped, transform)
             .Code(code) =>
-                cell := self.cell(&code)?
-                for token in code.tokens:
-                    a := token.opacity * focus_factor(&code, &token)
+                cell := self.cell(code)?
+                for token in &code.tokens:
+                    a := token.opacity * focus_factor(code, token)
                     if a <= 0.0:
                         continue
                     text := TextNode {
@@ -272,7 +274,7 @@ impl Resolver:
                 if opacity <= 0.0:
                     return .Ok(())
                 inner := if centered && !own.is_translation():
-                    pivot := self.union(&children, given)?.center()
+                    pivot := self.union(children, given)?.center()
                     transform.then(Affine::about(own, pivot))
                 else:
                     transform.then(own)
@@ -280,11 +282,11 @@ impl Resolver:
                 if layered:
                     ops.push(.PushLayer(opacity))
                 for child in children:
-                    self.walk(&child, inner, given, ops)?
+                    self.walk(child, inner, given, ops)?
                 if layered:
                     ops.push(.PopLayer)
             .Flex(flex, children) =>
-                laid := self.lay_out(&flex, &children, given)?
+                laid := self.lay_out(&flex, children, given)?
                 for k in 0..laid.shown.len():
                     slot := laid.arranged.slots[k]
                     measured := laid.boxes[k]
@@ -292,13 +294,13 @@ impl Resolver:
                     self.walk(&children[laid.shown[k]], transform.then(moved), slot.size(), ops)?
             .Canvas(_, children) =>
                 for child in children:
-                    self.walk(&child, transform, Size {}, ops)?
+                    self.walk(child, transform, Size {}, ops)?
             .Pad(child, insets) => self.walk(&*child, transform, shrink(given, insets), ops)?
             .Grow(child, _) => self.walk(&*child, transform, given, ops)?
             .Behind(child, backdrop) =>
                 area := self.bounds(&*child, given)?
                 outline := rounded_rect(area.x, area.y, area.width, area.height, backdrop.radius)
-                ops.push(.Fill(outline, backdrop.fill, transform))
+                ops.push(.Fill(outline, backdrop.fill.clone(), transform))
                 if backdrop.border > 0.0:
                     inset := backdrop.border / 2.0
                     edge := rounded_rect(
@@ -333,9 +335,9 @@ impl Resolver:
                     layout := transformed(self.bounds(&*child, given)?, transform)
                     paint := paint_bounds(&ops.slice(start, ops.len()))
                         .unwrap_or(Rect { x: layout.x, y: layout.y })
-                    let mut found = self.found.unwrap_or(Inspection { time: Time::zero() })
+                    let mut found = self.found.take().unwrap_or(Inspection { time: Time::zero() })
                     if self.effect > 0:
-                        if !found.named.contains_key(name):
+                        if !found.named.contains_key(&name):
                             found.named[name] = Placed { layout, paint }
                     else:
                         if self.direct.contains(&name) && !found.repeated.contains(&name):
@@ -347,21 +349,21 @@ impl Resolver:
                 if self.found.is_some():
                     let mut scratch: List[Op] = []
                     self.effect += 1
-                    for input in shader.inputs:
-                        self.walk(&input, transform, given, &mut scratch)?
+                    for input in &shader.inputs:
+                        self.walk(input, transform, given, &mut scratch)?
                     self.effect -= 1
                     self.quiet += 1
-                    shaded := self.shade(&shader, transform, given, ops)
+                    shaded := self.shade(shader, transform, given, ops)
                     self.quiet -= 1
                     shaded?
                 else:
-                    self.shade(&shader, transform, given, ops)?
+                    self.shade(shader, transform, given, ops)?
             .Blended(child, blend) =>
                 ops.push(.PushBlend(blend))
                 self.walk(&*child, transform, given, ops)?
                 ops.push(.PopLayer)
             .ClipPath(child, outline) =>
-                ops.push(.PushClip(outline, transform))
+                ops.push(.PushClip(outline.clone(), transform))
                 self.walk(&*child, transform, given, ops)?
                 ops.push(.PopLayer)
             .Masked(child, shape, invert) =>
@@ -385,7 +387,7 @@ impl Resolver:
                             g.bounds,
                             pixel_scale(transform, g.bounds) * self.effect_scale,
                             transform,
-                            g,
+                            g.clone(),
                         ),
                     )
             .Samples(layers) =>
@@ -411,29 +413,36 @@ impl Resolver:
         given: Size,
         ops: &mut List[Op],
     ) -> Result[void, ResolveError] $ Shaper:
-        let mut passes: List[Pass] = [Pass { wgsl: shader.wgsl, params: shader.params }]
-        let mut inputs = shader.inputs
+        let mut passes: List[Pass] = [Pass { wgsl: shader.wgsl, params: shader.params.clone() }]
+        # Input 0 after fusing; inputs 1 and up are the shader's own.
+        let mut first = shader.inputs.first_ref()
         let reach = 0.0
         match shader.extent:
             .FromInputs(r) =>
                 reach = r
                 passes[0].reach = r
                 # Fuse while input 0 is itself a one-input shader over its inputs.
-                while !inputs.is_empty():
-                    match inputs[0]:
-                        .Shaded(inner) if inner.inputs.len() == 1 =>
+                while first.is_some():
+                    current := first
+                    match current:
+                        .Some(.Shaded(inner)) if inner.inputs.len() == 1 =>
                             match inner.extent:
                                 .FromInputs(r) =>
                                     passes.insert(
                                         0,
-                                        Pass { wgsl: inner.wgsl, params: inner.params, reach: r },
+                                        Pass {
+                                            wgsl: inner.wgsl,
+                                            params: inner.params.clone(),
+                                            reach: r,
+                                        },
                                     )
                                     reach += r
-                                    inputs[0] = inner.inputs[0]
+                                    first = inner.inputs.first_ref()
                                 _ => break
                         _ => break
             .Fixed(_, _) => pass
-        for step in passes:
+        inputs := shader.inputs.len()
+        for step in &passes:
             if step.params.len() > MAX_PARAMS:
                 return .Err(
                     .Invalid(
@@ -441,10 +450,10 @@ impl Resolver:
                         "pass at most $MAX_PARAMS; pack more into fewer, or split the shader",
                     ),
                 )
-        if inputs.len() > MAX_INPUTS:
+        if inputs > MAX_INPUTS:
             return .Err(
                 .Invalid(
-                    "a shader has ${inputs.len()} inputs",
+                    "a shader has $inputs inputs",
                     "pass at most $MAX_INPUTS; combine some inputs into one first",
                 ),
             )
@@ -452,9 +461,10 @@ impl Resolver:
         # and the scope draws back under `transform`.
         let mut drawn: List[List[Op]] = []
         let mut painted: Rect? = .None
-        for input in inputs:
+        for k in 0..inputs:
+            input := if k == 0: first.unwrap() else: &shader.inputs[k]
             let mut inner: List[Op] = []
-            self.walk(&input, Affine::identity(), given, &mut inner)?
+            self.walk(input, Affine::identity(), given, &mut inner)?
             painted = joined_maybe(painted, paint_bounds(&inner))
             drawn.push(inner)
         region := match shader.extent:
@@ -463,7 +473,7 @@ impl Resolver:
                 match painted:
                     .Some(area) => area.grow(reach, reach, reach, reach)
                     .None =>
-                        if inputs.is_empty():
+                        if inputs == 0:
                             return .Err(
                                 .Invalid(
                                     "a shader with no inputs has nothing to size it by",
@@ -479,7 +489,7 @@ impl Resolver:
                 region,
                 pixel_scale(transform, region) * self.effect_scale,
                 transform,
-                inputs.len(),
+                inputs,
                 passes,
             ),
         )
@@ -496,9 +506,9 @@ impl Resolver:
             .Stroke(outline, style, _) =>
                 half := style.width / 2.0
                 .Ok(outline.bounds().grow(half, half, half, half))
-            .Text(text) => .Ok(extent(&self.shape(&text)?, &text))
+            .Text(text) => .Ok(extent(&self.shape(text)?, text))
             .Code(code) =>
-                cell := self.cell(&code)?
+                cell := self.cell(code)?
                 .Ok(
                     Rect {
                         width: (code.columns * cell.width).max(code.min_width),
@@ -511,9 +521,9 @@ impl Resolver:
             .Footage(_, source, width, height, _) =>
                 size := Picture { id: 0, size: source }.fit(width, height)
                 .Ok(Rect { width: size.width, height: size.height })
-            .Group(children, _, _, _) => self.union(&children, given)
+            .Group(children, _, _, _) => self.union(children, given)
             .Flex(flex, children) =>
-                size := self.lay_out(&flex, &children, given)?.arranged.size
+                size := self.lay_out(&flex, children, given)?.arranged.size
                 .Ok(Rect { width: size.width, height: size.height })
             .Canvas(size, _) => .Ok(Rect { width: size.width, height: size.height })
             .Pad(child, insets) =>
@@ -533,7 +543,11 @@ impl Resolver:
             .Masked(child, _, _) => self.bounds(&*child, given)
             .ClipPath(child, _) => self.bounds(&*child, given)
             .Blended(child, _) => self.bounds(&*child, given)
-            .Samples(layers) => self.union(&[for layer in layers => layer.node], given)
+            .Samples(layers) =>
+                let found: Rect? = .None
+                for layer in layers:
+                    found = self.joined_bounds(found, &layer.node, given)?
+                .Ok(found.unwrap_or(Rect {}))
             .Drawn(g) => .Ok(g.bounds)
             .Invalid(_, _) => .Ok(Rect {})
 
@@ -541,13 +555,23 @@ impl Resolver:
     fn union(&mut self, children: &List[Node], given: Size) -> Result[Rect, ResolveError] $ Shaper:
         let found: Rect? = .None
         for child in children:
-            if child == .Empty:
-                continue
-            measured := self.bounds(&child, given)?
-            found = match found:
-                .Some(so_far) => .Some(so_far.union(measured))
-                .None => .Some(measured)
+            found = self.joined_bounds(found, child, given)?
         .Ok(found.unwrap_or(Rect {}))
+
+    ## `so_far` grown to take in `child`'s box, unless `child` is empty.
+    fn joined_bounds(
+        &mut self,
+        so_far: Rect?,
+        child: &Node,
+        given: Size,
+    ) -> Result[Rect?, ResolveError] $ Shaper:
+        if *child == .Empty:
+            return .Ok(so_far)
+        measured := self.bounds(child, given)?
+        grown := match so_far:
+            .Some(found) => found.union(measured)
+            .None => measured
+        .Ok(.Some(grown))
 
     ## Measures a flex's children and arranges them. `Empty` children take no slot.
     fn lay_out(
@@ -559,20 +583,19 @@ impl Resolver:
         let mut laid = Laid { arranged: Arranged { size: Size {} } }
         let mut items: List[Item] = []
         for i in 0..children.len():
-            child := children[i]
-            if child == .Empty:
+            child := &children[i]
+            if *child == .Empty:
                 continue
-            measured := self.bounds(&child, Size {})?
+            measured := self.bounds(child, Size {})?
             laid.shown.push(i)
             laid.boxes.push(measured)
-            items.push(Item { size: measured.size(), grow: grow_of(&child) })
+            items.push(Item { size: measured.size(), grow: grow_of(child) })
         laid.arranged = arrange(flex, &items, given=given)
         .Ok(laid)
 
     fn keep(&mut self, key: string, shaped: Shaped) -> void:
         if self.shaped.len() >= SHAPED_LIMIT:
-            self.older = self.shaped
-            self.shaped = {}
+            self.older = take(&mut self.shaped)
         self.shaped[key] = shaped
 
     ## How many shaped texts the cache holds now (at most twice the limit).
@@ -581,13 +604,14 @@ impl Resolver:
 
     fn shape(&mut self, text: &TextNode) -> Result[Shaped, ResolveError] $ Shaper:
         key := "${text.font}\u{1f}${text.size}\u{1f}${text.weight}\u{1f}${text.content}"
-        match self.shaped.get(key):
+        match self.shaped.get(&key):
             .Some(found) => return .Ok(tracked(found, text.tracking))
             .None => pass
-        match self.older.get(key):
+        match self.older.remove(&key):
             .Some(found) =>
+                shaped := tracked(&found, text.tracking)
                 self.keep(key, found)
-                return .Ok(tracked(found, text.tracking))
+                return .Ok(shaped)
             .None => pass
         shaper := $.use(Shaper)
         let capacity = 3 + 6 * (text.content.len() + 8)
@@ -606,7 +630,7 @@ impl Resolver:
             if count < 0:
                 return .Err(.Shape(text.content, describe(count)))
             plain := decode(&out, usize(count))
-            shaped := tracked(plain, text.tracking)
+            shaped := tracked(&plain, text.tracking)
             if text.max_lines > 0 && line_count(&shaped, text) > text.max_lines:
                 return .Err(
                     .Invalid(
@@ -784,9 +808,9 @@ tests:
     fn square(side: f64) -> Node:
         Node::rect(0.0, 0.0, side, side, Color::white())
 
-    fn fills(program: Program) -> List[Affine]:
+    fn fills(program: &Program) -> List[Affine]:
         let mut out: List[Affine] = []
-        for op in program.ops:
+        for op in &program.ops:
             match op:
                 .Fill(_, _, transform) => out.push(transform)
                 .Glyphs(_, _, _, _, transform) => out.push(transform)
@@ -798,8 +822,8 @@ tests:
         $.with(Shaper=box(MonoShaper {})):
             program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
             assert_equal(program.ops.len(), 3)
-            assert_equal(program.ops[0], .PushLayer(0.5))
-            assert_equal(fills(program), [Affine::translate(5.0, 0.0)])
+            assert_equal(&program.ops[0], &.PushLayer(0.5))
+            assert_equal(fills(&program), [Affine::translate(5.0, 0.0)])
 
     it("lays a row out by its children's measured sizes"):
         scene := Node::row([Node::text("ab"), Node::text("c"), square(10.0)], gap=5.0, align=.End)
@@ -807,7 +831,7 @@ tests:
             program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
             # "ab" is 20 wide and 10 tall, "c" 10, the square 10: each 5 apart.
             assert_equal(
-                fills(program),
+                fills(&program),
                 [Affine::identity(), Affine::translate(25.0, 0.0), Affine::translate(40.0, 0.0)],
             )
 
@@ -821,11 +845,11 @@ tests:
         $.with(Shaper=box(MonoShaper {})):
             scene := square(10.0).shade(keep(), params=[1.0], reach=6.0).shade(other(), reach=2.0)
             program := Resolver::new().resolve(&scene, Color::black()).expect("resolves")
-            match program.ops[0]:
+            match &program.ops[0]:
                 .Isolate(region, _, _, inputs, passes) =>
                     assert_equal(
                         passes,
-                        [
+                        &[
                             Pass { wgsl: keep(), params: [1.0], reach: 6.0 },
                             Pass { wgsl: other(), reach: 2.0 },
                         ],
@@ -845,7 +869,7 @@ tests:
                     assert_equal(inputs, 2)
                     assert_equal(region, Rect { width: 24.0, height: 10.0 })
                 _ => panic("expected one isolated scope")
-            assert_equal(program.ops.filter(fn(op): op == .EndInput).len(), 2)
+            assert_equal(program.ops.filter(fn(op: &Op) -> bool: *op == .EndInput).len(), 2)
 
     it("sizes a shader with no inputs by its fixed extent"):
         $.with(Shaper=box(MonoShaper {})):
@@ -884,17 +908,17 @@ tests:
                     )
                 _ => panic("expected an isolated scope first")
             # The square inside is drawn as if nothing moved it.
-            assert_equal(fills(program), [Affine::identity()])
-            assert_equal(program.ops[program.ops.len() - 1], .EndInput)
+            assert_equal(fills(&program), [Affine::identity()])
+            assert_equal(&program.ops[program.ops.len() - 1], &.EndInput)
 
     it("applies operations in written order: shade then mask is not mask then shade"):
         $.with(Shaper=box(MonoShaper {})):
             shape := square(5.0)
-            shade_first := square(10.0).shade(keep()).mask(shape)
+            shade_first := square(10.0).shade(keep()).mask(shape.clone())
             mask_first := square(10.0).mask(shape).shade(keep())
             a := Resolver::new().resolve(&shade_first, Color::black()).expect("resolves")
             b := Resolver::new().resolve(&mask_first, Color::black()).expect("resolves")
-            assert_equal(a.ops[0], .PushLayer(1.0))
+            assert_equal(&a.ops[0], &.PushLayer(1.0))
             match b.ops[0]:
                 .Isolate(_, _, _, _, _) => pass
                 _ => panic("expected the shader outside the mask")
@@ -903,10 +927,10 @@ tests:
         $.with(Shaper=box(MonoShaper {})):
             star := ellipse(5.0, 5.0, 5.0, 5.0)
             program := Resolver::new()
-                .resolve(&square(10.0).clip_path(star), Color::black())
+                .resolve(&square(10.0).clip_path(star.clone()), Color::black())
                 .expect("resolves")
-            assert_equal(program.ops[0], .PushClip(star, Affine::identity()))
-            assert_equal(program.ops[program.ops.len() - 1], .PopLayer)
+            assert_equal(&program.ops[0], &.PushClip(star, Affine::identity()))
+            assert_equal(&program.ops[program.ops.len() - 1], &.PopLayer)
 
     it("rejects text over its line limit"):
         $.with(Shaper=box(MonoShaper {})):
@@ -927,7 +951,7 @@ tests:
 ## focused range (or with no focus), less outside.
 fn focus_factor(code: &CodeNode, token: &CodeToken) -> f64:
     let kept = 1.0
-    for focus in code.focus:
+    for focus in &code.focus:
         if focus.amount <= 0.0:
             continue
         source := match focus.side:

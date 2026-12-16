@@ -30,35 +30,36 @@ impl Svg:
     ## parts first. A part arrives in its parent's units, transforms
     ## included, so `edit` can move, fade, recolor or replace it.
     pub fn draw(&self, edit: fn(string, Node) -> Node $ Frame) -> Child $ Build + Frame:
-        add(rewrite(self.node, edit))
+        add(rewrite(&self.node, edit))
 
-fn rewrite(node: Node, edit: fn(string, Node) -> Node $ Frame) -> Node $ Frame:
+fn rewrite(node: &Node, edit: fn(string, Node) -> Node $ Frame) -> Node $ Frame:
     match node:
         .Canvas(size, children) => .Canvas(size, [for c in children => rewrite(c, edit)])
         .Group(children, opacity, transform, centered) =>
             .Group([for c in children => rewrite(c, edit)], opacity, transform, centered)
-        .Named(child, id) => edit(id.name, rewrite(*child, edit)).id(id.name)
-        other => other
+        .Named(child, id) => edit(id.name, rewrite(child, edit)).id(id.name)
+        other => other.clone()
 
 ## `node` drawn on: the first `fraction` of every stroke by length, and
 ## fills fading in over the last third.
-pub fn trace(node: Node, fraction: f64) -> Child $ Build:
+pub fn trace(node: &Node, fraction: f64) -> Child $ Build:
     add(traced(node, fraction))
 
-fn traced(node: Node, fraction: f64) -> Node:
+fn traced(node: &Node, fraction: f64) -> Node:
     fill := ((fraction - 0.67) / 0.33).max(0.0).min(1.0)
     match node:
         .Canvas(size, children) => .Canvas(size, [for c in children => traced(c, fraction)])
         .Group(children, opacity, transform, centered) =>
             .Group([for c in children => traced(c, fraction)], opacity, transform, centered)
-        .Named(child, id) => traced(*child, fraction).id(id.name)
-        .Stroke(outline, style, paint) => .Stroke(outline.trimmed(fraction), style, paint)
+        .Named(child, id) => traced(child, fraction).id(id.name)
+        .Stroke(outline, style, paint) =>
+            .Stroke(outline.trimmed(fraction), style.clone(), paint.clone())
         .Fill(outline, paint) =>
             if fill >= 1.0:
-                .Fill(outline, paint)
+                node.clone()
             else:
-                .Group([.Fill(outline, paint)], fill, Affine::identity(), false)
-        other => other
+                .Group([.Fill(outline.clone(), paint.clone())], fill, Affine::identity(), false)
+        other => other.clone()
 
 ## Reads and imports the SVG file at `path` under the asset root.
 pub fn prepare_svg!(file: string) -> Result[Svg, PrepareError] $ Reading:
@@ -73,14 +74,14 @@ pub fn prepare_svg!(file: string) -> Result[Svg, PrepareError] $ Reading:
 
 ## Imports SVG source text.
 pub fn svg(source: string) -> Result[Svg, string]:
-    root := parse_xml(source)?
+    root := box(parse_xml(source)?)
     if root.name != "svg":
         return .Err("the root element is <${root.name}>, not <svg>")
     let mut importer = Importer { defs: [], ids: [], skipped: [] }
-    importer.index(&root)
-    let box_ = view_box(&root)
-    width := length(attr(&root, "width"), box_.map(fn(b: Rect) -> f64: b.width).unwrap_or(300.0))
-    height := length(attr(&root, "height"), box_.map(fn(b: Rect) -> f64: b.height).unwrap_or(150.0))
+    importer.index(root)
+    let box_ = view_box(root)
+    width := length(attr(root, "width"), box_.map(fn(b: Rect) -> f64: b.width).unwrap_or(300.0))
+    height := length(attr(root, "height"), box_.map(fn(b: Rect) -> f64: b.height).unwrap_or(150.0))
     # The view box fills the size, centered, keeping its aspect.
     let fit = Affine::identity()
     match box_:
@@ -91,7 +92,7 @@ pub fn svg(source: string) -> Result[Svg, string]:
                     .then(Affine::scale(s, s))
                     .then(Affine::translate(-b.x, -b.y))
         .None => pass
-    children := importer.children(&root, Style::initial())
+    children := importer.children(root, Style::initial())
     node := Node::canvas(width, height, [Node::group(children).transform(fit)])
     .Ok(Svg { width, height, node, ids: importer.ids, skipped: importer.skipped })
 
@@ -100,15 +101,16 @@ DEGREE := 0.017453292519943295
 # ---------------------------------------------------------------- XML
 
 ## One element: its name, attributes in order, and child elements. Text
-## content is dropped.
-@derive(Eq, Debug)
+## content is dropped. Children are shared, so the importer's index of
+## elements by id points into the tree instead of copying it.
+@derive(Debug)
 struct Element:
     name: string
     attrs: List[(string, string)]
-    children: List[Element]
+    children: List[*Element]
 
 fn attr(e: &Element, name: string) -> string?:
-    for (key, value) in e.attrs:
+    for (key, value) in &e.attrs:
         if key == name:
             return .Some(value)
     .None
@@ -218,7 +220,7 @@ fn element(r: &mut Reader) -> Result[Element, string]:
         value := r.slice(start, r.at)
         r.at += 1
         attrs.push((key, entities(value)))
-    let mut children: List[Element] = []
+    let mut children: List[*Element] = []
     while true:
         if r.done():
             return .Err("<$name> never closes")
@@ -233,7 +235,7 @@ fn element(r: &mut Reader) -> Result[Element, string]:
             if !r.skip_past("]]>"):
                 return .Err("an unclosed CDATA section")
         else if r.peek() == '<':
-            children.push(element(r)?)
+            children.push(box(element(r)?))
         else:
             r.at += 1
 
@@ -288,7 +290,7 @@ impl Style:
 ## The element's attributes and its `style="..."` declarations, in that
 ## order, so the style attribute wins.
 fn properties(e: &Element) -> List[(string, string)]:
-    let mut out: List[(string, string)] = e.attrs
+    let mut out: List[(string, string)] = e.attrs.clone()
     match attr(e, "style"):
         .Some(css) =>
             for declaration in css.split(";"):
@@ -299,7 +301,7 @@ fn properties(e: &Element) -> List[(string, string)]:
     out
 
 fn cascade(e: &Element, parent: &Style) -> Style:
-    let mut s = *parent
+    let mut s = parent.clone()
     for (key, value) in properties(e):
         v := value.trim()
         if v == "inherit":
@@ -740,21 +742,21 @@ fn ellipse_outline(cx: f64, cy: f64, rx: f64, ry: f64) -> Outline:
 # ---------------------------------------------------------------- drawing
 
 struct Importer:
-    defs: List[(string, Element)]
+    defs: List[(string, *Element)]
     ids: List[string]
     skipped: List[string]
 
 impl Importer:
     ## Every element with an id, for `use` and gradients.
-    fn index(&mut self, e: &Element) -> void:
+    fn index(&mut self, e: *Element) -> void:
         match attr(e, "id"):
-            .Some(id) => self.defs.push((id, *e))
+            .Some(id) => self.defs.push((id, e))
             .None => pass
-        for child in e.children:
-            self.index(&child)
+        for child in &e.children:
+            self.index(*child)
 
-    fn find(&self, id: string) -> Element?:
-        for (key, e) in self.defs:
+    fn find(&self, id: string) -> (*Element)?:
+        for (key, e) in &self.defs:
             if key == id:
                 return .Some(e)
         .None
@@ -765,8 +767,8 @@ impl Importer:
 
     fn children(&mut self, e: &Element, style: Style, depth: usize = 0) -> List[Node]:
         let mut out: List[Node] = []
-        for child in e.children:
-            match self.draw(&child, &style, depth):
+        for child in &e.children:
+            match self.draw(*child, &style, depth):
                 .Some(node) => out.push(node)
                 .None => pass
         out
@@ -776,7 +778,7 @@ impl Importer:
             self.skip("deeply nested <use>")
             return .None
         props := properties(e)
-        for (key, value) in props:
+        for (key, value) in &props:
             if (
                 (key == "display" && value.trim() == "none")
                 || (key == "visibility" && value.trim() == "hidden")
@@ -854,7 +856,7 @@ impl Importer:
                             length(attr(e, "x"), 0.0),
                             length(attr(e, "y"), 0.0),
                         )
-                        self.draw(&target, &style, depth + 1)
+                        self.draw(target, &style, depth + 1)
                             .map(fn(n: Node) -> Node: n.transform(moved))
                     .None =>
                         self.skip("<use> of a missing #$href")
@@ -888,26 +890,28 @@ impl Importer:
 
     ## A fill and then a stroke of `outline`, by `style`.
     fn shape(&mut self, e: &Element, outline: Outline, style: &Style) -> Node?:
-        let mut parts: List[Node] = []
         shaped := if style.even_odd: outline.with_even_odd() else: outline
-        match self.paint(&style.fill, style, style.fill_opacity, &shaped):
-            .Some(p) => parts.push(Node::path(shaped, p))
-            .None => pass
-        if style.width > 0.0:
-            match self.paint(&style.stroke, style, style.stroke_opacity, &shaped):
-                .Some(p) =>
-                    look := StrokeStyle {
-                        width: style.width,
-                        cap: style.cap,
-                        join: style.join,
-                        miter: style.miter,
-                        dashes: style.dashes,
-                    }
-                    parts.push(Node::stroke(shaped, look, p))
-                .None => pass
-        if parts.is_empty():
-            return .None
-        if parts.len() == 1: .Some(parts[0]) else: .Some(Node::group(parts))
+        fill := self.paint(&style.fill, style, style.fill_opacity, &shaped)
+        stroke := if style.width > 0.0:
+            self.paint(&style.stroke, style, style.stroke_opacity, &shaped)
+        else:
+            .None
+        let .Some(p) = stroke else:
+            return match fill:
+                .Some(f) => .Some(Node::path(shaped, f))
+                .None => .None
+        look := StrokeStyle {
+            width: style.width,
+            cap: style.cap,
+            join: style.join,
+            miter: style.miter,
+            dashes: style.dashes.clone(),
+        }
+        match fill:
+            # The fill and the stroke each keep the outline.
+            .Some(f) =>
+                .Some(Node::group([Node::path(shaped.clone(), f), Node::stroke(shaped, look, p)]))
+            .None => .Some(Node::stroke(shaped, look, p))
 
     fn paint(&mut self, fill: &Fill, style: &Style, opacity: f64, outline: &Outline) -> Paint?:
         match *fill:
@@ -931,8 +935,8 @@ impl Importer:
         let source = g
         let hops = 0
         while source.children.is_empty() && hops < 8:
-            href := attr(&source, "href")
-                .or(attr(&source, "xlink:href"))
+            href := attr(source, "href")
+                .or(attr(source, "xlink:href"))
                 .unwrap_or("")
                 .trim_start_matches("#")
             match self.find(href):
@@ -940,10 +944,10 @@ impl Importer:
                 .None => break
             hops += 1
         let mut stops: List[Stop] = []
-        for s in source.children:
+        for s in &source.children:
             if s.name != "stop":
                 continue
-            props := properties(&s)
+            props := properties(*s)
             raw := lookup(&props, "offset").unwrap_or("0")
             offset := if raw.ends_with("%"):
                 number(raw.trim_end_matches("%")).unwrap_or(0.0) / 100.0
@@ -956,12 +960,12 @@ impl Importer:
             )
         if stops.is_empty():
             return .None
-        user := attr(&g, "gradientUnits").unwrap_or("") == "userSpaceOnUse"
+        user := attr(g, "gradientUnits").unwrap_or("") == "userSpaceOnUse"
         b := outline.bounds()
         place := fn(x: f64, y: f64) -> Point:
             if user: Point { x, y } else: Point { x: b.x + x * b.width, y: b.y + y * b.height }
         fraction := fn(name: string, otherwise: f64) -> f64:
-            match attr(&g, name):
+            match attr(g, name):
                 .Some(v) =>
                     if v.ends_with("%"):
                         number(v.trim_end_matches("%")).unwrap_or(0.0) / 100.0

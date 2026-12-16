@@ -98,20 +98,28 @@ pub fn tint(color: Color?, strength: f64 = 1.0) -> Look:
     values := match color:
         .Some(c) => [c.r, c.g, c.b, c.a, strength, 1.0]
         .None => [0.0, 0.0, 0.0, 0.0, strength, 0.0]
-    fn(node: Node) -> Node: node.shade(TINT, params=values)
+    fn(node: Node) -> Node: node.shade(TINT, params=values.clone())
 
 # ---------------------------------------------------------------- halos
 
 ## A soft halo under the source. Without `color`, the halo takes the
 ## source's own colors.
 pub fn glow(radius: f64, strength: f64 = 1.0, color: Color? = .None) -> Look:
-    fn(node: Node) -> Node: Node::group([node.look(blur(radius)).look(tint(color, strength)), node])
+    # The halo is a blurred copy under the source.
+    fn(node: Node) -> Node:
+        Node::group([node.clone().look(blur(radius)).look(tint(color, strength)), node])
 
 ## A soft shadow under the source, moved by `offset`.
 pub fn shadow(offset: Point, radius: f64, color: Color) -> Look:
     fn(node: Node) -> Node:
         Node::group(
-            [node.look(blur(radius)).look(tint(.Some(color))).translate(offset.x, offset.y), node],
+            [
+                node.clone()
+                    .look(blur(radius))
+                    .look(tint(.Some(color)))
+                    .translate(offset.x, offset.y),
+                node,
+            ],
         )
 
 # ---------------------------------------------------------------- light
@@ -344,7 +352,7 @@ fn kernel(p: vec2<f32>) -> vec4<f32> {
 ## The source kept where `shape` is bright (or, inverted, dark).
 pub fn luma_mask(shape: Node, invert: bool = false) -> Look:
     fn(node: Node) -> Node:
-        Node::shader(LUMA_MASK, [node, shape], params=[if invert: 1.0 else: 0.0])
+        Node::shader(LUMA_MASK, [node, shape.clone()], params=[if invert: 1.0 else: 0.0])
 
 # ---------------------------------------------------------------- finishing
 
@@ -379,7 +387,7 @@ pub fn film_finish(preset: FilmPreset, seed: u64) -> Look $ Frame:
         .CleanCinematic => (1.08, 0.95, 0.35, 0.03)
         .Analog => (1.15, 0.85, 0.55, 0.07)
     values := [contrast, saturation, vignette, grain, f64(seed % 1000), step]
-    fn(node: Node) -> Node: node.shade(NOISE + FILM, params=values)
+    fn(node: Node) -> Node: node.shade(NOISE + FILM, params=values.clone())
 
 # ---------------------------------------------------------------- recipes
 

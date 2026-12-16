@@ -44,7 +44,7 @@ Every project there is a working reference for the API.
 
 ## Get started
 
-You need [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.11 or later, `git` and `ffmpeg`,
+You need [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.12 or later, `git` and `ffmpeg`,
 and a GPU that wgpu supports (Metal, Vulkan or DX12). Releases carry the native renderer prebuilt
 for macOS (Apple silicon and Intel) and Linux (x86_64 and arm64), and hd downloads the one for your
 machine.
@@ -87,7 +87,7 @@ mkdir -p native/TRIPLE
 cp native/provider/target/release/libhd_motion.dylib native/TRIPLE/
 
 hd check && hd test     # the library
-(cd tests/smoke && hd run --release -- still title --at 1000 --out frame.png)   # a frame, through the renderer
+(cd smoke && hd run --release -- still title --at 1000 --out frame.png)   # a frame, through the renderer
 ```
 
 ## With an AI agent

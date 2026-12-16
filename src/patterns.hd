@@ -86,7 +86,7 @@ pub fn scatter(count: usize, width: f64, height: f64, gap: f64, seed: u64 = 1) -
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
         y := f64(state >> 11) / 9007199254740992.0 * height
         let near = false
-        for p in out:
+        for p in &out:
             if (p.x - x).hypot(p.y - y) < gap:
                 near = true
                 break
@@ -99,9 +99,9 @@ pub fn scatter(count: usize, width: f64, height: f64, gap: f64, seed: u64 = 1) -
 pub fn spread(points: &List[Point], origin: Point) -> List[f64]:
     distances := [for p in points => (p.x - origin.x).hypot(p.y - origin.y)]
     let far = 0.0
-    for d in distances:
-        if d > far:
-            far = d
+    for d in &distances:
+        if *d > far:
+            far = *d
     [for d in distances => if far > 0.0: d / far else: 0.0]
 
 tests:
@@ -110,7 +110,7 @@ tests:
 
     it("scatters the same points for the same seed, apart by the gap"):
         a := scatter(40, 800.0, 400.0, 30.0, seed=9)
-        assert_equal(a, scatter(40, 800.0, 400.0, 30.0, seed=9))
+        assert_equal(&a, &scatter(40, 800.0, 400.0, 30.0, seed=9))
         assert_equal(a.len(), 40)
         for i in 0..a.len():
             for j in (i + 1)..a.len():
@@ -121,8 +121,8 @@ tests:
         assert_equal(spread(&points, Point { x: 0.0, y: 0.0 }), [0.0, 0.5, 1.0])
 
     it("places items along a path's ends"):
-        line := polyline([Point { x: 0.0, y: 0.0 }, Point { x: 100.0, y: 0.0 }])
         placed := node(fn() -> void $ Build:
+            line := polyline([Point { x: 0.0, y: 0.0 }, Point { x: 100.0, y: 0.0 }])
             along(line, 3, fn(i: usize) -> void $ Build: add(Node.Empty), orient=false)
         )
         let .Group(children, _, _, _) = placed else:

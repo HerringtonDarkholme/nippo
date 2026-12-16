@@ -28,7 +28,7 @@ impl Sample:
     ## interpolation: cheap, and clean enough for one-shots.
     pub fn at_rate(&self, rate: f64) -> Sample:
         if rate == self.rate || self.len() == 0:
-            return Sample { rate, left: self.left, right: self.right }
+            return Sample { rate, left: self.left.clone(), right: self.right.clone() }
         step := self.rate / rate
         count := usize(f64(self.len()) / step)
         Sample {
@@ -54,8 +54,8 @@ impl Sample:
         g := if top > 0.0: peak / top else: 1.0
         Sample {
             rate: self.rate,
-            left: [for v in self.left => v * g],
-            right: [for v in self.right => v * g],
+            left: [for v in &self.left => *v * g],
+            right: [for v in &self.right => *v * g],
         }
 
 ## The value of `xs` at fractional index `at`, by cubic Hermite

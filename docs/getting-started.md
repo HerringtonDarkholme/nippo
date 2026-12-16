@@ -9,7 +9,7 @@ from nippo's source.
 
 | Tool | Why | Install |
 |---|---|---|
-| [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.11 or later | compiles and runs the project; downloads the renderer | `curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh \| sh`, then add the folder it prints to your `PATH` |
+| [hd](https://github.com/HerringtonDarkholme/hd-lang) 0.0.12 or later | compiles and runs the project; downloads the renderer | `curl -fsSL https://raw.githubusercontent.com/HerringtonDarkholme/hd-lang/main/install.sh \| sh`, then add the folder it prints to your `PATH` |
 | `ffmpeg` and `ffprobe` | encode the movie; read footage | `brew install ffmpeg`, or `apt install ffmpeg` |
 | `git` | `hd` fetches dependencies with it | `xcode-select --install`, or your package manager |
 | [Rust](https://rustup.rs), only off those platforms | builds the renderer where no release carries one | `curl https://sh.rustup.rs -sSf \| sh`; on Linux also `apt install libfontconfig1-dev pkg-config` |
@@ -123,7 +123,7 @@ fn build!() -> Result[List[Video], PrepareError] $ Preparing:
             clip.play(width=480.0).translate(560.0, 0.0)
             shape.draw(fn(id: string, n: Node) -> Node: n).translate(0.0, 320.0)
         )
-        .images([logo])                              # every image the scene draws
+        .images([logo.clone()])                      # every image the scene draws; the video keeps a copy
         .audio(music)
         .audio(clip.sound().gain_db(-6.0))           # each .audio(...) adds a track to the mix
     .Ok([video])

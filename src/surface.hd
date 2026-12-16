@@ -64,7 +64,8 @@ pub fn glass(
     )
     frosted := if frost > 0.0: seen.look(blur(frost)) else: seen
     panel := Node::path(shape, Paint.Solid(Color::white()))
-    soft := panel.look(blur(bevel / 2.0))
+    # The shader reads the panel and a blurred copy of it.
+    soft := panel.clone().look(blur(bevel / 2.0))
     shader(
         GLASS,
         [frosted, panel, soft],

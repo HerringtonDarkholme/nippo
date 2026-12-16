@@ -56,7 +56,7 @@ fn held(samples: &List[f32], gain_db: f64, ceiling: f64) -> List[f32]:
     top := 10.0 ** (ceiling / 20.0)
     n := samples.len()
     # The gain each sample needs on its own.
-    need := [for s in samples => (top / (f64(s) * g).abs().max(1e-9)).min(1.0)]
+    need := [for s in samples => (top / (f64(*s) * g).abs().max(1e-9)).min(1.0)]
     # The least of it over the lookahead, by a sliding minimum.
     window := usize(0.005 * RATE)
     let mut ahead: List[f64] = [for _ in 0..n => 1.0]
@@ -89,8 +89,8 @@ pub fn program!(video: &Video) -> Result[List[f32], string] $ Media:
     total := video.rate.at(video.rate.frames_in(video.duration)).seconds()
     length := usize(total * RATE)
     let mut out: List[f32] = [for _ in 0..length => 0.0f32]
-    for track in video.audio:
-        samples := mono!(&track)?
+    for track in &video.audio:
+        samples := mono!(track)?
         skip := usize((track.from.seconds() * RATE).round())
         delay := usize((track.start.seconds() * RATE).round())
         gain := 10.0 ** (track.gain_db / 20.0)
@@ -146,7 +146,7 @@ fn decoded!(bytes: &List[u8], name: string) -> Result[List[f32], string] $ Media
 ## Linear resampling to 48 kHz: enough for measuring loudness.
 fn resample(samples: &List[f32], rate: f64) -> List[f32]:
     if rate == RATE || samples.is_empty():
-        return *samples
+        return samples.clone()
     n := usize(f64(samples.len()) * RATE / rate)
     last := samples.len() - 1
     [for i in 0..n => sample_at(samples, f64(i) * rate / RATE, last)]
@@ -226,7 +226,7 @@ pub fn check_export!(
     if !video.audio.is_empty() && info[5] <= 0.0:
         out.push(problem("export sound", "a sound stream", "none", "the audio graph failed"))
     for (t, png) in references:
-        out.extend(compare!(handle, t, &png, usize(width), usize(height), alpha))
+        out.extend(compare!(handle, t, png, usize(width), usize(height), alpha))
     match video.loudness:
         .Some(target) if info[5] > 0.0 =>
             match decoded!(export, "the export"):

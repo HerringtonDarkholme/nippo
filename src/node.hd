@@ -13,6 +13,7 @@ use pkg.geom.{Affine, Outline, Point, Rect, Size, ellipse, rounded_rect}
 use pkg.layout.{Align, Flex, Insets, Justify}
 use pkg.style.{Color, MONO, Paint, SANS, StrokeStyle}
 use pkg.time.{Frame, Time, now}
+use std.mem.{replace, take}
 
 ## A name for matching and diagnostics, scoped by the component instance.
 @derive(Eq, Hash, Debug)
@@ -339,7 +340,20 @@ impl Node:
         tracking: f64 = 0.0,
         leading: f64 = 0.0,
     ) -> Node:
-        .Text(TextNode { content, size, weight, color, font, max_width, max_lines, align, tracking, leading })
+        .Text(
+            TextNode {
+                content,
+                size,
+                weight,
+                color,
+                font,
+                max_width,
+                max_lines,
+                align,
+                tracking,
+                leading,
+            },
+        )
 
     ## A number in `format`; `tabular` keeps every digit the same width.
     pub fn number(
@@ -394,7 +408,8 @@ pub type Drawing = $ Build + Frame
 pub trait Build:
     fn push(&mut self, node: Node) -> void
     fn count(&self) -> usize
-    fn rewrite(&mut self, at: usize, change: fn(Node) -> Node) -> void
+    ## Puts `node` at `at` and gives back the node it replaced.
+    fn replace(&mut self, at: usize, node: Node) -> Node
 
 struct Children:
     nodes: List[Node] = []
@@ -404,22 +419,22 @@ impl Build for Children:
         self.nodes.push(node)
     fn count(&self) -> usize:
         self.nodes.len()
-    fn rewrite(&mut self, at: usize, change: fn(Node) -> Node) -> void:
-        self.nodes[at] = change(self.nodes[at])
+    fn replace(&mut self, at: usize, node: Node) -> Node:
+        replace(&mut self.nodes[at], node)
 
 ## The nodes `body` draws, in order.
 pub fn collect[$ R](body: fn() -> void $ Build + R) -> List[Node] $ R:
     children := box(Children {})
     $.with(Build=children):
         body()
-    children.nodes
+    take(&mut children.nodes)
 
 ## What `body` draws, as a value: its one node, or a group of several.
 ## For code that takes nodes: a look's input, a transition's sides, a
 ## glass backdrop.
 pub fn node[$ R](body: fn() -> void $ Build + R) -> Node $ R:
-    nodes := collect(body)
-    if nodes.len() == 1: nodes[0] else: Node::group(nodes)
+    let mut nodes = collect(body)
+    if nodes.len() == 1: nodes.pop().unwrap() else: Node::group(nodes)
 
 ## Adds `node`, a value, to the block being written.
 pub fn add(node: Node) -> Child $ Build:
@@ -436,42 +451,47 @@ pub struct Child:
 impl Child:
     ## `change` applied to the node where it is.
     pub fn change(self, change: fn(Node) -> Node) -> Child $ Build:
-        $.use(Build).rewrite(self.at, change)
+        self.put(change(self.take()))
+    ## The node, moved out; `put` returns it changed.
+    fn take(self) -> Node $ Build:
+        $.use(Build).replace(self.at, .Empty)
+    fn put(self, node: Node) -> Child $ Build:
+        _ := $.use(Build).replace(self.at, node)
         self
     pub fn pad(self, amount: f64) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.pad(amount))
+        self.put(self.take().pad(amount))
     pub fn background(self, fill: Color, radius: f64 = 0.0) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.background(fill, radius=radius))
+        self.put(self.take().background(fill, radius=radius))
     pub fn center_in(self, width: f64, height: f64) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.center_in(width, height))
+        self.put(self.take().center_in(width, height))
     pub fn grow(self, factor: f64 = 1.0) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.grow(factor=factor))
+        self.put(self.take().grow(factor=factor))
     pub fn opacity(self, amount: f64) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.opacity(amount))
+        self.put(self.take().opacity(amount))
     pub fn transform(self, transform: Affine) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.transform(transform))
+        self.put(self.take().transform(transform))
     pub fn transform_centered(self, transform: Affine) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.transform_centered(transform))
+        self.put(self.take().transform_centered(transform))
     pub fn translate(self, x: f64, y: f64) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.translate(x, y))
+        self.put(self.take().translate(x, y))
     pub fn scale(self, s: f64, about: Point? = .None) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.scale(s, about=about))
+        self.put(self.take().scale(s, about=about))
     pub fn rotate(self, radians: f64, about: Point? = .None) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.rotate(radians, about=about))
+        self.put(self.take().rotate(radians, about=about))
     pub fn clip(self, width: f64, height: f64) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.clip(width, height))
+        self.put(self.take().clip(width, height))
     pub fn id(self, name: string) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.id(name))
+        self.put(self.take().id(name))
     pub fn shade(self, wgsl: string, params: List[f64] = [], reach: f64 = 0.0) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.shade(wgsl, params=params, reach=reach))
+        self.put(self.take().shade(wgsl, params=params, reach=reach))
     pub fn mask(self, shape: Node, invert: bool = false) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.mask(shape, invert=invert))
+        self.put(self.take().mask(shape, invert=invert))
     pub fn clip_path(self, outline: Outline) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.clip_path(outline))
+        self.put(self.take().clip_path(outline))
     pub fn blend(self, blend: Blend) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.blend(blend))
+        self.put(self.take().blend(blend))
     pub fn look(self, look: Look) -> Child $ Build:
-        self.change(look)
+        self.put(look(self.take()))
     pub fn reveal_words(
         self,
         start: Time,
@@ -480,7 +500,7 @@ impl Child:
         rise: f64 = 24.0,
     ) -> Child $ Build + Frame:
         treatment := TextTreatment.RevealWords(now(), start, stagger, fade, rise)
-        self.change(fn(n: Node) -> Node: n.treat_text(treatment))
+        self.put(self.take().treat_text(treatment))
     pub fn style_words(
         self,
         select: Select,
@@ -488,11 +508,9 @@ impl Child:
         color: Color? = .None,
         opacity: f64 = 1.0,
     ) -> Child $ Build:
-        self.change(
-            fn(n: Node) -> Node: n.style_words(select, scale=scale, color=color, opacity=opacity)
-        )
+        self.put(self.take().style_words(select, scale=scale, color=color, opacity=opacity))
     pub fn shift_words(self, select: Select, x: f64, y: f64) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.shift_words(select, x, y))
+        self.put(self.take().shift_words(select, x, y))
     pub fn focus_source(
         self,
         side: Side,
@@ -500,7 +518,7 @@ impl Child:
         amount: f64,
         dim: f64 = 0.35,
     ) -> Child $ Build:
-        self.change(fn(n: Node) -> Node: n.focus_source(side, text, amount, dim=dim))
+        self.put(self.take().focus_source(side, text, amount, dim=dim))
 
 pub fn rect(
     x: f64,
@@ -729,15 +747,17 @@ impl Node:
         focus := Focus { side, text, amount, dim }
         match self:
             .Code(code) => .Code(CodeNode { ...code, focus: [code.focus..., focus] })
-            .Pad(child, insets) => .Pad(box((*child).focus_source(side, text, amount, dim)), insets)
+            .Pad(child, insets) =>
+                .Pad(box((*child).clone().focus_source(side, text, amount, dim)), insets)
             .Grow(child, factor) =>
-                .Grow(box((*child).focus_source(side, text, amount, dim)), factor)
+                .Grow(box((*child).clone().focus_source(side, text, amount, dim)), factor)
             .Behind(child, backdrop) =>
-                .Behind(box((*child).focus_source(side, text, amount, dim)), backdrop)
-            .Named(child, id) => .Named(box((*child).focus_source(side, text, amount, dim)), id)
+                .Behind(box((*child).clone().focus_source(side, text, amount, dim)), backdrop)
+            .Named(child, id) =>
+                .Named(box((*child).clone().focus_source(side, text, amount, dim)), id)
             .Group(children, opacity, transform, centered) if children.len() == 1 =>
                 .Group(
-                    [children[0].focus_source(side, text, amount, dim)],
+                    [for c in children => c.focus_source(side, text, amount, dim)],
                     opacity,
                     transform,
                     centered,
@@ -753,14 +773,16 @@ impl Node:
     fn treat_text(self, treatment: TextTreatment) -> Node:
         match self:
             .Text(text) => .Text(TextNode { ...text, treatments: [text.treatments..., treatment] })
-            .Pad(child, insets) => .Pad(box((*child).treat_text(treatment)), insets)
-            .Grow(child, factor) => .Grow(box((*child).treat_text(treatment)), factor)
-            .Behind(child, backdrop) => .Behind(box((*child).treat_text(treatment)), backdrop)
-            .Named(child, id) => .Named(box((*child).treat_text(treatment)), id)
-            .Clipped(child, size) => .Clipped(box((*child).treat_text(treatment)), size)
-            .ClipPath(child, outline) => .ClipPath(box((*child).treat_text(treatment)), outline)
+            .Pad(child, insets) => .Pad(box((*child).clone().treat_text(treatment)), insets)
+            .Grow(child, factor) => .Grow(box((*child).clone().treat_text(treatment)), factor)
+            .Behind(child, backdrop) =>
+                .Behind(box((*child).clone().treat_text(treatment)), backdrop)
+            .Named(child, id) => .Named(box((*child).clone().treat_text(treatment)), id)
+            .Clipped(child, size) => .Clipped(box((*child).clone().treat_text(treatment)), size)
+            .ClipPath(child, outline) =>
+                .ClipPath(box((*child).clone().treat_text(treatment)), outline)
             .Group(children, opacity, transform, centered) if children.len() == 1 =>
-                .Group([children[0].treat_text(treatment)], opacity, transform, centered)
+                .Group([for c in children => c.treat_text(treatment)], opacity, transform, centered)
             .Shaded(_) =>
                 .Invalid(
                     "a word operation came after a shader, which turned the text into pixels",
@@ -785,7 +807,7 @@ impl Node:
 
     ## The node's words, when it is (or wraps) text: for selectors and checks.
     pub fn words(&self) -> List[string]:
-        match *self:
+        match self:
             .Text(text) => text.content.split_whitespace().collect()
             .Pad(child, _) => child.words()
             .Grow(child, _) => child.words()
@@ -816,7 +838,7 @@ tests:
                 .Named(child, _) =>
                     match *child:
                         .Pad(inner, _) =>
-                            match *inner:
+                            match &*inner:
                                 .Text(t) => assert_equal(t.treatments.len(), 1)
                                 _ => panic("expected text")
                         _ => panic("expected padding")

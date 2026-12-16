@@ -28,19 +28,19 @@ impl Table:
     pub fn rows(&self) -> usize:
         if self.columns.is_empty():
             return 0
-        match self.columns[0]:
+        match &self.columns[0]:
             .Text(_, values) => values.len()
             .Numbers(_, values) => values.len()
     ## The text column named `name`, or nothing.
-    pub fn texts(&self, name: string) -> List[string]?:
-        for c in self.columns:
+    pub fn texts(&self, name: string) -> (&List[string])?:
+        for c in &self.columns:
             match c:
                 .Text(n, values) if n == name => return .Some(values)
                 _ => pass
         .None
     ## The number column named `name`, or nothing.
-    pub fn numbers(&self, name: string) -> List[f64]?:
-        for c in self.columns:
+    pub fn numbers(&self, name: string) -> (&List[f64])?:
+        for c in &self.columns:
             match c:
                 .Numbers(n, values) if n == name => return .Some(values)
                 _ => pass
@@ -85,16 +85,16 @@ impl BarChart:
     ## The plot area is named `plot`, each bar `bar:KEY`, its value label `value:KEY` and its
     ## category label `label:KEY`, so checks can find them.
     pub fn draw(&self) -> Child $ Build:
-        categories := self.table.texts(self.category).unwrap_or([])
-        values := self.table.numbers(self.value).unwrap_or([])
-        keys := match self.table.texts(self.key):
-            .Some(k) => k
-            .None => categories
+        let no_texts: List[string] = []
+        let no_numbers: List[f64] = []
+        categories := self.table.texts(self.category).unwrap_or(&no_texts)
+        values := self.table.numbers(self.value).unwrap_or(&no_numbers)
+        keys := self.table.texts(self.key).unwrap_or(categories)
         n := if categories.len() < values.len(): categories.len() else: values.len()
         let high = self.high
         if high <= self.low:
             for v in values:
-                high = high.max(v)
+                high = high.max(*v)
             if high <= self.low:
                 high = self.low + 1.0
         # The plot area, inside room for labels and titles.
@@ -222,7 +222,7 @@ tests:
             [Column::text("day", ["Mon", "Tue"]), Column::numbers("jobs", [1.0, 2.0])],
         )
         assert_equal(t.rows(), 2)
-        assert_equal(t.numbers("jobs"), .Some([1.0, 2.0]))
+        assert_equal(t.numbers("jobs"), .Some(&[1.0, 2.0]))
         assert_equal(t.texts("jobs"), .None)
 
     it("picks round tick steps"):

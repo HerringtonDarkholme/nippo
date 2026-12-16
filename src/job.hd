@@ -57,7 +57,7 @@ pub fn identity(video: &Video, segment: &Segment, settings: string) -> string $ 
             .Ok(program) => debug(program)
             .Err(error) => "unresolved: $error"
         seen.push(drawn)
-    sha256(seen.join("\n").to_utf8()).to_hex().slice(0, 32)
+    sha256(&seen.join("\n").to_utf8()).to_hex().slice(0, 32)
 
 ## Whether `segment`'s file is there and was made from `wanted`.
 pub fn finished!(
@@ -83,30 +83,34 @@ pub fn choose_workers(measured: &Map[usize, f64], pending: usize) -> usize:
     if pending < 2:
         return 1
     for n in [2, 1]:
-        if !measured.contains_key(n):
+        if !measured.contains_key(&n):
             return n
     let best = 1
     let rate = 0.0
     for (n, r) in measured.iter():
-        if r > rate:
-            best = n
-            rate = r
+        if *r > rate:
+            best = *n
+            rate = *r
     best
 
 ## The concat list for every segment, in order, by file name.
 pub fn concat_list(segments: &List[Segment], extension: string) -> string:
-    [for s in segments => "file '${part_name(&s, extension)}'\n"].join("")
+    [for s in segments => "file '${part_name(s, extension)}'\n"].join("")
 
 ## Splits `items` into `count` contiguous runs, as even as they go.
 pub fn split[T](items: List[T], count: usize) -> List[List[T]]:
     n := if count == 0: 1 else: count
+    total := items.len()
+    # Run k is items[total * k / n, total * (k + 1) / n); cut from the back.
+    let mut rest = items
     let mut out: List[List[T]] = []
-    let start = 0
-    for k in 0..n:
-        end := items.len() * (k + 1) / n
-        if end > start:
-            out.push(items.slice(start, end))
-        start = end
+    let k = n
+    while k > 0:
+        k -= 1
+        start := total * k / n
+        if rest.len() > start:
+            out.push(rest.split_off(start))
+    out.reverse()
     out
 
 tests:

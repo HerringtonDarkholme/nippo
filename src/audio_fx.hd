@@ -88,12 +88,12 @@ pub fn reverb(
     let mut lengths: List[usize] = []
     let mut offsets: List[usize] = []
     let total = 0
-    for ms in LINES:
-        n := max(usize(ms * size * rate / 1000.0), 8)
+    for ms in &LINES:
+        n := max(usize(*ms * size * rate / 1000.0), 8)
         offsets.push(total)
         lengths.push(n)
         total += n
-    gains := [for n in lengths => 10.0 ** (-3.0 * f64(n) / (decay * rate))]
+    gains := [for n in &lengths => 10.0 ** (-3.0 * f64(*n) / (decay * rate))]
     let mut lines: List[f64] = [for _ in 0..total => 0.0]
     let mut pos: List[usize] = [for _ in 0..8 => 0]
     let mut low: List[f64] = [for _ in 0..8 => 0.0]

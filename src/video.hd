@@ -165,7 +165,7 @@ impl Video:
     ## Its images by name with their sizes, for layout without a GPU.
     pub fn pictures(&self) -> Map[string, Picture]:
         let mut out: Map[string, Picture] = {}
-        for still in self.images:
+        for still in &self.images:
             _ := out.insert(
                 still.name,
                 Picture { id: 0, size: Size { width: still.width, height: still.height } },

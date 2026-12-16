@@ -5,7 +5,7 @@
 use pkg.geom.Rect
 use pkg.native.Shaper
 use pkg.display.Program
-use pkg.resolve.{Inspection, Placed, Resolver}
+use pkg.resolve.{Inspection, Placed, Resolver, Shown}
 use pkg.time.Time
 use pkg.video.{Check, Video}
 use pkg.wav.decode as decode_wav
@@ -95,11 +95,11 @@ pub fn verify(video: &Video) -> (List[Finding], Coverage) $ Shaper:
     times := key_times(video)
     let mut resolver = Resolver::with_pictures(video.pictures())
     let mut seen: List[Inspection] = []
-    for t in times:
-        match inspect(&mut resolver, video, t):
+    for t in &times:
+        match inspect(&mut resolver, video, *t):
             .Ok(found) => seen.push(found)
             .Err(_) => pass
-    for check in video.checks:
+    for check in &video.checks:
         findings.extend(run(check, video, &seen))
     (findings, Coverage { times })
 
@@ -127,13 +127,13 @@ fn inspect(resolver: &mut Resolver, video: &Video, t: Time) -> Result[Inspection
         .Ok(found) => .Ok(found)
         .Err(error) => .Err("$error")
 
-fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ Shaper:
+fn run(check: &Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ Shaper:
     let mut out: List[Finding] = []
     canvas := Rect { width: video.target.width, height: video.target.height }
     match check:
         .NoMissingGlyphs =>
             for s in seen:
-                for missing in s.missing_glyphs:
+                for missing in &s.missing_glyphs:
                     out.push(
                         Finding {
                             severity: .Error,
@@ -145,18 +145,18 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ 
                         },
                     )
                     break
-        .TextInsideCanvas => out.extend(texts_inside(seen, canvas, "text inside canvas"))
+        .TextInsideCanvas =>
+            out.extend(texts_inside(seen, canvas, "text inside canvas", fn(_s, _t): true))
         .TextInsideSafeArea =>
             # Mid-transition, text moves out of frame by design; legibility
             # is judged on settled samples.
             spans := video.picture.transition_spans()
-            settled := [for s in seen if !spans.iter()
-                .any(fn(span): s.time > span.start && s.time < span.end) =>
-            s]
-            out.extend(texts_inside(&settled, video.target.safe(), "text inside safe area"))
+            settled := fn(s: &Inspection, _t: &Shown) -> bool:
+                !spans.any(fn(span): s.time > span.start && s.time < span.end)
+            out.extend(texts_inside(seen, video.target.safe(), "text inside safe area", settled))
         .NoOverlap(a, b) =>
             for s in seen:
-                match (s.named.get(a), s.named.get(b)):
+                match (s.named.get(&a), s.named.get(&b)):
                     (.Some(x), .Some(y)) if overlap(x.paint, y.paint) =>
                         out.push(
                             Finding {
@@ -174,10 +174,10 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ 
         .StableLayout(id) =>
             let first: Placed? = .None
             for s in seen:
-                match s.named.get(id):
+                match s.named.get(&id):
                     .Some(p) =>
                         match first:
-                            .None => first = .Some(p)
+                            .None => first = .Some(*p)
                             .Some(f) if !same_size(f.layout, p.layout) =>
                                 out.push(
                                     Finding {
@@ -197,7 +197,7 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ 
             for s in seen:
                 let mut names: List[string] = []
                 let mut boxes: List[Rect] = []
-                for (name, p) in s.named:
+                for (name, p) in &s.named:
                     if is_label(*name, id):
                         names.push(*name)
                         boxes.push(p.paint)
@@ -223,10 +223,10 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ 
                     .None => pass
         .ChartDomainContainsData(id) =>
             for s in seen:
-                let .Some(plot) = s.named.get("$id/plot") else:
+                let .Some(plot) = s.named.get(&"$id/plot") else:
                     continue
                 let outside: string? = .None
-                for (name, p) in s.named:
+                for (name, p) in &s.named:
                     if (
                         outside.is_none()
                         && name.starts_with("$id/bar:")
@@ -249,11 +249,10 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ 
                         break
                     .None => pass
         .CaptionsInsideSafeArea =>
-            captions := [for s in seen => Inspection {
-                ...s,
-                texts: [for t in s.texts if t.path.starts_with("captions") => t],
-            }]
-            out.extend(texts_inside(&captions, video.target.safe(), "captions inside safe area"))
+            captions := fn(_s: &Inspection, t: &Shown) -> bool: t.path.starts_with("captions")
+            out.extend(
+                texts_inside(seen, video.target.safe(), "captions inside safe area", captions),
+            )
         .CaptionsCoverSpeech =>
             for s in seen:
                 if !speaking(video, s.time):
@@ -271,7 +270,7 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ 
                     )
                     break
         .NoSilentAssetFailures =>
-            for track in video.audio:
+            for track in &video.audio:
                 let broken: string? = if track.bytes.is_empty():
                     .Some("it has no bytes")
                 else if (
@@ -332,9 +331,9 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ 
                     Finding {
                         severity: .Warning,
                         check: "unique morph matches",
-                        id: plan.before_token(i),
+                        id: plan.before_token(*i),
                         time: .None,
-                        expected: "one best match for \"${plan.before_token(i)}\"",
+                        expected: "one best match for \"${plan.before_token(*i)}\"",
                         actual: "several equally good; the nearest was used",
                         fix: "check the morph looks right, or rename one of the repeated tokens",
                     },
@@ -345,7 +344,7 @@ fn run(check: Check, video: &Video, seen: &List[Inspection]) -> List[Finding] $ 
 fn programs(video: &Video, times: &List[Time]) -> List[Program?] $ Shaper:
     let mut resolver = Resolver::with_pictures(video.pictures())
     [for t in times => match resolver.resolve(
-        &video.picture.sample(t, .Some(video.rate), video.rate.frames_in(t)),
+        &video.picture.sample(*t, .Some(video.rate), video.rate.frames_in(*t)),
         video.background,
     ):
         .Ok(p) => .Some(p)
@@ -353,7 +352,7 @@ fn programs(video: &Video, times: &List[Time]) -> List[Program?] $ Shaper:
 
 ## Whether any WAV track is loud around `t`: speech, for caption checks.
 fn speaking(video: &Video, t: Time) -> bool:
-    for track in video.audio:
+    for track in &video.audio:
         let .Ok(pcm) = decode_wav(&track.bytes) else:
             continue
         local := (t - track.start).seconds()
@@ -375,13 +374,18 @@ fn speaking(video: &Video, t: Time) -> bool:
             return true
     false
 
-## Each text box outside `area`, once per text.
-fn texts_inside(seen: &List[Inspection], area: Rect, name: string) -> List[Finding]:
+## Each text box outside `area`, once per text, among the texts `counts` keeps.
+fn texts_inside(
+    seen: &List[Inspection],
+    area: Rect,
+    name: string,
+    counts: fn(&Inspection, &Shown) -> bool,
+) -> List[Finding]:
     let mut out: List[Finding] = []
     let mut reported: List[string] = []
     for s in seen:
-        for text in s.texts:
-            if inside(text.paint, area) || reported.contains(&text.content):
+        for text in &s.texts:
+            if !counts(s, text) || inside(text.paint, area) || reported.contains(&text.content):
                 continue
             reported.push(text.content)
             out.push(

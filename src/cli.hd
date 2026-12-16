@@ -113,14 +113,15 @@ pub fn command_line!(projects: List[Project]) -> ExitCode $ Commands:
         match register_fonts!(&project.fonts):
             .Ok(_) => (project.build)!()
             .Err(error) => .Err(error)
-    videos := match built:
+    let mut videos = match built:
         .Ok(videos) => videos
         .Err(error) =>
             eprintln("nippo: preparing ${project.name}: $error")
             return ExitCode(1)
-    let .Some(video) = videos.get(options.variant) else:
+    if options.variant >= videos.len():
         eprintln("nippo: ${project.name} has ${videos.len()} videos")
         return ExitCode(2)
+    video := videos.swap_remove(options.variant)
     if video.fonts != project.fonts:
         registered := $.with(AssetRead=box(FsAssets { root: "." })):
             register_fonts!(&video.fonts)
@@ -132,8 +133,8 @@ pub fn command_line!(projects: List[Project]) -> ExitCode $ Commands:
     perform!(options, if options.draft: video.effect_scale(0.5) else: video)
 
 ## The project called `name`.
-fn find(projects: &List[Project], name: string) -> Project?:
-    projects.find(fn(p): p.name == name)
+fn find(projects: &List[Project], name: string) -> (&Project)?:
+    projects.find_ref(fn(p): p.name == name)
 
 fn perform!(
     options: Options,
@@ -156,7 +157,7 @@ fn perform!(
                 print_finding(&finding)
             ExitCode(if errors == 0: 0 else: 1)
         "render" =>
-            match render!(video, out, profile, progress=options.progress):
+            match render!(&video, out, profile, progress=options.progress):
                 .Ok(report) =>
                     print_report(&report)
                     ExitCode(0)
@@ -171,7 +172,7 @@ fn perform!(
                     ExitCode(1)
         "profile" =>
             match profile_render!(
-                video,
+                &video,
                 out,
                 profile,
                 ms(options.at),
@@ -188,7 +189,7 @@ fn perform!(
                         gpu: 0.0,
                         encode: 0.0,
                     }
-                    for s in slices:
+                    for s in &slices:
                         all = Slice {
                             first: if all.last == 0: s.first else: all.first,
                             last: s.last,
@@ -198,10 +199,11 @@ fn perform!(
                             encode: all.encode + s.encode,
                         }
                     let mut lines = slices
-                    if slices.len() > 1:
+                    count := lines.len()
+                    if count > 1:
                         lines.push(all)
                     for (k, s) in lines.iter().enumerate():
-                        if k == slices.len():
+                        if k == count:
                             println("  whole")
                         n := f64(s.last - s.first)
                         cpu := s.native - s.gpu - s.encode
@@ -213,16 +215,16 @@ fn perform!(
                     eprintln("nippo: $error")
                     ExitCode(1)
         "segment" =>
-            match worker!(&options, video, out, profile, extension):
+            match worker!(&options, &video, out, profile, extension):
                 .Ok(_) => ExitCode(0)
                 .Err(reason) =>
                     eprintln("nippo: $reason")
                     ExitCode(1)
         "deliver" =>
-            match deliver!(video, out, profile):
+            match deliver!(&video, out, profile):
                 .Ok(findings) =>
-                    for finding in findings:
-                        print_finding(&finding)
+                    for finding in &findings:
+                        print_finding(finding)
                     if findings.is_empty():
                         println("  delivered: frames, size, rate, length and sound check out")
                     ExitCode(if findings.is_empty(): 0 else: 1)
@@ -230,7 +232,7 @@ fn perform!(
                     eprintln("nippo: $error")
                     ExitCode(1)
         "still" =>
-            match still!(video, ms(options.at), out):
+            match still!(&video, ms(options.at), out):
                 .Ok(_) => ExitCode(0)
                 .Err(error) =>
                     eprintln("nippo: $error")
@@ -297,7 +299,7 @@ fn print_finding(finding: &Finding) -> void $ Console:
 ## compared with the export decoded as a player decodes it, the
 ## container's facts, and the sound's loudness against the target.
 fn deliver!(
-    video: Video,
+    video: &Video,
     out: string,
     profile: ExportProfile,
 ) -> Result[
@@ -325,7 +327,7 @@ fn deliver!(
         .Ok(b) => b
         .Err(error) => return .Err("$error")
     alpha := profile == .ProRes4444 || profile == .Vp9Alpha
-    .Ok(check_export!(&video, &export, &references, alpha))
+    .Ok(check_export!(video, &export, &references, alpha))
 
 # ---------------------------------------------------------------- jobs
 
@@ -340,7 +342,7 @@ fn job_segments(options: &Options, video: &Video) -> List[Segment]:
 ## joins them and mixes the sound once.
 fn job!(
     options: &Options,
-    video: Video,
+    owned: Video,
     out: string,
     profile: ExportProfile,
     extension: string,
@@ -349,18 +351,20 @@ fn job!(
     string,
 ] $ Console + FsRead + FsWrite + Process + Shaper + Gpu + Media + Output + Clock:
     started := monotonic()
+    # Shared, so the workers below can all read it.
+    video := box(owned)
     dir := parts(out)
     match create_dir_all!(Path(dir)):
         .Ok(_) => pass
         .Err(error) => return .Err("$error")
-    segments := job_segments(options, &video)
-    wanted := settings(options, &video)
+    segments := job_segments(options, video)
+    wanted := settings(options, video)
     # Identities come from this process only: programs name fonts by the
     # order a process registered them, so another process hashes others.
-    ids := [for s in segments => identity(&video, &s, wanted)]
+    ids := [for s in &segments => identity(video, s, wanted)]
     let mut pending: List[usize] = []
-    for s in segments:
-        if options.fresh || !finished!(dir, &s, extension, ids[s.index]):
+    for s in &segments:
+        if options.fresh || !finished!(dir, s, extension, ids[s.index]):
             pending.push(s.index)
     println(
         "${segments.len()} segments of ${options.segment_seconds} s; ${segments.len() - pending.len()} already rendered",
@@ -373,44 +377,38 @@ fn job!(
             options.workers
         else:
             choose_workers(&measured, pending.len())
-        groups := split(pending, if workers < pending.len(): workers else: pending.len())
-        println("rendering ${pending.len()} segments on ${groups.len()} process(es)")
+        rendered := [for i in &pending => segments[*i].last - segments[*i].first].sum()
+        count := pending.len()
+        groups := split(pending, if workers < count: workers else: count)
+        println("rendering $count segments on ${groups.len()} process(es)")
         given := *options
         # Workers start first; this process renders the last group itself.
-        items := [for (k, g) in groups.iter().enumerate() => (k, g)]
         last := groups.len() - 1
+        width := groups.len()
+        let mut items: List[(bool, List[usize], List[string])] = []
+        for (k, group) in groups.into_iter().enumerate():
+            names := [for i in &group => ids[*i]]
+            items.push((k == last, group, names))
         began := monotonic()
-        results := map_join!(
-            items,
-            groups.len(),
-            fn(item):
-                run_group(
-                    given,
-                    item._0 == last,
-                    item._1,
-                    [for i in item._1 => ids[i]],
-                    video,
-                    dir,
-                    extension,
-                    profile,
-                )
+        results := map_join!(items, width, fn(item):
+            let (here, group, names) = item
+            run_group(given, here, group, names, video, dir, extension, profile)
         )
         for result in results:
             match result:
                 .Ok(_) => pass
                 .Err(reason) => return .Err(reason)
-        rendered := [for i in pending => segments[i].last - segments[i].first].sum()
         took := f64(elapsed(began).as_milliseconds()) / 1000.0
-        if took > 0.0 && pending.len() >= 2:
-            _ := write_profile!(dir, measured, groups.len(), f64(rendered) / took)
-    for s in segments:
-        if !finished!(dir, &s, extension, ids[s.index]):
+        if took > 0.0 && count >= 2:
+            _ := write_profile!(dir, measured, width, f64(rendered) / took)
+    for s in &segments:
+        if !finished!(dir, s, extension, ids[s.index]):
             return .Err("segment ${s.index} is missing after rendering; run the job again")
     list := "$dir/list.txt"
     match write_text!(Path(list), concat_list(&segments, extension)):
         .Ok(_) => pass
         .Err(error) => return .Err("$error")
-    level := match assemble!(&video, list, out, profile):
+    level := match assemble!(video, list, out, profile):
         .Ok(l) => l
         .Err(error) => return .Err("$error")
     match level:
@@ -438,7 +436,7 @@ fn render_segment!(
 ) -> Result[Report, string] $ FsWrite + Shaper + Gpu + Media + Output + Clock:
     name := part_name(segment, extension)
     partial := "$dir/$name.partial"
-    report := match frames!(*video, segment.first, segment.last, partial, profile):
+    report := match frames!(video, segment.first, segment.last, partial, profile):
         .Ok(r) => r
         .Err(error) => return .Err("segment ${segment.index}: $error")
     match rename!(Path(partial), Path("$dir/$name")):
@@ -454,16 +452,16 @@ fn run_group!(
     here: bool,
     group: List[usize],
     group_ids: List[string],
-    video: Video,
+    video: *Video,
     dir: string,
     extension: string,
     profile: ExportProfile,
 ) -> Result[void, string] $ Process + FsWrite + Shaper + Gpu + Media + Output + Clock:
     if !here:
         return spawn!(options, group, group_ids)
-    segments := job_segments(&options, &video)
+    segments := job_segments(&options, video)
     for (k, index) in group.iter().enumerate():
-        _ := render_segment!(&video, &segments[index], dir, extension, profile, group_ids[k])?
+        _ := render_segment!(video, &segments[*index], dir, extension, profile, group_ids[k])?
     .Ok(())
 
 ## A job's measurements: frames a second by process count, one
@@ -534,12 +532,12 @@ fn spawn!(
 ## A job's worker: renders the segments it was given.
 fn worker!(
     options: &Options,
-    video: Video,
+    video: &Video,
     out: string,
     profile: ExportProfile,
     extension: string,
 ) -> Result[void, string] $ FsWrite + Shaper + Gpu + Media + Output + Clock:
-    segments := job_segments(options, &video)
+    segments := job_segments(options, video)
     ids := [for id in options.identities.split(",") => id]
     for (k, part) in options.segments.split(",").enumerate():
         index := match part.trim().parse::[usize]():
@@ -547,5 +545,5 @@ fn worker!(
             .Err(_) => return .Err("no segment \"$part\"")
         if index >= segments.len() || k >= ids.len():
             return .Err("no segment $index, or no identity for it")
-        _ := render_segment!(&video, &segments[index], parts(out), extension, profile, ids[k])?
+        _ := render_segment!(video, &segments[index], parts(out), extension, profile, ids[k])?
     .Ok(())

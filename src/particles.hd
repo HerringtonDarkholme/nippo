@@ -47,20 +47,20 @@ impl ParticleAssembly:
         u := smooth((t / span).min(1.0))
         # The last 200 ms hand over to the exact source.
         handoff := ((t - (span - 0.2)) / 0.2).max(0.0).min(1.0)
-        centers := [for p in self.points => Point {
+        centers := [for p in &self.points => Point {
             x: p.start.x + (p.target.x - p.start.x) * u,
             y: p.start.y + (p.target.y - p.start.y) * u,
         }]
         motes := dots_node(
             centers,
-            [for _ in self.points => radius],
-            [for _ in self.points => color],
+            [for _ in &self.points => radius],
+            [for _ in &self.points => color],
         )
         if handoff <= 0.0:
             return add(motes)
         if handoff >= 1.0:
-            return add(self.source)
-        drawn := Node::group([motes.opacity(1.0 - handoff), self.source.opacity(handoff)])
+            return add(self.source.clone())
+        drawn := Node::group([motes.opacity(1.0 - handoff), self.source.clone().opacity(handoff)])
         add(drawn)
 
 ## Samples `count` points from `source`'s fill. The source is a node already
@@ -76,7 +76,7 @@ pub fn prepare_particle_assembly!(
         .Ok(s) => s
         .Err(error) => return .Err(.Invalid("the assembly's source: $error"))
     let area: Rect? = .None
-    for shape in shapes:
+    for shape in &shapes:
         b := shape.bounds()
         area = match area:
             .Some(a) => .Some(a.union(b))
@@ -201,12 +201,12 @@ pub fn hash(seed: u64, index: u64, salt: u64) -> f64:
 
 ## Draws `points`, each placed by `position`, in one batch.
 pub fn particles(
-    points: List[ParticlePoint],
+    points: &List[ParticlePoint],
     position: fn(ParticlePoint) -> Point $ Frame,
     radius: f64,
     color: Color,
 ) -> Child $ Build + Frame:
-    centers := [for p in points => position(p)]
+    centers := [for p in points => position(*p)]
     dots(centers, [for _ in points => radius], [for _ in points => color])
 
 @derive(Eq, Debug)

@@ -34,10 +34,10 @@ impl TextMorph:
     pub fn sample(&self, progress: f64) -> Child $ Build:
         u := progress.max(0.0).min(1.0)
         if u <= 0.0:
-            return add(self.before)
+            return add(self.before.clone())
         if u >= 1.0:
-            return add(self.after)
-        let leaving = self.before
+            return add(self.after.clone())
+        let leaving = self.before.clone()
         for (i, pair) in self.pairs.iter().enumerate():
             match pair:
                 .Some(_) =>
@@ -47,11 +47,11 @@ impl TextMorph:
                         self.moves[i].y * u,
                     )
                 .None => leaving = leaving.style_words(.Index(i), opacity=1.0 - fade(u * 2.0))
-        let arriving = self.after
+        let arriving = self.after.clone()
         for (j, taken) in self.taken.iter().enumerate():
             arriving = arriving.style_words(
                 .Index(j),
-                opacity=if taken: 0.0 else: fade(u * 2.0 - 1.0)
+                opacity=if *taken: 0.0 else: fade(u * 2.0 - 1.0)
             )
         drawn := Node::group([leaving, arriving])
         add(drawn)
@@ -59,7 +59,7 @@ impl TextMorph:
     ## How many words of the first text found a partner.
     pub fn matched(&self) -> usize:
         let n = 0
-        for pair in self.pairs:
+        for pair in &self.pairs:
             if pair.is_some():
                 n += 1
         n
@@ -73,12 +73,12 @@ fn fade(u: f64) -> f64:
 ## Lays both texts out and matches their words. Each must be a `text(...)`
 ## node; place the morph's result where the texts belong.
 pub fn prepare_text_morph!(before: Node, after: Node) -> Result[TextMorph, PrepareError] $ Shaper:
-    let .Text(from) = before else:
+    let .Text(from) = &before else:
         return .Err(.Invalid("a text morph starts from a text(...) node"))
-    let .Text(to) = after else:
+    let .Text(to) = &after else:
         return .Err(.Invalid("a text morph ends at a text(...) node"))
     let mut resolver = Resolver::new()
-    let (from_box, to_box) = match (resolver.text_box(&from), resolver.text_box(&to)):
+    let (from_box, to_box) = match (resolver.text_box(from), resolver.text_box(to)):
         (.Ok(x), .Ok(y)) => (x, y)
         _ => return .Err(.Invalid("couldn't lay out the morph's texts"))
     wide := from_box.width.max(to_box.width)
@@ -88,17 +88,17 @@ pub fn prepare_text_morph!(before: Node, after: Node) -> Result[TextMorph, Prepa
         .End => 1.0
     from_left := (wide - from_box.width) * share
     to_left := (wide - to_box.width) * share
-    start := match resolver.word_origins(&from):
+    start := match resolver.word_origins(from):
         .Ok(p) => p
         .Err(error) => return .Err(.Invalid("laying out \"${from.content}\": $error"))
-    end := match resolver.word_origins(&to):
+    end := match resolver.word_origins(to):
         .Ok(p) => p
         .Err(error) => return .Err(.Invalid("laying out \"${to.content}\": $error"))
     a := words(from.content)
     b := words(to.content)
     pairs := match_words(&a, &b)
-    let mut taken: List[bool] = [for _ in b => false]
-    let mut moves: List[Point] = [for _ in a => Point { x: 0.0, y: 0.0 }]
+    let mut taken: List[bool] = [for _ in &b => false]
+    let mut moves: List[Point] = [for _ in &a => Point { x: 0.0, y: 0.0 }]
     for (i, pair) in pairs.iter().enumerate():
         match pair:
             .Some(j) =>

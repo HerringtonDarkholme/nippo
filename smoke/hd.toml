@@ -17,4 +17,4 @@ Http = false
 "dep.nippo.native.Output" = true
 
 [dependencies]
-nippo = { path = "../.." }
+nippo = { path = ".." }

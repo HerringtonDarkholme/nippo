@@ -317,11 +317,11 @@ pub struct RampPoint:
 
 impl TimeMap:
     pub fn source(&self, destination: Time) -> Time:
-        match *self:
+        match self:
             .Identity => destination
             .Offset(from) => from + destination
             .Speed(factor) => destination * factor
-            .Ramp(points) => ramp(&points, destination)
+            .Ramp(points) => ramp(points, destination)
             .Reverse(from) => from - destination
             .Freeze(at) => at
             .Loop(period) =>

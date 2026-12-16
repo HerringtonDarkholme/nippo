@@ -18,21 +18,19 @@ impl Pcm:
         f64(self.data.len()) / f64(frame) / f64(self.rate)
 
     ## The same samples, then `seconds` of silence.
-    pub fn then_silence(self, seconds: f64) -> Pcm:
+    pub fn then_silence(mut self, seconds: f64) -> Pcm:
         frames := usize(seconds * f64(self.rate))
-        let mut data = self.data
-        data.extend([for _ in 0..(frames * usize(self.channels) * 2) => 0u8])
-        Pcm { ...self, data }
+        self.data.resize(self.data.len() + frames * usize(self.channels) * 2, 0u8)
+        self
 
     ## The same samples, then `other`'s, which must share the format.
-    pub fn then(self, other: &Pcm) -> Result[Pcm, string]:
+    pub fn then(mut self, other: &Pcm) -> Result[Pcm, string]:
         if other.rate != self.rate || other.channels != self.channels:
             return .Err(
                 "audio formats differ: ${self.rate} Hz × ${self.channels} and ${other.rate} Hz × ${other.channels}",
             )
-        let mut data = self.data
-        data.extend(other.data)
-        .Ok(Pcm { ...self, data })
+        self.data.extend(other.data.clone())
+        .Ok(self)
 
     ## Where sound louder than `threshold` (0 to 1) starts and stops, in
     ## seconds; the whole length when it never does.
@@ -67,7 +65,7 @@ impl Pcm:
         put16(&mut out, 16)
         out.extend("data".to_utf8())
         put32(&mut out, u32(self.data.len()))
-        out.extend(self.data)
+        out.extend(self.data.clone())
         out
 
 ## Reads a WAV file of 16-bit PCM, skipping chunks it doesn't need.
@@ -122,7 +120,7 @@ tests:
     it("round-trips samples and joins them with silence"):
         a := Pcm { rate: 100, channels: 1, data: [1, 0, 0, 128] }
         back := decode(&a.encode())
-        assert_equal(back, .Ok(a))
+        assert_equal(back, .Ok(a.clone()))
         longer := a.then_silence(0.1)
         assert_equal(longer.data.len(), 4 + 20)
         assert_equal(longer.seconds(), 0.12)
@@ -130,5 +128,5 @@ tests:
     it("finds where sound starts and stops"):
         quiet := [for _ in 0..20 => 0u8]
         loud := [0u8, 64, 0, 64]
-        pcm := Pcm { rate: 10, channels: 1, data: [quiet..., loud..., quiet...] }
+        pcm := Pcm { rate: 10, channels: 1, data: [quiet.clone()..., loud..., quiet...] }
         assert_equal(pcm.voiced(0.1), (1.0, 1.2))

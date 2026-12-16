@@ -93,9 +93,9 @@ impl CodeMorphPlan:
     pub fn node_at(&self, progress: f64) -> Node:
         p := if progress < 0.0: 0.0 else if progress > 1.0: 1.0 else: progress
         let mut tokens: List[CodeToken] = []
-        let mut kept_from: List[bool] = [for _ in self.from => false]
-        let mut kept_to: List[bool] = [for _ in self.to => false]
-        for (i, j) in self.matches:
+        let mut kept_from: List[bool] = [for _ in &self.from => false]
+        let mut kept_to: List[bool] = [for _ in &self.to => false]
+        for (i, j) in &self.matches:
             kept_from[i] = true
             kept_to[j] = true
         # Leaving tokens first, so arriving and moving ones draw over them.
@@ -108,7 +108,7 @@ impl CodeMorphPlan:
                 .Slide => -0.6 * p
                 .Fade => 0.0
             tokens.push(a.token(.Before, out, Point { x: a.column, y: a.line + lift }, a.color))
-        for (i, j) in self.matches:
+        for (i, j) in &self.matches:
             a := self.from[i]
             b := self.to[j]
             side := if p < 0.5: Side.Before else: Side.After
@@ -152,8 +152,8 @@ impl CodeMorphPlan:
 
     ## Tokens matched by a tie broken by position, for
     ## `Check::unique_morph_matches`: before-token indices.
-    pub fn ambiguous(&self) -> List[usize]:
-        self.ties
+    pub fn ambiguous(&self) -> &List[usize]:
+        &self.ties
 
     ## Whether the ends are exactly the two sources: every token of each
     ## side, in its place, at full opacity.
@@ -270,7 +270,11 @@ enum Kind:
 
 ## Splits `source` into tokens with grid places. Spaces and newlines only
 ## move the place; a tab is four columns.
-fn lex(source: string, language: string, palette: CodePalette = CodePalette::night()) -> List[Lexeme]:
+fn lex(
+    source: string,
+    language: string,
+    palette: CodePalette = CodePalette::night(),
+) -> List[Lexeme]:
     chars := [for (at, c) in source.char_indices() => (at, c)]
     let mut out: List[Lexeme] = []
     let i = 0
@@ -335,7 +339,9 @@ fn lex(source: string, language: string, palette: CodePalette = CodePalette::nig
                 .Type
             else:
                 .Word
-        out.push(Lexeme { text, kind, column, line, start: at, end, color: color_of(kind, &palette) })
+        out.push(
+            Lexeme { text, kind, column, line, start: at, end, color: color_of(kind, &palette) },
+        )
         column += f64(j - i)
         i = j
     out
@@ -516,7 +522,7 @@ tests:
     it("reads tokens with grid places and kinds"):
         tokens := lex("fn total(items):\n    sum += 1", "hd")
         assert_equal(
-            [for t in tokens => t.text],
+            [for t in &tokens => t.text],
             ["fn", "total", "(", "items", ")", ":", "sum", "+=", "1"],
         )
         assert_equal(tokens[0].kind, Kind.Keyword)

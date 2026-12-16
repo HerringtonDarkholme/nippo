@@ -37,7 +37,7 @@ impl Typesetter for RetainedMath:
 
 ## The file name a formula is retained under.
 pub fn math_key(source: string) -> string:
-    sha256("typst\n$source".to_utf8()).to_hex().slice(0, 16)
+    sha256(&"typst\n$source".to_utf8()).to_hex().slice(0, 16)
 
 ## The text size formulas are typeset at, in points: 32 output units.
 pub let TYPESET_SIZE: f64 = 24.0
@@ -60,7 +60,7 @@ impl Math:
         color: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
     ) -> Child $ Build:
         scale := size / (TYPESET_SIZE * 96.0 / 72.0)
-        drawn := recolor(self.drawing.node, color).transform(Affine::scale(scale, scale))
+        drawn := recolor(&self.drawing.node, color).transform(Affine::scale(scale, scale))
         add(drawn)
 
     ## Its size at text `size`.
@@ -81,15 +81,16 @@ pub fn prepare_math!(source: string) -> Result[Math, PrepareError] $ Typesetter 
         .Err(reason) => .Err(.Invalid("math \"$source\": its SVG didn't import: $reason"))
 
 ## Every solid fill and stroke painted `color`.
-fn recolor(node: Node, color: Color) -> Node:
+fn recolor(node: &Node, color: Color) -> Node:
     match node:
         .Canvas(size, children) => .Canvas(size, [for c in children => recolor(c, color)])
         .Group(children, opacity, transform, centered) =>
             .Group([for c in children => recolor(c, color)], opacity, transform, centered)
-        .Named(child, id) => recolor(*child, color).id(id.name)
-        .Fill(outline, .Solid(_)) => .Fill(outline, Paint.Solid(color))
-        .Stroke(outline, style, .Solid(_)) => .Stroke(outline, style, Paint.Solid(color))
-        other => other
+        .Named(child, id) => recolor(child, color).id(id.name)
+        .Fill(outline, .Solid(_)) => .Fill(outline.clone(), Paint.Solid(color))
+        .Stroke(outline, style, .Solid(_)) =>
+            .Stroke(outline.clone(), style.clone(), Paint.Solid(color))
+        other => other.clone()
 
 ## Records every formula asked for and answers with a small placeholder,
 ## so a task can build every project before anything is typeset.

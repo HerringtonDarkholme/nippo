@@ -60,7 +60,7 @@ pub struct Program:
 impl Program:
     ## True when no op needs an offscreen pass: the fast vector-only path.
     pub fn vector_only(&self) -> bool:
-        for op in self.ops:
+        for op in &self.ops:
             match op:
                 .Isolate(_, _, _, _, _) => return false
                 .Draw(_, _, _, _) => return false
@@ -102,13 +102,13 @@ RADIAL := 2.0f32
 pub fn push_color(out: &mut List[f32], c: Color) -> void:
     out.extend([f32(c.r), f32(c.g), f32(c.b), f32(c.a)])
 
-fn push_stops(out: &mut List[f32], stops: List[Stop]) -> void:
+fn push_stops(out: &mut List[f32], stops: &List[Stop]) -> void:
     out.push(f32(stops.len()))
     for stop in stops:
         out.push(f32(stop.offset))
         push_color(out, stop.color)
 
-fn push_paint(out: &mut List[f32], paint: Paint) -> void:
+fn push_paint(out: &mut List[f32], paint: &Paint) -> void:
     match paint:
         .Solid(color) =>
             out.push(SOLID)
@@ -139,7 +139,7 @@ pub fn blend_code(blend: Blend) -> f32:
 fn rule(outline: &Outline) -> f32:
     if outline.even_odd: 1.0 else: 0.0
 
-fn push_style(out: &mut List[f32], style: StrokeStyle) -> void:
+fn push_style(out: &mut List[f32], style: &StrokeStyle) -> void:
     cap := match style.cap:
         .Butt => 0.0f32
         .Round => 1.0
@@ -158,8 +158,14 @@ fn push_style(out: &mut List[f32], style: StrokeStyle) -> void:
             f32(style.dashes.len()),
         ],
     )
-    for dash in style.dashes:
-        out.push(f32(dash))
+    for dash in &style.dashes:
+        out.push(f32(*dash))
+
+## Copies `values` onto the end of `out`.
+pub fn push_all(out: &mut List[f32], values: &List[f32]) -> void:
+    out.reserve(values.len())
+    for value in values:
+        out.push(*value)
 
 pub fn push_transform(out: &mut List[f32], t: Affine) -> void:
     out.extend([f32(t.a), f32(t.b), f32(t.c), f32(t.d), f32(t.e), f32(t.f)])
@@ -198,19 +204,19 @@ pub fn push_transform(out: &mut List[f32], t: Affine) -> void:
 pub fn encode(program: &Program) -> List[f32]:
     let mut out: List[f32] = []
     push_color(&mut out, program.background)
-    for op in program.ops:
+    for op in &program.ops:
         encode_op(&mut out, op)
     out
 
 ## One vector operation. Scopes are `pkg.plan`'s to encode.
-pub fn encode_op(out: &mut List[f32], op: Op) -> void:
+pub fn encode_op(out: &mut List[f32], op: &Op) -> void:
     match op:
         .Fill(outline, paint, transform) =>
             path := outline.encode()
             out.push(FILL)
             push_transform(out, transform)
             push_paint(out, paint)
-            out.extend([rule(&outline), f32(path.len())])
+            out.extend([rule(outline), f32(path.len())])
             out.extend(path)
         .Stroke(outline, style, paint, transform) =>
             path := outline.encode()
@@ -225,7 +231,7 @@ pub fn encode_op(out: &mut List[f32], op: Op) -> void:
             push_transform(out, transform)
             push_color(out, color)
             out.extend([f32(font), f32(size), f32(glyphs.len())])
-            out.extend(glyphs)
+            push_all(out, glyphs)
         .Image(id, width, height, transform) =>
             out.push(IMAGE)
             push_transform(out, transform)
@@ -235,7 +241,7 @@ pub fn encode_op(out: &mut List[f32], op: Op) -> void:
             path := outline.encode()
             out.push(PUSH_CLIP)
             push_transform(out, transform)
-            out.extend([rule(&outline), f32(path.len())])
+            out.extend([rule(outline), f32(path.len())])
             out.extend(path)
         .Footage(_, slot, at, source, size, transform) =>
             texture := f32(FOOTAGE + u32(slot))

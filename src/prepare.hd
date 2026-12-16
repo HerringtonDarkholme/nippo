@@ -81,7 +81,7 @@ impl Speech for RecordedSpeech:
 
 ## The file name a recording of `text` in `voice` is kept under.
 pub fn speech_key(voice: string, text: string) -> string:
-    sha256("$voice\n$text".to_utf8()).to_hex().slice(0, 16)
+    sha256(&"$voice\n$text".to_utf8()).to_hex().slice(0, 16)
 
 ## A recording's timing, kept as JSON beside its WAV file.
 @derive(Eq, Debug, Serialize, Deserialize)
@@ -102,7 +102,7 @@ pub struct TimedWord:
 
 impl Recording:
     pub fn spoken(&self, audio: List[u8]) -> Spoken:
-        words := [for w in self.words => Word {
+        words := [for w in &self.words => Word {
             spoken: w.text,
             display: w.text,
             span: Span { start: Time::from_seconds(w.start), end: Time::from_seconds(w.end) },
@@ -174,23 +174,23 @@ impl FontSet:
 ## Loads every face, checks its hash, and hands it to the shaper, so text
 ## naming its family uses it ahead of a system font of that name.
 pub fn register_fonts!(fonts: &FontSet) -> Result[usize, PrepareError] $ Reading + Shaper:
-    loaded := load_fonts!(*fonts)?
+    loaded := load_fonts!(fonts)?
     let added = 0
     for (k, bytes) in loaded.iter().enumerate():
-        count := $.use(Shaper).register(&bytes)
+        count := $.use(Shaper).register(bytes)
         if count <= 0:
             return .Err(.Asset(fonts.faces[k].path, "the shaper found no font in it"))
         added += usize(count)
     .Ok(added)
 
 ## The bytes of every face, checked against their hashes.
-pub fn load_fonts!(fonts: FontSet) -> Result[List[List[u8]], PrepareError] $ Reading:
+pub fn load_fonts!(fonts: &FontSet) -> Result[List[List[u8]], PrepareError] $ Reading:
     let mut out: List[List[u8]] = []
-    for face in fonts.faces:
+    for face in &fonts.faces:
         bytes := match $.use(AssetRead).read!(face.path):
             .Ok(b) => b
             .Err(reason) => return .Err(.Asset(face.path, reason))
-        if face.hash != "" && sha256(bytes).to_hex() != face.hash:
+        if face.hash != "" && sha256(&bytes).to_hex() != face.hash:
             return .Err(.Asset(face.path, "its hash isn't the pinned one; the font changed"))
         out.push(bytes)
     .Ok(out)
@@ -232,11 +232,11 @@ impl VoiceTrack:
     ## The span of segment `id`. Missing ids fail in preparation, so this
     ## lookup only panics on a cue the video never declared.
     pub fn cue(&self, id: string) -> Span:
-        match self.cues.get(id):
-            .Some(span) => span
+        match self.cues.get(&id):
+            .Some(span) => *span
             .None => panic("no cue \"$id\": the video asked for a segment it never declared")
     pub fn audio(&self) -> AudioClip:
-        self.audio
+        self.audio.clone()
 
 ## Speaks each segment in order and records cues and word timing.
 pub fn voiceover!(
@@ -248,7 +248,7 @@ pub fn voiceover!(
     let mut words: List[Word] = []
     let mut cues: Map[string, Span] = {}
     for segment in segments:
-        if cues.contains_key(segment.id):
+        if cues.contains_key(&segment.id):
             return .Err(.Invalid("two segments are called \"${segment.id}\""))
         spoken := match $.use(Speech).speak!(voice.name, segment.text):
             .Ok(s) => s
@@ -281,11 +281,11 @@ pub fn voiceover!(
             words,
             cues,
             audio: AudioClip {
-                bytes,
                 provenance: Provenance {
                     source: "speech:${voice.name}",
-                    hash: sha256(bytes).to_hex(),
+                    hash: sha256(&bytes).to_hex(),
                 },
+                bytes,
             },
         },
     )
@@ -318,7 +318,7 @@ pub fn audio_file!(path: string) -> Result[AudioClip, PrepareError] $ Reading:
     bytes := match $.use(AssetRead).read!(path):
         .Ok(b) => b
         .Err(reason) => return .Err(.Asset(path, reason))
-    .Ok(AudioClip { bytes, provenance: Provenance { source: path, hash: sha256(bytes).to_hex() } })
+    .Ok(AudioClip { provenance: Provenance { source: path, hash: sha256(&bytes).to_hex() }, bytes })
 
 # ---------------------------------------------------------------- images
 
@@ -352,7 +352,7 @@ pub fn prepare_image!(path: string, name: string = "") -> Result[Still, PrepareE
             name: if name == "": path else: name,
             width: f64(width),
             height: f64(height),
-            provenance: Provenance { source: path, hash: sha256(bytes).to_hex() },
+            provenance: Provenance { source: path, hash: sha256(&bytes).to_hex() },
             bytes,
         }
     )
@@ -421,7 +421,7 @@ pub fn analyze_samples(samples: &List[f32], rate: u32) -> AudioAnalysis:
     let mut onsets: List[Time] = []
     let recent = 0.0
     for (i, value) in rms.iter().enumerate():
-        v := f64(value)
+        v := f64(*value)
         if i > 4 && v > 0.02 && v > recent * 1.8:
             t := Time::from_seconds(f64(i * hop) / f64(rate))
             if onsets.is_empty() || (t - onsets[onsets.len() - 1]).seconds() > 0.1:
@@ -457,6 +457,8 @@ tests:
             assert(create_dir_all!(Path("/Users/me/Fonts")).is_ok())
             assert(write_bytes!(Path(mine), [1u8, 2, 3]).is_ok())
             unpinned := FontSet::of([FontFace { family: "Mine", path: mine }])
-            assert_equal(load_fonts!(unpinned), .Ok([[1u8, 2, 3]]))
-            pinned := FontSet::of([FontFace { family: "Mine", path: mine, hash: sha256([9u8]).to_hex() }])
-            assert(load_fonts!(pinned).is_err())
+            assert_equal(load_fonts!(&unpinned), .Ok([[1u8, 2, 3]]))
+            pinned := FontSet::of(
+                [FontFace { family: "Mine", path: mine, hash: sha256(&[9u8]).to_hex() }],
+            )
+            assert(load_fonts!(&pinned).is_err())
