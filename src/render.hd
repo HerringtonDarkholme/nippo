@@ -5,9 +5,11 @@
 use std.console.{Console, eprintln}
 use std.time.{Clock, Instant, elapsed, monotonic}
 use pkg.check.Finding
+use pkg.decode.{Decoders, Request}
 use pkg.delivery.{Leveling, leveling}
 use pkg.display.Program
 use pkg.geom.{Affine, Size}
+use pkg.matroska.FrameStream
 use pkg.native.{BAD_KERNEL, Gpu, Media, Output, Shaper, describe}
 use pkg.node.{Drawing, Node, add}
 use pkg.plan.{Pipelines, Planner}
@@ -137,10 +139,8 @@ pub fn holds_frames(profile: ExportProfile) -> bool:
 ## `inputs` are the output's numbers for the audio files, in order.
 ## `yuv`: frames arrive as `YUV420` writes them (see `gpu_yuv`).
 ##
-## Native sends the frames as Matroska, each stamped with its time; a
-## repeated frame isn't sent, so the one before lasts until the next.
-## The first argument, `{frames W H FOURCC NUM DEN}`, tells native the
-## frames' size, layout and rate; it never reaches ffmpeg.
+## The frames arrive as Matroska (`pkg.matroska`), each stamped with its
+## time; a repeated frame isn't sent, so the one before lasts until the next.
 pub fn encoder_args(
     video: &Video,
     profile: ExportProfile,
@@ -148,18 +148,7 @@ pub fn encoder_args(
     level: Leveling? = .None,
     yuv: bool = false,
 ) -> List[string]:
-    width := u32(video.target.width)
-    height := u32(video.target.height)
-    input := [
-        "{frames $width $height ${(if yuv: "I420" else: "RGBA")} ${video.rate.num} ${video.rate.den}}",
-        "-y",
-        "-loglevel",
-        "error",
-        "-f",
-        "matroska",
-        "-i",
-        "-",
-    ]
+    input := ["-y", "-loglevel", "error", "-f", "matroska", "-i", "-"]
     # Held frames stay held, their times put on the frame grid exactly;
     # or every frame comes back, at the video's rate.
     timing := if holds_frames(profile):
@@ -384,6 +373,9 @@ struct Painter:
     pipelines: Pipelines? = .None
     ## Whether effect scopes work in linear light.
     linear: bool = false
+    ## The frames as the encoder gets them, held ones once.
+    stream: FrameStream
+    decoders: Decoders = Decoders::new()
 
 impl Painter:
     fn frame(&mut self, video: &Video, index: i64) -> Result[Program, RenderError] $ Shaper:
@@ -435,20 +427,23 @@ impl Painter:
         self.report.frames += 1
         if self.last.as_ref() == .Some(&program):
             self.report.repeated += 1
-            return check($.use(Gpu).repeat(), "repeat a frame")
+            self.stream.hold()
+            return .Ok(())
         # Footage frames are decoded before the program that draws them, in
         # one batch for the frame.
-        let mut requests: List[f64] = []
+        let mut requests: List[Request] = []
         for op in &program.ops:
             match op:
                 .Footage(handle, slot, at, _, _, _) =>
                     # 705.6 flicks to a microsecond.
-                    requests.extend([f64(handle), f64(at.flicks * 10 / 7056), f64(slot)])
+                    requests.push(
+                        Request { file: handle, micros: at.flicks * 10 / 7056, slot: i32(slot) },
+                    )
                 _ => pass
         if !requests.is_empty():
-            check($.use(Media).frames(&requests), "decode the frame's footage")?
+            check(self.decoders.show(&requests), "decode the frame's footage")?
         self.compile(&program)?
-        check($.use(Gpu).draw(&self.commands(&program)), "draw a frame")?
+        check($.use(Gpu).draw(&self.commands(&program), &self.stream.draw()), "draw a frame")?
         self.last = .Some(program)
         .Ok(())
 
@@ -499,6 +494,7 @@ fn start!(
         Painter {
             resolver: Resolver::with_pictures(pictures).at_effect_scale(video.effect_scale),
             linear: video.color == .LinearToSdr,
+            stream: FrameStream::new(width, height, video.rate, yuv),
             report: Report { leveling: level },
         },
     )
@@ -506,10 +502,14 @@ fn start!(
 fn finish!(
     painter: Painter,
     started: Instant,
-) -> Result[Report, RenderError] $ Gpu + Output + Clock:
+) -> Result[Report, RenderError] $ Gpu + Output + Media + Clock:
+    for head in painter.stream.tail():
+        check($.use(Gpu).repeat(&head), "repeat a frame")?
     check($.use(Gpu).flush(), "flush the GPU")?
     let mut timings: List[f64] = [0.0, 0.0, 0.0]
     _ := $.use(Gpu).timings(&mut timings)
+    let mut decoders = painter.decoders
+    decoders.close()
     match $.use(Output).finish!():
         .Ok(_) => pass
         .Err(code) => return .Err(.Native("finish encoding", describe(code)))
@@ -762,6 +762,12 @@ pub fn build_only(video: &Video) -> Result[(i64, i64), RenderError] $ Shaper + C
     let mut painter = Painter {
         resolver: Resolver::with_pictures(video.pictures()).at_effect_scale(video.effect_scale),
         linear: video.color == .LinearToSdr,
+        stream: FrameStream::new(
+            u32(video.target.width),
+            u32(video.target.height),
+            video.rate,
+            false,
+        ),
     }
     let floats = 0
     frames := video.rate.frames_in(video.duration)

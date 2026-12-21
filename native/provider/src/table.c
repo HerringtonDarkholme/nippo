@@ -14,8 +14,8 @@ int32_t shaper_shape(void *self, const uint8_t *family, size_t family_len, float
 void *canvas_create(void);
 void canvas_destroy(void *self);
 int32_t canvas_open(void *self, uint32_t width, uint32_t height, int32_t output);
-int32_t canvas_draw(void *self, const float *program, size_t program_len);
-int32_t canvas_repeat(void *self);
+int32_t canvas_draw(void *self, const float *program, size_t program_len, const uint8_t *head, size_t head_len);
+int32_t canvas_repeat(void *self, const uint8_t *head, size_t head_len);
 int32_t canvas_flush(void *self);
 int32_t canvas_image(void *self, const uint8_t *bytes, size_t bytes_len, float *size, size_t size_len);
 int32_t canvas_timings(void *self, double *out, size_t out_len);
@@ -24,11 +24,17 @@ int32_t canvas_output(void *self, int32_t pipeline, uint32_t bytes, uint32_t gro
 
 void *media_create(void);
 void media_destroy(void *self);
-int32_t media_open(void *self, const uint8_t *bytes, size_t bytes_len, double *info, size_t info_len);
-int32_t media_frame(void *self, int32_t handle, int64_t pts, int32_t id);
-int32_t media_pcm(void *self, int32_t handle, float *out, size_t out_len);
-int32_t media_pixels(void *self, int32_t handle, int64_t pts, uint8_t *out, size_t out_len);
-int32_t media_frames(void *self, const double *requests, size_t requests_len);
+int32_t media_keep(void *self, const uint8_t *bytes, size_t bytes_len);
+int32_t media_discard(void *self, int32_t file);
+int32_t media_probe(void *self, int32_t file, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_len);
+int32_t media_samples(void *self, int32_t file, const uint8_t *args, size_t args_len, float *out, size_t out_len);
+int32_t media_start(void *self, int32_t file, const uint8_t *args, size_t args_len, uint32_t size, uint32_t ahead);
+int32_t media_next(void *self, int32_t process, int32_t frame);
+int32_t media_stop(void *self, int32_t process);
+int32_t media_share(void *self, int32_t from, int32_t to);
+int32_t media_drop(void *self, int32_t frame);
+int32_t media_show(void *self, int32_t frame, int32_t slot, uint32_t width, uint32_t height);
+int32_t media_pixels(void *self, int32_t frame, uint8_t *out, size_t out_len);
 
 void *encoder_create(void);
 void encoder_destroy(void *self);
@@ -67,11 +73,17 @@ static const hd_Media MEDIA = {
     .contract_hash = HD_CONTRACT_HASH_hd_motion_Media,
     .create = media_create,
     .destroy = media_destroy,
-    .open = media_open,
-    .frame = media_frame,
-    .pcm = media_pcm,
+    .keep = media_keep,
+    .discard = media_discard,
+    .probe = media_probe,
+    .samples = media_samples,
+    .start = media_start,
+    .next = media_next,
+    .stop = media_stop,
+    .share = media_share,
+    .drop = media_drop,
+    .show = media_show,
     .pixels = media_pixels,
-    .frames = media_frames,
 };
 
 static const hd_Output OUTPUT = {

@@ -41,8 +41,9 @@ struct Target {
     readback: Vec<wgpu::Buffer>,
     /// The buffer the next frame is copied into.
     next: usize,
-    /// A frame submitted but not yet read back: its buffer and submission.
-    pending: std::collections::VecDeque<(usize, wgpu::SubmissionIndex)>,
+    /// Frames submitted but not yet read back: buffer, submission, and what
+    /// the encoder gets before the pixels.
+    pending: std::collections::VecDeque<(usize, wgpu::SubmissionIndex, Vec<u8>)>,
     padded_row: u32,
     /// The last frame's pixels, kept for `repeat`; the writer shares them.
     pixels: Arc<Vec<u8>>,
@@ -79,8 +80,8 @@ struct Canvas {
 
 /// The canvas runs on a thread of its own, so hd builds the next frames
 /// while this one is encoded, drawn and read back. Draws and repeats are
-/// posted: hd goes on at once, up to `AHEAD` posts and `DRAWS_AHEAD` draws
-/// ahead, and a failure is reported by a later call. Every other call
+/// posted: hd goes on at once, up to `DRAWS_AHEAD` draws ahead, and a
+/// failure is reported by a later call. Every other call
 /// waits for its answer. The canvas is made on its thread and never
 /// leaves it.
 struct Worker {
@@ -98,7 +99,7 @@ type Job = Box<dyn FnOnce(&mut Canvas) + Send>;
 
 impl Worker {
     fn new() -> Worker {
-        let (jobs, inbox) = sync_channel::<Job>(ahead());
+        let (jobs, inbox) = sync_channel::<Job>(DRAWS_AHEAD);
         let thread = std::thread::Builder::new()
             .name("nippo canvas".into())
             .spawn(move || {
@@ -185,21 +186,9 @@ impl Drop for Worker {
     }
 }
 
-/// Frames hd may post before it waits for the canvas. A held frame costs
-/// hd a whole frame's build but the canvas almost nothing, and a new one
-/// the other way round: with room to run ahead through a hold, hd builds
-/// while the GPU and the encoder catch up. A posted repeat holds nothing;
-/// a posted draw holds its command list and its footage, so fewer of them
-/// wait (`DRAWS_AHEAD`). NIPPO_AHEAD overrides it.
-const AHEAD: usize = 1024;
-
 /// Draws hd may post before it waits for the canvas: each may hold
 /// decoded footage frames, 8 MB each at 1080p.
 const DRAWS_AHEAD: usize = 16;
-
-fn ahead() -> usize {
-    std::env::var("NIPPO_AHEAD").ok().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).unwrap_or(AHEAD)
-}
 
 unsafe fn worker<'a>(this: *mut c_void) -> &'a mut Worker {
     &mut *(this as *mut Worker)
@@ -669,7 +658,7 @@ fn spare(session: i32) -> Vec<u8> {
 
 /// Queues one frame of pixels for the writer thread of encoder `session`.
 /// The shared lock is released before the send, which may wait for ffmpeg.
-fn send(session: i32, pixels: Arc<Vec<u8>>, waited: &mut f64) -> i32 {
+fn send(session: i32, head: Vec<u8>, pixels: Arc<Vec<u8>>, waited: &mut f64) -> i32 {
     let frames = {
         let shared = shared();
         let Some(pipe) = shared.sessions.get(&session) else { return NOT_OPEN };
@@ -677,7 +666,7 @@ fn send(session: i32, pixels: Arc<Vec<u8>>, waited: &mut f64) -> i32 {
         frames.clone()
     };
     let started = Instant::now();
-    let sent = frames.send(pixels);
+    let sent = frames.send((head, pixels));
     *waited += started.elapsed().as_nanos() as f64;
     if sent.is_err() { ENCODER_FAILED } else { OK }
 }
@@ -764,7 +753,7 @@ fn drain(gpu: &Gpu, target: &mut Target) -> i32 {
 /// padded rows into a spare buffer (the frame's only copy), and hands
 /// them to the encoder.
 fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
-    let Some((slot, submission)) = target.pending.pop_front() else { return OK };
+    let Some((slot, submission, head)) = target.pending.pop_front() else { return OK };
     let started = Instant::now();
     let code = wait(gpu, submission, "the frame's main picture and its readback");
     if code != OK {
@@ -790,21 +779,21 @@ fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
     }
     buffer.unmap();
     let mut waited = 0.0;
-    let code = send(target.session, target.pixels.clone(), &mut waited);
+    let code = send(target.session, head, target.pixels.clone(), &mut waited);
     target.encoder_wait += waited;
     code
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn canvas_draw(this: *mut c_void, list: *const f32, list_len: usize) -> i32 {
-    let list = floats(list, list_len).to_vec();
+pub unsafe extern "C" fn canvas_draw(this: *mut c_void, list: *const f32, list_len: usize, head: *const u8, head_len: usize) -> i32 {
+    let (list, head) = (floats(list, list_len).to_vec(), bytes(head, head_len).to_vec());
     // The footage frames this frame draws, as Media left them for it:
     // Media fills the table for the next frame while this one draws.
     let frames = shared().frames.clone();
-    worker(this).post_draw(move |canvas| draw(canvas, &list, &frames))
+    worker(this).post_draw(move |canvas| draw(canvas, &list, &frames, head))
 }
 
-fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames) -> i32 {
+fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames, head: Vec<u8>) -> i32 {
     {
         let shared = shared();
         if canvas.fonts.len() != shared.fonts.len() {
@@ -860,7 +849,7 @@ fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames) -> i32 {
     let t3 = Instant::now();
     target.readback[slot].slice(..).map_async(wgpu::MapMode::Read, |_| {});
     target.next = (slot + 1) % target.readback.len();
-    target.pending.push_back((slot, submission));
+    target.pending.push_back((slot, submission, head));
     // The oldest frames go to the encoder once the ring is full.
     while target.pending.len() >= target.readback.len() {
         let code = read_back(gpu, target);
@@ -900,11 +889,12 @@ mod times {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn canvas_repeat(this: *mut c_void) -> i32 {
-    worker(this).post(repeat)
+pub unsafe extern "C" fn canvas_repeat(this: *mut c_void, head: *const u8, head_len: usize) -> i32 {
+    let head = bytes(head, head_len).to_vec();
+    worker(this).post(move |canvas| repeat(canvas, head))
 }
 
-fn repeat(canvas: &mut Canvas) -> i32 {
+fn repeat(canvas: &mut Canvas, head: Vec<u8>) -> i32 {
     let (Some(gpu), Some(target)) = (canvas.gpu.as_ref(), canvas.target.as_mut()) else { return NOT_OPEN };
     // The frame to repeat may still be on the GPU: read back everything.
     let code = drain(gpu, target);
@@ -915,7 +905,7 @@ fn repeat(canvas: &mut Canvas) -> i32 {
         return NOT_OPEN;
     }
     let mut waited = 0.0;
-    let code = send(target.session, target.pixels.clone(), &mut waited);
+    let code = send(target.session, head, target.pixels.clone(), &mut waited);
     target.encoder_wait += waited;
     code
 }

@@ -1,0 +1,166 @@
+## Just enough Matroska for ffmpeg to read uncompressed frames with their
+## times: a header, one track, and a cluster per frame. Only the bytes
+## around the pixels are made here; native writes each frame's pixels after
+## its head, straight from the GPU's readback.
+
+use pkg.time.Rate
+
+## Frames at the end that are always written, held or not. A held frame
+## otherwise lasts until the next one written; x264's B-frames put each
+## decode time a few written frames behind, and an mp4's length ends
+## where its last decode time does, so the last frames are written one
+## by one and the file is as long as the video.
+let TAIL: i64 = 8
+
+## The frames of one export as they are written: each new frame gets a
+## head stamped with its time, a held frame gets nothing, and `tail` writes
+## the last ones again.
+pub struct FrameStream:
+    width: u64
+    height: u64
+    ## The pixels' layout, `I420` or `RGBA`.
+    fourcc: string
+    rate: Rate
+    ## Bytes of pixels in a frame.
+    size: u64
+    ## Frames so far, and the last one written (-1 before the first).
+    count: i64 = 0
+    written: i64 = -1
+
+impl FrameStream:
+    ## `yuv`: frames are 4:2:0 `I420`, else `RGBA`.
+    pub fn new(width: u32, height: u32, rate: Rate, yuv: bool) -> FrameStream:
+        pixels := u64(width) * u64(height)
+        FrameStream {
+            width: u64(width),
+            height: u64(height),
+            fourcc: if yuv: "I420" else: "RGBA",
+            rate,
+            size: if yuv: pixels * 3 / 2 else: pixels * 4
+        }
+
+    ## What to write before the next frame's pixels; the first frame's
+    ## begins with the file's header.
+    pub fn draw(&mut self) -> List[u8]:
+        let mut out: List[u8] = []
+        if self.written < 0:
+            out = self.header()
+        out.extend(self.head(self.count))
+        self.written = self.count
+        self.count += 1
+        out
+
+    ## The frame before lasts one frame longer.
+    pub fn hold(&mut self) -> void:
+        self.count += 1
+
+    ## The heads of the last `TAIL` frames not written yet: the held
+    ## frame's pixels follow each.
+    pub fn tail(&self) -> List[List[u8]]:
+        recent := self.count - TAIL
+        from := if self.written + 1 > recent: self.written + 1 else: recent
+        [for n in from..self.count => self.head(n)]
+
+    ## Frame `n`'s head, with its time in microseconds (the file's ticks).
+    fn head(&self, n: i64) -> List[u8]:
+        frame_head(u64(n * 1_000_000 * self.rate.den / self.rate.num), self.size)
+
+    ## The EBML header, the segment's start, its info and its one track.
+    fn header(&self) -> List[u8]:
+        ebml := [
+            uint([0x42, 0x86], 1)...,
+            uint([0x42, 0xF7], 1)...,
+            uint([0x42, 0xF2], 4)...,
+            uint([0x42, 0xF3], 8)...,
+            element([0x42, 0x82], "matroska".to_utf8())...,
+            uint([0x42, 0x87], 4)...,
+            uint([0x42, 0x85], 2)...,
+        ]
+        info := [
+            # Ticks of a microsecond.
+            uint([0x2A, 0xD7, 0xB1], 1000)...,
+            element([0x4D, 0x80], "nippo".to_utf8())...,
+            element([0x57, 0x41], "nippo".to_utf8())...,
+        ]
+        video := [
+            uint([0xB0], self.width)...,
+            uint([0xBA], self.height)...,
+            element([0x2E, 0xB5, 0x24], self.fourcc.to_utf8())...,
+        ]
+        track := [
+            uint([0xD7], 1)...,
+            uint([0x73, 0xC5], 1)...,
+            uint([0x83], 1)...,
+            element([0x86], "V_UNCOMPRESSED".to_utf8())...,
+            # One frame, in nanoseconds: how long the last frame lasts.
+            uint([0x23, 0xE3, 0x83], u64(1_000_000_000 * self.rate.den / self.rate.num))...,
+            element([0xE0], video)...,
+        ]
+        # The segment's size isn't known in advance: a stream may say so.
+        let segment: List[u8] = [
+            0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        ]
+        [
+            element([0x1A, 0x45, 0xDF, 0xA3], ebml)...,
+            segment...,
+            element([0x15, 0x49, 0xA9, 0x66], info)...,
+            element([0x16, 0x54, 0xAE, 0x6B], element([0xAE], track))...,
+        ]
+
+## A cluster holding one keyframe of `bytes` bytes at `micros`, up to the
+## frame's bytes, which follow it.
+fn frame_head(micros: u64, bytes: u64) -> List[u8]:
+    timestamp := uint([0xE7], micros)
+    # Track 1, no offset from the cluster's time, a keyframe.
+    let block_head: List[u8] = [0x81, 0x00, 0x00, 0x80]
+    block := [u8(0xA3), size(u64(block_head.len()) + bytes)..., block_head...]
+    cluster := u64(timestamp.len() + block.len()) + bytes
+    [u8(0x1F), 0x43, 0xB6, 0x75, size(cluster)..., timestamp..., block...]
+
+## The low `count` bytes of `n`, the highest first.
+fn big_endian(n: u64, count: u64) -> List[u8]:
+    [for k in 0..count => u8((n >> (8 * (count - 1 - k))) & 0xFF)]
+
+## An EBML variable-length size, in the fewest bytes; all ones would read
+## as "unknown size", so that value takes a byte more.
+fn size(n: u64) -> List[u8]:
+    let length: u64 = 1
+    while length < 8 && n >= (1u64 << (7 * length)) - 1:
+        length += 1
+    big_endian(n | (1u64 << (7 * length)), length)
+
+fn element(id: List[u8], body: List[u8]) -> List[u8]:
+    [id..., size(u64(body.len()))..., body...]
+
+fn uint(id: List[u8], value: u64) -> List[u8]:
+    let count: u64 = 1
+    while count < 8 && value >> (8 * count) > 0:
+        count += 1
+    element(id, big_endian(value, count))
+
+tests:
+    it("sizes take the fewest bytes and avoid the unknown marker"):
+        assert_equal(size(0), [u8(0x80)])
+        assert_equal(size(126), [u8(0xFE)])
+        # 127 in one byte would read as "unknown size".
+        assert_equal(size(127), [u8(0x40), 0x7F])
+        assert_equal(size(3_110_404), [u8(0x10), 0x2F, 0x76, 0x04])
+
+    it("a frame's head sizes the cluster and block around its bytes"):
+        head := frame_head(33_333, 10)
+        assert_equal(head.slice(0, 4), [u8(0x1F), 0x43, 0xB6, 0x75])
+        assert_equal(usize(head[4] & 0x7F), head.len() - 5 + 10)
+
+    it("a held frame is written once, then again for the last eight"):
+        let mut stream = FrameStream::new(8, 2, Rate::new(30, 1), true)
+        first := stream.draw()
+        assert_equal(first.slice(0, 4), [u8(0x1A), 0x45, 0xDF, 0xA3])
+        assert_equal(stream.tail().len(), 0)
+        for _ in 0..20:
+            stream.hold()
+        tail := stream.tail()
+        assert_equal(tail.len(), 8)
+        assert_equal(tail[0].clone(), frame_head(433_333, 24))
+        assert_equal(stream.draw(), frame_head(700_000, 24))
+        stream.hold()
+        assert_equal(stream.tail(), [frame_head(733_333, 24)])

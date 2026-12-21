@@ -5,7 +5,8 @@
 
 use pkg.check.Finding
 use pkg.loudness.{Loudness, RATE, integrated, peak}
-use pkg.native.{Media, SHORT, describe}
+use pkg.decode.{Decoders, open, sound}
+use pkg.native.{Media, describe}
 use pkg.prepare.AudioClip
 use pkg.time.Time
 use pkg.video.Video
@@ -126,22 +127,12 @@ fn mono!(track: &AudioClip) -> Result[List[f32], string] $ Media:
         .Err(_) => decoded!(&track.bytes, track.provenance.source)
 
 fn decoded!(bytes: &List[u8], name: string) -> Result[List[f32], string] $ Media:
-    let mut info: List[f64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    handle := $.use(Media).open(bytes, &mut info)
-    if handle < 0:
-        return .Err("$name isn't sound ffprobe can read (${describe(handle)})")
-    let capacity = usize(info[4] * RATE) + usize(RATE)
-    while true:
-        let mut samples: List[f32] = [for _ in 0..capacity => 0.0f32]
-        count := $.use(Media).pcm(handle, &mut samples)
-        if count == SHORT:
-            needed := usize(samples[0])
-            capacity = if needed > capacity * 2: needed else: capacity * 2
-            continue
-        if count < 0:
-            return .Err("$name's sound didn't decode (${describe(count)})")
-        samples.truncate(usize(count))
-        return .Ok(samples)
+    let (file, stream) = match open(bytes):
+        .Ok(found) => found
+        .Err(code) => return .Err("$name isn't sound ffprobe can read (${describe(code)})")
+    match sound(file, stream.seconds):
+        .Ok(samples) => .Ok(samples)
+        .Err(code) => .Err("$name's sound didn't decode (${describe(code)})")
 
 ## Linear resampling to 48 kHz: enough for measuring loudness.
 fn resample(samples: &List[f32], rate: f64) -> List[f32]:
@@ -180,55 +171,57 @@ pub fn check_export!(
     alpha: bool,
 ) -> List[Finding] $ Media:
     let mut out: List[Finding] = []
-    let mut info: List[f64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    handle := $.use(Media).open(export, &mut info)
-    if handle < 0:
-        out.push(
-            problem(
-                "export opens",
-                "a file ffprobe reads",
-                "it didn't open (${describe(handle)})",
-                "look at the encoder's message",
-            ),
-        )
-        return out
+    let (file, stream) = match open(export):
+        .Ok(found) => found
+        .Err(code) =>
+            out.push(
+                problem(
+                    "export opens",
+                    "a file ffprobe reads",
+                    "it didn't open (${describe(code)})",
+                    "look at the encoder's message",
+                ),
+            )
+            return out
     width := video.target.width
     height := video.target.height
-    if info[0] != width || info[1] != height:
+    if f64(stream.width) != width || f64(stream.height) != height:
         out.push(
             problem(
                 "export size",
                 "$width×$height",
-                "${info[0]}×${info[1]}",
+                "${stream.width}×${stream.height}",
                 "the encoder changed the size; check its arguments",
             ),
         )
     rate := f64(video.rate.num) / f64(video.rate.den)
-    if info[3] <= 0.0 || (info[2] / info[3] - rate).abs() > 0.01:
+    if (f64(stream.num) / f64(stream.den) - rate).abs() > 0.01:
         out.push(
             problem(
                 "export rate",
                 "$rate fps",
-                "${info[2]}/${info[3]}",
+                "${stream.num}/${stream.den}",
                 "the encoder changed the rate",
             ),
         )
     length := video.duration.seconds()
-    if (info[4] - length).abs() > 1.5 / rate + 0.05:
+    if (stream.seconds - length).abs() > 1.5 / rate + 0.05:
         out.push(
             problem(
                 "export length",
                 "${length.to_fixed(3)} s",
-                "${info[4].to_fixed(3)} s",
+                "${stream.seconds.to_fixed(3)} s",
                 "frames or sound are missing or padded",
             ),
         )
-    if !video.audio.is_empty() && info[5] <= 0.0:
+    if !video.audio.is_empty() && !stream.has_sound:
         out.push(problem("export sound", "a sound stream", "none", "the audio graph failed"))
+    let mut decoders = Decoders::new()
     for (t, png) in references:
-        out.extend(compare!(handle, t, png, usize(width), usize(height), alpha))
+        out.extend(compare!(&mut decoders, file, t, png, usize(width), usize(height), alpha))
+    decoders.close()
     match video.loudness:
-        .Some(target) if info[5] > 0.0 =>
+        .Some(target) if stream.has_sound =>
             match decoded!(export, "the export"):
                 .Ok(samples) =>
                     measured := integrated(&samples)
@@ -264,7 +257,8 @@ pub fn check_export!(
     out
 
 fn compare!(
-    handle: i32,
+    decoders: &mut Decoders,
+    file: i32,
     t: Time,
     png: &List[u8],
     width: usize,
@@ -272,13 +266,14 @@ fn compare!(
     alpha: bool,
 ) -> List[Finding] $ Media:
     let mut out: List[Finding] = []
-    let mut info: List[f64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    still := $.use(Media).open(png, &mut info)
+    still := match open(png):
+        .Ok((number, _)) => number
+        .Err(code) => code
     size := width * height * 4
     let mut drawn: List[u8] = [for _ in 0..size => 0u8]
     let mut shown: List[u8] = [for _ in 0..size => 0u8]
     micros := t.flicks * 10 / 7056
-    if still < 0 || $.use(Media).pixels(still, 0, &mut drawn) < 0:
+    if still < 0 || decoders.pixels(still, 0, &mut drawn) < 0:
         out.push(
             problem(
                 "export frames",
@@ -288,7 +283,7 @@ fn compare!(
             ),
         )
         return out
-    got := $.use(Media).pixels(handle, micros, &mut shown)
+    got := decoders.pixels(file, micros, &mut shown)
     if got < 0:
         out.push(
             problem(

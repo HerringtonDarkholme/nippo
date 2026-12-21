@@ -9,7 +9,8 @@
 
 use std.crypto.sha256.sha256
 use pkg.geom.Size
-use pkg.native.{Media, SHORT, describe}
+use pkg.decode.{open, sound}
+use pkg.native.{Media, describe}
 use pkg.node.{Build, Child, Node, add}
 use pkg.prepare.{
     AssetRead,
@@ -68,18 +69,18 @@ pub fn prepare_footage!(path: string) -> Result[Footage, PrepareError] $ Reading
     bytes := match $.use(AssetRead).read!(path):
         .Ok(b) => b
         .Err(reason) => return .Err(.Asset(path, reason))
-    let mut info: List[f64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    handle := $.use(Media).open(&bytes, &mut info)
-    if handle < 0:
-        return .Err(.Asset(path, "it isn't footage ffprobe can read (${describe(handle)})"))
+    let (handle, stream) = match open(&bytes):
+        .Ok(found) => found
+        .Err(code) =>
+            return .Err(.Asset(path, "it isn't footage ffprobe can read (${describe(code)})"))
     .Ok(
         Footage {
             handle,
-            width: info[0],
-            height: info[1],
-            rate: Rate::new(i64(info[2]), i64(info[3])),
-            duration: Time::from_seconds(info[4]),
-            has_sound: info[5] > 0.0,
+            width: f64(stream.width),
+            height: f64(stream.height),
+            rate: Rate::new(stream.num, stream.den),
+            duration: Time::from_seconds(stream.seconds),
+            has_sound: stream.has_sound,
             provenance: Provenance { source: path, hash: sha256(&bytes).to_hex() },
             bytes,
         },
@@ -89,17 +90,7 @@ pub fn prepare_footage!(path: string) -> Result[Footage, PrepareError] $ Reading
 pub fn analyze_footage!(footage: &Footage) -> Result[AudioAnalysis, PrepareError] $ Media:
     if !footage.has_sound:
         return .Err(.Asset(footage.provenance.source, "it has no sound to analyze"))
-    let capacity = usize(footage.duration.seconds() * 48000.0) + 48000
-    while true:
-        let mut samples: List[f32] = [for _ in 0..capacity => 0.0f32]
-        count := $.use(Media).pcm(footage.handle, &mut samples)
-        if count == SHORT:
-            needed := usize(samples[0])
-            capacity = if needed > capacity * 2: needed else: capacity * 2
-            continue
-        if count < 0:
-            return .Err(
-                .Asset(footage.provenance.source, "its sound didn't decode (${describe(count)})"),
-            )
-        samples.truncate(usize(count))
-        return .Ok(analyze_samples(&samples, 48000))
+    match sound(footage.handle, footage.duration.seconds()):
+        .Ok(samples) => .Ok(analyze_samples(&samples, 48000))
+        .Err(code) =>
+            .Err(.Asset(footage.provenance.source, "its sound didn't decode (${describe(code)})"))

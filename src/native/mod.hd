@@ -3,7 +3,7 @@
 ## A C-ABI library provides them (see `native/provider`). Native code
 ## executes; it decides nothing. `Gpu` is one device for Vello, blurs and
 ## the pixel kernels programs bring; `Output` writes the granted file
-## itself; `Media` decodes footage (not built yet).
+## itself; `Media` runs ffmpeg and ffprobe and holds the frames they decode.
 
 ## Sets text in a font: the one thing hd can't do from font files alone.
 @host
@@ -32,9 +32,11 @@ pub trait Shaper:
 @host
 pub trait Gpu:
     fn open(&mut self, width: u32, height: u32, output: i32) -> i32
-    ## One encoded `Program`. Returns before readback finishes.
-    fn draw(&mut self, program: &List[f32]) -> i32
-    fn repeat(&mut self) -> i32
+    ## One encoded `Program`. The encoder gets `head`, then the frame's
+    ## pixels. Returns before readback finishes.
+    fn draw(&mut self, program: &List[f32], head: &List[u8]) -> i32
+    ## Gives the encoder `head`, then the last frame's pixels again.
+    fn repeat(&mut self, head: &List[u8]) -> i32
     fn flush(&mut self) -> i32
     ## Keeps decoded image bytes; returns its id and writes its size.
     fn image(&mut self, bytes: &List[u8], size: &mut List[f32]) -> i32
@@ -51,23 +53,40 @@ pub trait Gpu:
     ## which is what reaches the encoder. A negative `pipeline` sends RGBA.
     fn output(&mut self, pipeline: i32, bytes: u32, groups_x: u32, groups_y: u32) -> i32
 
-## Decodes footage: probe once, then frames at presentation times.
+## Runs ffmpeg and ffprobe on files it keeps, and holds decoded frames, so
+## their pixels never pass through hd. `pkg.decode` decides what to run and
+## which frames to keep. Arguments are joined by U+001F; `{file}` stands for
+## the kept file's path.
 @host
 pub trait Media:
-    ## Opens prepared media bytes; writes stream facts into `info`. Returns a handle.
-    fn open(&mut self, bytes: &List[u8], info: &mut List[f64]) -> i32
-    ## Makes the frame showing at `pts` available to the GPU as image `id`.
-    fn frame(&mut self, handle: i32, pts: i64, id: i32) -> i32
-    ## Every frame one video frame draws, as `handle pts id` triples, in
-    ## one call: decoders the batch uses are never stopped for each other,
-    ## and those that must start or seek start together.
-    fn frames(&mut self, requests: &List[f64]) -> i32
-    ## Decoded PCM samples of the audio stream, for analysis.
-    fn pcm(&mut self, handle: i32, out: &mut List[f32]) -> i32
-    ## The RGBA pixels of the frame showing at `pts`, as a player would
-    ## decode them (by the stream's color tags), into `out`: width × height
-    ## × 4 bytes. For checking what an export holds.
-    fn pixels(&mut self, handle: i32, pts: i64, out: &mut List[u8]) -> i32
+    ## Keeps `bytes` in a file of its own. Returns the file's number.
+    fn keep(&mut self, bytes: &List[u8]) -> i32
+    ## Removes file `file`.
+    fn discard(&mut self, file: i32) -> i32
+    ## Runs ffprobe to its end and writes what it printed into `out`.
+    ## Returns the byte count; `SHORT` when `out` has too little room.
+    fn probe(&mut self, file: i32, args: string, out: &mut List[u8]) -> i32
+    ## Runs ffmpeg to its end and reads its output as little-endian floats.
+    ## Returns how many; `SHORT`, with the count in `out[0]`, when `out` has
+    ## too little room.
+    fn samples(&mut self, file: i32, args: string, out: &mut List[f32]) -> i32
+    ## Starts ffmpeg and reads its output in frames of `size` bytes, up to
+    ## `ahead` of them before they're asked for. Returns the process's
+    ## number without waiting for it.
+    fn start(&mut self, file: i32, args: string, size: u32, ahead: u32) -> i32
+    ## Waits for `process`'s next frame and holds it as `frame`. Returns 1,
+    ## or 0 when the process has no more.
+    fn next(&mut self, process: i32, frame: i32) -> i32
+    ## Ends `process`.
+    fn stop(&mut self, process: i32) -> i32
+    ## Holds frame `from` as `to` too, without copying its pixels.
+    fn share(&mut self, from: i32, to: i32) -> i32
+    ## Lets go of `frame`.
+    fn drop(&mut self, frame: i32) -> i32
+    ## Gives `frame`, `width` × `height` RGBA, to the GPU's upload command as `slot`.
+    fn show(&mut self, frame: i32, slot: i32, width: u32, height: u32) -> i32
+    ## Copies `frame`'s bytes into `out`. Returns how many.
+    fn pixels(&mut self, frame: i32, out: &mut List[u8]) -> i32
 
 ## Encodes frames and audio into a file the program was granted.
 @host

@@ -1,0 +1,482 @@
+## Decoding footage: what ffprobe is asked, which ffmpeg runs, and which
+## frames are kept. `Media` runs the processes and holds the pixels; hd
+## never sees them.
+##
+## Frames come out at the stream's nominal rate (constant frame rate), so
+## frame `n` shows from `n / rate`. Decoding runs forward; a request behind
+## the decoder, or more than two seconds ahead, restarts it at a seek.
+## Played backwards, a decoder decodes the run of frames ending at the one
+## asked for and keeps them, so reversing costs one seek per run rather
+## than one per frame.
+
+use std.encoding.json.{Json, parse}
+use pkg.native.{BAD_INPUT, Media, SHORT}
+
+## Between arguments, as `Media` splits them.
+let SEPARATOR: string = "\u{1f}"
+
+## Frames a decoder reads ahead of the one asked for: decoding overlaps
+## drawing, and memory stays at a few frames per draw slot.
+let AHEAD: u32 = 4
+
+## Decoder processes alive at once, over every clip: past this, starting
+## one stops the one used least recently. A long edit's footage costs a
+## few processes, not one per clip it has drawn.
+let LIVE: usize = 8
+
+## Frames kept for playing backwards: at most this many, and at most this
+## many bytes of them.
+let RUN: i64 = 30
+let RUN_BYTES: i64 = 134_217_728
+
+## What ffprobe says about a file. Sound alone has width 0.
+@derive(Eq, Debug)
+pub struct Stream:
+    pub width: u32 = 0
+    pub height: u32 = 0
+    ## Frames per second as a ratio.
+    pub num: i64 = 0
+    pub den: i64 = 1
+    pub seconds: f64 = 0.0
+    pub has_sound: bool = false
+    ## A decoder to ask for by name: libvpx for VP9, whose alpha ffmpeg's
+    ## own VP9 decoder drops.
+    codec: string = ""
+    ## Set when the stream carries no color matrix and is HD: players read
+    ## those as BT.709, and so does this, where ffmpeg alone would assume
+    ## BT.601. Tagged streams decode by their tags.
+    untagged_hd: bool = false
+
+## Keeps `bytes` as a file and probes it. Returns the file's number and
+## what it holds, or a native code.
+pub fn open(bytes: &List[u8]) -> Result[(i32, Stream), i32] $ Media:
+    file := $.use(Media).keep(bytes)
+    if file < 0:
+        return .Err(file)
+    match probe(file):
+        .Some(stream) => .Ok((file, stream))
+        .None =>
+            _ := $.use(Media).discard(file)
+            .Err(BAD_INPUT)
+
+## What kept file `file` holds; `.None` when it has neither picture nor sound.
+fn probe(file: i32) -> Stream? $ Media:
+    entries := "stream=codec_type,codec_name,width,height,r_frame_rate,color_space:format=duration"
+    args := ["-v", "error", "-show_entries", entries, "-of", "json", "{file}"].join(SEPARATOR)
+    let capacity: usize = 16384
+    while true:
+        let mut out: List[u8] = [for _ in 0..capacity => 0u8]
+        count := $.use(Media).probe(file, args, &mut out)
+        if count == SHORT:
+            capacity *= 4
+            continue
+        if count < 0:
+            return .None
+        out.truncate(usize(count))
+        return stream_of(string::from_utf8(out).ok()?)
+
+## Reads ffprobe's JSON: the first video stream and whether there's sound.
+fn stream_of(text: string) -> Stream?:
+    root := parse(text).ok()?
+    seconds := word(&root, "/format/duration").parse::[f64]().unwrap_or(0.0)
+    let has_sound = false
+    let video: Json? = .None
+    let i: usize = 0
+    while true:
+        let .Some(stream) = root.pointer("/streams/$i") else:
+            break
+        kind := word(&stream, "/codec_type")
+        has_sound = has_sound || kind == "audio"
+        if kind == "video" && video.is_none():
+            video = .Some(stream)
+        i += 1
+    let .Some(picture) = video else:
+        return if has_sound: .Some(Stream { seconds, has_sound }) else: .None
+    width := picture.pointer("/width")?.as_i64()?
+    height := picture.pointer("/height")?.as_i64()?
+    let (a, b) = word(&picture, "/r_frame_rate").split_once("/")?
+    num := a.parse::[i64]().ok()?
+    den := b.parse::[i64]().ok()?
+    if width <= 0 || height <= 0 || num <= 0 || den <= 0:
+        return .None
+    matrix := word(&picture, "/color_space")
+    .Some(
+        Stream {
+            width: u32(width),
+            height: u32(height),
+            num,
+            den,
+            seconds,
+            has_sound,
+            codec: if word(&picture, "/codec_name") == "vp9": "libvpx-vp9" else: "",
+            untagged_hd: (matrix == "" || matrix == "unknown") && height >= 720,
+        }
+    )
+
+## The text at `path`, or "" without one.
+fn word(value: &Json, path: string) -> string:
+    match value.pointer(path):
+        .Some(found) => found.as_text().unwrap_or("")
+        .None => ""
+
+## File `file`'s sound, about `seconds` long, as mono 48 kHz samples.
+pub fn sound(file: i32, seconds: f64) -> Result[List[f32], i32] $ Media:
+    args := [
+        "-v", "error", "-i", "{file}", "-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "-",
+    ].join(SEPARATOR)
+    let capacity = usize(seconds * 48000.0) + 48000
+    while true:
+        let mut out: List[f32] = [for _ in 0..capacity => 0.0f32]
+        count := $.use(Media).samples(file, args, &mut out)
+        if count == SHORT:
+            needed := usize(out[0])
+            capacity = if needed > capacity * 2: needed else: capacity * 2
+            continue
+        if count < 0:
+            return .Err(count)
+        out.truncate(usize(count))
+        return .Ok(out)
+
+## A frame to have ready: the one of `file` showing at `micros`, for draw
+## slot `slot`.
+@derive(Eq, Debug)
+pub struct Request:
+    pub file: i32
+    pub micros: i64
+    pub slot: i32
+
+## One draw slot's place in one file. Its frames in `Media` are `front`,
+## the last one read, and `front + 1 + k`, the `k`th of a backward run.
+struct Decoder:
+    front: i32
+    process: i32? = .None
+    ## The index of the frame the process gives next.
+    next: i64 = 0
+    ## Whether `front` holds a frame yet.
+    has_front: bool = false
+    ## When it was last asked for a frame, in `Decoders.tick`s.
+    used: i64 = 0
+    ## The frame asked for last, to tell playing backwards from a jump.
+    asked: i64 = 0
+    ## The run kept for playing backwards: its first frame and its length.
+    back: i64 = 0
+    kept: i64 = 0
+    ## Set while the decoder reads a run.
+    filling: bool = false
+
+## The decoders of one render. Each draw slot of each file has its own, so
+## two draws at different times each run forward instead of seeking every
+## frame.
+pub struct Decoders:
+    streams: Map[i32, Stream] = {}
+    decoders: Map[(i32, i32), Decoder] = {}
+    ## Counts requests, to find the decoder used least recently.
+    tick: i64 = 0
+
+impl Decoders:
+    pub fn new() -> Decoders:
+        Decoders {}
+
+    ## Decodes every frame one video frame draws and shows each under its
+    ## slot. Decoders in the batch are never stopped for each other; every
+    ## one that must start or seek starts before any is waited on, so their
+    ## start-up overlaps. Returns a native code.
+    pub fn show(&mut self, batch: &List[Request]) -> i32 $ Media:
+        code := self.decode(batch)
+        if code < 0:
+            return code
+        for r in batch:
+            let .Some(stream) = self.streams.get(&r.file) else:
+                return BAD_INPUT
+            let .Some(decoder) = self.decoders.get(&(r.file, r.slot)) else:
+                return BAD_INPUT
+            shown := $.use(Media).show(decoder.front, r.slot, stream.width, stream.height)
+            if shown < 0:
+                return shown
+        0
+
+    ## The RGBA pixels of `file`'s frame at `micros`, as a player would
+    ## decode them, into `out`. Returns how many bytes, or a native code.
+    pub fn pixels(&mut self, file: i32, micros: i64, out: &mut List[u8]) -> i32 $ Media:
+        code := self.decode(&[Request { file, micros, slot: 0 }])
+        if code < 0:
+            return code
+        match self.decoders.get(&(file, 0)):
+            .Some(decoder) => $.use(Media).pixels(decoder.front, out)
+            .None => BAD_INPUT
+
+    ## Brings each request's decoder to its frame.
+    fn decode(&mut self, batch: &List[Request]) -> i32 $ Media:
+        self.tick += 1
+        let starting: usize = 0
+        for r in batch:
+            if !self.streams.contains_key(&r.file):
+                let .Some(stream) = probe(r.file) else:
+                    return BAD_INPUT
+                _ := self.streams.insert(r.file, stream)
+            key := (r.file, r.slot)
+            if !self.decoders.contains_key(&key):
+                front := i32(self.decoders.len()) * i32(RUN + 1)
+                _ := self.decoders.insert(key, Decoder { front })
+            let .Some(decoder) = self.decoders.get_mut(&key) else:
+                return BAD_INPUT
+            decoder.used = self.tick
+            if decoder.process.is_none():
+                starting += 1
+        self.make_room(starting)
+        let mut wanted: List[i64] = []
+        for r in batch:
+            let .Some(stream) = self.streams.get(&r.file) else:
+                return BAD_INPUT
+            if stream.width == 0:
+                return BAD_INPUT
+            let .Some(decoder) = self.decoders.get_mut(&(r.file, r.slot)) else:
+                return BAD_INPUT
+            frame := frame_at(stream, r.micros)
+            code := decoder.begin(r.file, stream, frame)
+            if code < 0:
+                return code
+            wanted.push(frame)
+        for (k, r) in batch.iter().enumerate():
+            let .Some(decoder) = self.decoders.get_mut(&(r.file, r.slot)) else:
+                return BAD_INPUT
+            code := decoder.collect(wanted[k])
+            if code < 0:
+                return code
+        0
+
+    ## Stops the least recently used decoders outside this batch until
+    ## `starting` more fit under `LIVE`, or only the batch's own run.
+    fn make_room(&mut self, starting: usize) -> void $ Media:
+        while true:
+            let live: usize = 0
+            let oldest: (i32, i32)? = .None
+            let least = self.tick
+            for (key, decoder) in &self.decoders:
+                if decoder.process.is_some():
+                    live += 1
+                    if decoder.used < least:
+                        least = decoder.used
+                        oldest = .Some(*key)
+            if live + starting <= LIVE:
+                return
+            let .Some(key) = oldest else:
+                return
+            match self.decoders.get_mut(&key):
+                .Some(decoder) => decoder.stop()
+                .None => return
+
+    ## Stops every decoder and lets go of its frames.
+    pub fn close(&mut self) -> void $ Media:
+        for (_, decoder) in &mut self.decoders:
+            decoder.stop()
+            decoder.forget()
+            _ := $.use(Media).drop(decoder.front)
+        self.decoders.clear()
+
+## The index of the frame showing at `micros`: floor(t × rate), with a
+## little slack so a time computed for a frame's start lands on that frame.
+fn frame_at(stream: &Stream, micros: i64) -> i64:
+    from := if micros > 0: micros else: 0
+    (from * stream.num + 500) / (stream.den * 1_000_000)
+
+impl Decoder:
+    ## Gets ready to give frame `wanted`: starts or seeks ffmpeg when it
+    ## can't run forward to it.
+    fn begin(&mut self, file: i32, stream: &Stream, wanted: i64) -> i32 $ Media:
+        backwards := wanted < self.asked && self.asked - wanted <= 4
+        self.asked = wanted
+        if self.keeps(wanted):
+            return 0
+        # The frame read last (`next - 1`) is held, so asking for it again,
+        # as slow motion does, reads nothing.
+        held := wanted == self.next - 1 && self.has_front
+        behind := wanted < self.next && !held
+        two_seconds := 2 * stream.num / stream.den
+        far := if two_seconds > 0: two_seconds else: 1
+        if held || (self.process.is_some() && !behind && wanted <= self.next + far):
+            return 0
+        self.stop()
+        self.forget()
+        size := i64(stream.width) * i64(stream.height) * 4
+        # Backwards: start a run's length earlier and keep the whole run.
+        fits := RUN_BYTES / size
+        run := if fits > RUN: RUN else if fits < 1: 1 else: fits
+        early := if wanted - run + 1 > 0: wanted - run + 1 else: 0
+        first := if backwards && behind: early else: wanted
+        self.filling = first < wanted
+        self.back = first
+        process := $.use(Media).start(file, decode_args(stream, first), u32(size), AHEAD)
+        if process < 0:
+            return process
+        self.process = .Some(process)
+        self.next = first
+        0
+
+    ## Reads up to frame `wanted` and leaves it in `front`. Past the end,
+    ## the last frame holds.
+    fn collect(&mut self, wanted: i64) -> i32 $ Media:
+        if self.keeps(wanted):
+            return $.use(Media).share(self.kept_as(wanted), self.front)
+        while self.next <= wanted:
+            let .Some(process) = self.process else:
+                break
+            got := $.use(Media).next(process, self.front)
+            if got < 0:
+                return got
+            if got == 0:
+                self.stop()
+                break
+            self.has_front = true
+            if self.filling:
+                _ := $.use(Media).share(self.front, self.kept_as(self.next))
+                self.kept += 1
+            self.next += 1
+        if self.filling:
+            # The run is read; going on forward would decode frames no one asks for.
+            self.filling = false
+            self.stop()
+        if self.has_front: 0 else: BAD_INPUT
+
+    fn keeps(&self, frame: i64) -> bool:
+        frame >= self.back && frame < self.back + self.kept
+
+    ## `Media`'s number for frame `frame` of the run.
+    fn kept_as(&self, frame: i64) -> i32:
+        self.front + 1 + i32(frame - self.back)
+
+    fn forget(&mut self) -> void $ Media:
+        for k in 0..self.kept:
+            _ := $.use(Media).drop(self.kept_as(self.back + k))
+        self.kept = 0
+
+    fn stop(&mut self) -> void $ Media:
+        match self.process:
+            .Some(process) => _ := $.use(Media).stop(process)
+            .None => pass
+        self.process = .None
+
+## ffmpeg's arguments to decode `stream` from frame `first` as raw RGBA.
+fn decode_args(stream: &Stream, first: i64) -> string:
+    seek := f64(first) * f64(stream.den) / f64(stream.num)
+    let mut args = ["-v", "error", "-noautorotate", "-ss", seek.to_fixed(6)]
+    if stream.codec != "":
+        args.extend(["-c:v", stream.codec])
+    matrix := if stream.untagged_hd: "scale=in_color_matrix=bt709:in_range=tv" else: "scale"
+    args.extend(["-i", "{file}", "-an", "-vf", matrix, "-f", "rawvideo", "-pix_fmt", "rgba"])
+    args.extend(["-fps_mode", "cfr", "-r", "${stream.num}/${stream.den}", "-"])
+    args.join(SEPARATOR)
+
+tests:
+    ## A `Media` whose every file is 90 frames long and whose frame `n`
+    ## is the number `n`: enough to see which frames are shown and which
+    ## processes run.
+    struct Reel:
+        ## Each process's next frame; -1 once stopped.
+        processes: List[i64] = []
+        held: Map[i32, i64] = {}
+        shown: Map[i32, i64] = {}
+
+    impl Reel:
+        fn shows(&self, slot: i32) -> i64:
+            *self.shown.get(&slot).expect("a shown slot")
+
+        fn live(&self) -> usize:
+            self.processes.filter(fn(n): n >= 0).len()
+
+    impl Media for Reel:
+        fn keep(&mut self, bytes: &List[u8]) -> i32:
+            1
+        fn discard(&mut self, file: i32) -> i32:
+            0
+        fn probe(&mut self, file: i32, args: string, out: &mut List[u8]) -> i32:
+            json := """{"streams":[{"codec_type":"video","codec_name":"h264","width":64,"height":36,"r_frame_rate":"30/1"}],"format":{"duration":"3.0"}}"""
+            for (k, byte) in json.to_utf8().iter().enumerate():
+                out[k] = *byte
+            i32(json.len())
+        fn samples(&mut self, file: i32, args: string, out: &mut List[f32]) -> i32:
+            0
+        fn start(&mut self, file: i32, args: string, size: u32, ahead: u32) -> i32:
+            seek := args.split(SEPARATOR).collect::[List[string]]()[4].parse::[f64]().unwrap_or(0.0)
+            self.processes.push(i64((seek * 30.0).round()))
+            i32(self.processes.len()) - 1
+        fn next(&mut self, process: i32, frame: i32) -> i32:
+            n := self.processes[usize(process)]
+            if n < 0:
+                return -2
+            if n >= 90:
+                return 0
+            _ := self.held.insert(frame, n)
+            self.processes[usize(process)] = n + 1
+            1
+        fn stop(&mut self, process: i32) -> i32:
+            self.processes[usize(process)] = -1
+            0
+        fn share(&mut self, from: i32, to: i32) -> i32:
+            _ := self.held.insert(to, *self.held.get(&from).expect("a held frame"))
+            0
+        fn drop(&mut self, frame: i32) -> i32:
+            _ := self.held.remove(&frame)
+            0
+        fn show(&mut self, frame: i32, slot: i32, width: u32, height: u32) -> i32:
+            _ := self.shown.insert(slot, *self.held.get(&frame).expect("a held frame"))
+            0
+        fn pixels(&mut self, frame: i32, out: &mut List[u8]) -> i32:
+            0
+
+    fn start_of(frame: i64) -> i64:
+        frame * 1_000_000 / 30
+
+    it("shows the frame asked for: forward, held, after a jump, past the end"):
+        reel := box(Reel {})
+        let mut decoders = Decoders::new()
+        $.with(Media=reel):
+            for frame in [0, 1, 2, 2, 5, 80, 17, 89, 95, 40]:
+                code := decoders.show(&[Request { file: 1, micros: start_of(frame), slot: 3 }])
+                assert_equal(code, 0)
+                assert_equal(reel.shows(3), if frame > 89: 89 else: frame)
+        # The start, then a restart at 80, 17, 89 and 40.
+        assert_equal(reel.processes.len(), 5)
+
+    it("plays backwards with one restart a run, then lets go of its frames"):
+        reel := box(Reel {})
+        let mut decoders = Decoders::new()
+        $.with(Media=reel):
+            for back in 0..80:
+                frame := 79 - i64(back)
+                _ := decoders.show(&[Request { file: 1, micros: start_of(frame), slot: 0 }])
+                assert_equal(reel.shows(0), frame)
+            assert(reel.processes.len() <= 5, reason="${reel.processes.len()} restarts")
+            assert(reel.held.len() <= 31, reason="one run and the last frame")
+            decoders.close()
+        assert_equal(reel.held.len(), 0)
+        assert_equal(reel.live(), 0)
+
+    it("bounds the decoders running, but never stops one the frame needs"):
+        reel := box(Reel {})
+        let mut decoders = Decoders::new()
+        $.with(Media=reel):
+            for file in 0..12:
+                _ := decoders.show(&[Request { file: i32(file), micros: 100_000, slot: 0 }])
+            assert_equal(reel.live(), LIVE)
+            # The files drawn first were stopped.
+            assert_equal(reel.processes[0], -1)
+            assert(reel.processes[11] >= 0)
+            # A batch larger than `LIVE` keeps every decoder it asks for,
+            # and the next frame runs them all on without a restart.
+            for micros in [300_000, 333_333]:
+                batch := [for file in 0..12 => Request { file: i32(file), micros, slot: 1 }]
+                assert_equal(decoders.show(&batch), 0)
+        assert_equal(reel.live(), 12)
+        assert_equal(reel.processes.len(), 24)
+
+    it("reads sound alone, tags and VP9 from ffprobe's answer"):
+        assert_equal(
+            stream_of("""{"streams":[{"codec_type":"audio"}],"format":{"duration":"2.5"}}"""),
+            .Some(Stream { seconds: 2.5, has_sound: true }),
+        )
+        assert_equal(stream_of("""{"streams":[],"format":{}}"""), .None)
+        video := """{"streams":[{"codec_type":"video","codec_name":"vp9","width":1280,"height":720,"r_frame_rate":"24000/1001"}],"format":{}}"""
+        found := stream_of(video).unwrap_or(Stream {})
+        assert_equal((found.codec, found.untagged_hd, found.num), ("libvpx-vp9", true, 24000))
+        assert_equal(frame_at(&found, 1_001_000), 24)

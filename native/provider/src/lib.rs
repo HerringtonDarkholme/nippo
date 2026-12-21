@@ -3,8 +3,8 @@
 //!
 //! It decides nothing. hd lays text out, builds every frame's display
 //! program, and picks the encoder's arguments. This library shapes text,
-//! draws the program hd encodes, and pipes pixels into ffmpeg, which writes
-//! the file hd names.
+//! draws the program hd encodes, runs the ffmpeg commands hd writes, and
+//! pipes pixels out of and into them.
 
 mod canvas;
 mod encoder;
@@ -45,6 +45,9 @@ pub(crate) struct Shared {
     pub frames: HashMap<i32, (u32, u32, Arc<Vec<u8>>)>,
 }
 
+/// What the encoder gets for one frame: hd's bytes, then the pixels.
+pub(crate) type Written = (Vec<u8>, Arc<Vec<u8>>);
+
 /// A running ffmpeg, the thread that feeds it frames, and the file of this
 /// library's it writes to. The canvas hands a frame to the thread and goes
 /// on drawing the next while ffmpeg encodes.
@@ -52,7 +55,7 @@ pub(crate) struct Pipe {
     pub child: Child,
     /// Frames for the writer thread; dropping it ends ffmpeg's input. A
     /// repeated frame is the same buffer sent again.
-    pub frames: Option<SyncSender<Arc<Vec<u8>>>>,
+    pub frames: Option<SyncSender<Written>>,
     /// Buffers the writer is done with, to reuse once nothing else holds them.
     pub spare: Receiver<Arc<Vec<u8>>>,
     /// The writer thread: false if ffmpeg stopped taking frames.
