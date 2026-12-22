@@ -10,7 +10,10 @@ use pkg.delivery.{Leveling, leveling}
 use pkg.display.Program
 use pkg.geom.{Affine, Size}
 use pkg.matroska.FrameStream
+use std.fs.FsWrite
+use std.process.{Command, Process}
 use pkg.native.{BAD_KERNEL, Gpu, Media, Output, Shaper, describe}
+use pkg.scratch.keep
 use pkg.node.{Drawing, Node, add}
 use pkg.plan.{Pipelines, Planner}
 use pkg.shading.{LOAD, STORE, YUV420, frame, geometry_frame, last_frame}
@@ -136,7 +139,7 @@ pub fn holds_frames(profile: ExportProfile) -> bool:
         _ => false
 
 ## The ffmpeg arguments that read the frames and encode `profile`.
-## `inputs` are the output's numbers for the audio files, in order.
+## `inputs` are the audio files' paths, in order.
 ## `yuv`: frames arrive as `YUV420` writes them (see `gpu_yuv`).
 ##
 ## The frames arrive as Matroska (`pkg.matroska`), each stamped with its
@@ -144,7 +147,7 @@ pub fn holds_frames(profile: ExportProfile) -> bool:
 pub fn encoder_args(
     video: &Video,
     profile: ExportProfile,
-    inputs: List[i32] = [],
+    inputs: List[string] = [],
     level: Leveling? = .None,
     yuv: bool = false,
 ) -> List[string]:
@@ -157,8 +160,8 @@ pub fn encoder_args(
         ["-fps_mode", "cfr", "-r", rate_arg(video.rate)]
     let mut audio: List[string] = []
     if !inputs.is_empty():
-        for number in inputs:
-            audio.extend(["-i", "{input$number}"])
+        for file in inputs:
+            audio.extend(["-i", file])
         audio.extend(
             [
                 "-filter_complex",
@@ -447,26 +450,29 @@ impl Painter:
         self.last = .Some(program)
         .Ok(())
 
-## Hands the audio to the output, starts it, and opens the GPU on it.
+## An audio track as a file ffmpeg can read.
+fn kept!(bytes: &List[u8]) -> Result[string, RenderError] $ FsWrite:
+    match keep!(bytes):
+        .Ok(path) => .Ok(path)
+        .Err(reason) => .Err(.Native("add an audio track", reason))
+
+## Starts the output with its audio, and opens the GPU on it.
 ## Without `sound`, the output gets the picture alone.
 fn start!(
     video: &Video,
     profile: ExportProfile,
     path: string,
     sound: bool = true,
-) -> Result[Painter, RenderError] $ Gpu + Output + Media:
+) -> Result[Painter, RenderError] $ FsWrite + Process + Gpu + Output + Media:
     level := if sound: level_for!(video, profile)? else: .None
-    let mut inputs: List[i32] = []
+    let mut inputs: List[string] = []
     if sound && profile != .Png:
         for track in &video.audio:
-            number := $.use(Output).input(&track.bytes)
-            check(number, "add an audio track")?
-            inputs.push(number)
+            inputs.push(kept!(&track.bytes)?)
     yuv := gpu_yuv(video, profile)
-    session := $.use(Output).start(
-        encoder_args(video, profile, inputs=inputs, level=level, yuv=yuv).join("\u{1f}"),
-        path,
-    )
+    let mut args = encoder_args(video, profile, inputs=inputs, level=level, yuv=yuv)
+    args.push(path)
+    session := $.use(Output).start(args.join("\u{1f}"))
     check(session, "start the encoder")?
     width := u32(video.target.width)
     height := u32(video.target.height)
@@ -483,12 +489,11 @@ fn start!(
     # Still images go to the GPU once; the resolver draws them by id.
     let mut pictures = video.pictures()
     for still in &video.images:
-        let mut size: List[f32] = [0.0, 0.0]
-        id := $.use(Gpu).image(&still.bytes, &mut size)
-        check(id, "decode image ${still.provenance.source}")?
+        id := $.use(Gpu).image(&still.rgba, u32(still.width), u32(still.height))
+        check(id, "load image ${still.provenance.source}")?
         _ := pictures.insert(
             still.name,
-            Picture { id: u32(id), size: Size { width: f64(size[0]), height: f64(size[1]) } },
+            Picture { id: u32(id), size: Size { width: still.width, height: still.height } },
         )
     .Ok(
         Painter {
@@ -510,9 +515,7 @@ fn finish!(
     _ := $.use(Gpu).timings(&mut timings)
     let mut decoders = painter.decoders
     decoders.close()
-    match $.use(Output).finish!():
-        .Ok(_) => pass
-        .Err(code) => return .Err(.Native("finish encoding", describe(code)))
+    check($.use(Output).finish(), "finish encoding")?
     let mut report = painter.report
     report.seconds_total = f64(elapsed(started).as_milliseconds()) / 1000.0
     report.seconds_native = timings[0] / 1.0e9
@@ -529,7 +532,10 @@ pub fn render!(
     path: string,
     profile: ExportProfile,
     progress: bool = false,
-) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock + Console:
+) -> Result[
+    Report,
+    RenderError,
+] $ FsWrite + Process + Gpu + Output + Shaper + Media + Clock + Console:
     started := monotonic()
     let mut painter = start!(video, profile, path)?
     frames := video.rate.frames_in(video.duration)
@@ -563,7 +569,7 @@ pub fn profile_render!(
     from: Time,
     until: Time,
     every: Time,
-) -> Result[List[Slice], RenderError] $ Gpu + Output + Shaper + Media + Clock:
+) -> Result[List[Slice], RenderError] $ FsWrite + Process + Gpu + Output + Shaper + Media + Clock:
     let mut painter = start!(video, export, path)?
     let mut slices: List[Slice] = []
     let mut timings: List[f64] = [0.0, 0.0, 0.0]
@@ -595,7 +601,10 @@ pub fn profile_render!(
     .Ok(slices)
 
 ## The gain a loudness target asks for, if the video has one and sound.
-fn level_for!(video: &Video, profile: ExportProfile) -> Result[Leveling?, RenderError] $ Media:
+fn level_for!(
+    video: &Video,
+    profile: ExportProfile,
+) -> Result[Leveling?, RenderError] $ FsWrite + Process:
     match video.loudness:
         .Some(target) if profile != .Png && !video.audio.is_empty() =>
             match leveling!(video, target):
@@ -611,7 +620,7 @@ pub fn frames!(
     last: i64,
     path: string,
     profile: ExportProfile,
-) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock:
+) -> Result[Report, RenderError] $ FsWrite + Process + Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
     let mut painter = start!(video, profile, path, sound=false)?
     total := video.rate.frames_in(video.duration)
@@ -629,7 +638,7 @@ pub fn assemble!(
     list: string,
     path: string,
     profile: ExportProfile,
-) -> Result[Leveling?, RenderError] $ Output + Media:
+) -> Result[Leveling?, RenderError] $ FsWrite + Process:
     level := level_for!(video, profile)?
     let mut args: List[string] = [
         "-y",
@@ -645,9 +654,7 @@ pub fn assemble!(
     ]
     if !video.audio.is_empty():
         for track in &video.audio:
-            number := $.use(Output).input(&track.bytes)
-            check(number, "add an audio track")?
-            args.extend(["-i", "{input$number}"])
+            args.extend(["-i", kept!(&track.bytes)?])
         args.extend(
             [
                 "-filter_complex",
@@ -668,11 +675,10 @@ pub fn assemble!(
         .Vp9Alpha => ["-f", "webm"]
         _ => ["-movflags", "+faststart", "-f", "mp4"]
     args.extend(container)
-    session := $.use(Output).start(args.join("\u{1f}"), path)
-    check(session, "start joining the segments")?
-    match $.use(Output).finish!():
+    args.push(path)
+    match Command::new("ffmpeg").args(args).run!():
         .Ok(_) => .Ok(level)
-        .Err(code) => .Err(.Native("join the segments", describe(code)))
+        .Err(error) => .Err(.Native("join the segments", "$error"))
 
 ## A short piece of the video, for motion review.
 pub fn interval!(
@@ -680,7 +686,7 @@ pub fn interval!(
     span: Span,
     path: string,
     profile: ExportProfile,
-) -> Result[Report, RenderError] $ Gpu + Output + Shaper + Media + Clock:
+) -> Result[Report, RenderError] $ FsWrite + Process + Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
     let mut painter = start!(video, profile, path)?
     first := span.start.frame_index(video.rate)
@@ -696,7 +702,7 @@ pub fn still!(
     video: &Video,
     time: Time,
     path: string,
-) -> Result[void, RenderError] $ Gpu + Output + Shaper + Media + Clock:
+) -> Result[void, RenderError] $ FsWrite + Process + Gpu + Output + Shaper + Media + Clock:
     started := monotonic()
     let mut painter = start!(video, .Png, path)?
     painter.paint(video, time.frame_index(video.rate))?
@@ -710,7 +716,7 @@ pub fn sheet!(
     every: Time,
     columns: usize,
     path: string,
-) -> Result[void, RenderError] $ Gpu + Output + Shaper + Media + Clock:
+) -> Result[void, RenderError] $ FsWrite + Process + Gpu + Output + Shaper + Media + Clock:
     across := if columns < 1: 1 else: columns
     let mut times: List[Time] = []
     let t = Time::zero()

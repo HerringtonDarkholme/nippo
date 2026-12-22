@@ -13,9 +13,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
@@ -78,130 +76,45 @@ struct Canvas {
     resources: Resources,
 }
 
-/// The canvas runs on a thread of its own, so hd builds the next frames
-/// while this one is encoded, drawn and read back. Draws and repeats are
-/// posted: hd goes on at once, up to `DRAWS_AHEAD` draws ahead, and a
-/// failure is reported by a later call. Every other call
-/// waits for its answer. The canvas is made on its thread and never
-/// leaves it.
-struct Worker {
-    jobs: Option<SyncSender<Job>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    /// The first failure of a posted job, `OK` until then.
-    failed: Arc<AtomicI32>,
-    /// Draws posted and not yet run, and the signal that one has run.
-    draws: Arc<(Mutex<usize>, Condvar)>,
+/// The canvas, and the time hd spends in it. A panic inside a call (wgpu
+/// reports some errors that way) fails that call and every later one,
+/// rather than ending the program.
+struct Host {
+    canvas: Option<Canvas>,
     /// Nanoseconds hd spent in canvas calls.
     in_calls: f64,
 }
 
-type Job = Box<dyn FnOnce(&mut Canvas) + Send>;
-
-impl Worker {
-    fn new() -> Worker {
-        let (jobs, inbox) = sync_channel::<Job>(DRAWS_AHEAD);
-        let thread = std::thread::Builder::new()
-            .name("nippo canvas".into())
-            .spawn(move || {
-                let mut canvas = Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), fonts: Vec::new(), resources: Resources::new() };
-                for job in inbox {
-                    job(&mut canvas);
-                }
-            })
-            .ok();
-        Worker { jobs: Some(jobs), thread, failed: Arc::new(AtomicI32::new(OK)), draws: Arc::new((Mutex::new(0), Condvar::new())), in_calls: 0.0 }
-    }
-
-    /// Runs `f` on the canvas's thread and waits for its answer.
-    fn call<R: Send + 'static>(&mut self, f: impl FnOnce(&mut Canvas) -> R + Send + 'static) -> Option<R> {
+impl Host {
+    fn call<R>(&mut self, f: impl FnOnce(&mut Canvas) -> R) -> Option<R> {
         let started = Instant::now();
-        let (answer, answered) = sync_channel(1);
-        let sent = self.jobs.as_ref()?.send(Box::new(move |canvas: &mut Canvas| {
-            let _ = answer.send(f(canvas));
-        }));
-        let result = sent.ok().and_then(|_| answered.recv().ok());
+        let mut canvas = self.canvas.take()?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut canvas))).ok();
+        if result.is_some() {
+            self.canvas = Some(canvas);
+        }
         self.in_calls += started.elapsed().as_nanos() as f64;
         result
     }
 
-    /// Queues `f` without waiting; the code of an earlier failure, if any.
-    fn post(&mut self, f: impl FnOnce(&mut Canvas) -> i32 + Send + 'static) -> i32 {
-        let started = Instant::now();
-        let failed = self.failed.load(Ordering::Acquire);
-        if failed != OK {
-            return failed;
-        }
-        let flag = Arc::clone(&self.failed);
-        let Some(jobs) = self.jobs.as_ref() else { return NOT_OPEN };
-        let sent = jobs.send(Box::new(move |canvas: &mut Canvas| {
-            let code = f(canvas);
-            if code != OK {
-                let _ = flag.compare_exchange(OK, code, Ordering::AcqRel, Ordering::Acquire);
-            }
-        }));
-        self.in_calls += started.elapsed().as_nanos() as f64;
-        if sent.is_err() { GPU_FAILED } else { OK }
-    }
-
-    /// Posts a draw once fewer than `DRAWS_AHEAD` wait to run: a draw
-    /// holds its frame's footage until it runs.
-    fn post_draw(&mut self, f: impl FnOnce(&mut Canvas) -> i32 + Send + 'static) -> i32 {
-        let started = Instant::now();
-        {
-            let (count, ran) = &*self.draws;
-            let mut waiting = count.lock().unwrap_or_else(|e| e.into_inner());
-            while *waiting >= DRAWS_AHEAD {
-                // A canvas thread that died (a panic) never counts down.
-                if self.thread.as_ref().is_none_or(|t| t.is_finished()) {
-                    return GPU_FAILED;
-                }
-                waiting = ran.wait_timeout(waiting, Duration::from_millis(100)).map(|(w, _)| w).unwrap_or_else(|e| e.into_inner().0);
-            }
-            *waiting += 1;
-        }
-        self.in_calls += started.elapsed().as_nanos() as f64;
-        let draws = Arc::clone(&self.draws);
-        self.post(move |canvas| {
-            let code = f(canvas);
-            let (count, ran) = &*draws;
-            *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-            ran.notify_one();
-            code
-        })
-    }
-
-    /// The failure of a posted job, if any, else `code`.
-    fn or_failed(&self, code: i32) -> i32 {
-        let failed = self.failed.load(Ordering::Acquire);
-        if failed != OK { failed } else { code }
+    fn code(&mut self, f: impl FnOnce(&mut Canvas) -> i32) -> i32 {
+        self.call(f).unwrap_or(GPU_FAILED)
     }
 }
 
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.jobs = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-/// Draws hd may post before it waits for the canvas: each may hold
-/// decoded footage frames, 8 MB each at 1080p.
-const DRAWS_AHEAD: usize = 16;
-
-unsafe fn worker<'a>(this: *mut c_void) -> &'a mut Worker {
-    &mut *(this as *mut Worker)
+unsafe fn host<'a>(this: *mut c_void) -> &'a mut Host {
+    &mut *(this as *mut Host)
 }
 
 #[no_mangle]
 pub extern "C" fn canvas_create() -> *mut c_void {
-    instance(Worker::new())
+    let canvas = Canvas { gpu: None, target: None, scene: Scene::new(), images: Vec::new(), fonts: Vec::new(), resources: Resources::new() };
+    instance(Host { canvas: Some(canvas), in_calls: 0.0 })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_destroy(this: *mut c_void) {
-    release::<Worker>(this)
+    release::<Host>(this)
 }
 
 fn gpu() -> Option<Gpu> {
@@ -224,7 +137,7 @@ fn gpu() -> Option<Gpu> {
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_open(this: *mut c_void, width: u32, height: u32, session: i32) -> i32 {
-    worker(this).call(move |canvas| open(canvas, width, height, session)).unwrap_or(GPU_FAILED)
+    host(this).code(|canvas| open(canvas, width, height, session))
 }
 
 fn open(canvas: &mut Canvas, width: u32, height: u32, session: i32) -> i32 {
@@ -283,7 +196,7 @@ fn readback_ring(device: &wgpu::Device, size: u64) -> Vec<wgpu::Buffer> {
 /// as they are. A negative `pipeline` sends the frame's RGBA again.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_output(this: *mut c_void, pipeline: i32, bytes: u32, groups_x: u32, groups_y: u32) -> i32 {
-    worker(this).call(move |canvas| output(canvas, pipeline, bytes, groups_x, groups_y)).unwrap_or(GPU_FAILED)
+    host(this).code(|canvas| output(canvas, pipeline, bytes, groups_x, groups_y))
 }
 
 fn output(canvas: &mut Canvas, pipeline: i32, bytes: u32, groups_x: u32, groups_y: u32) -> i32 {
@@ -662,8 +575,7 @@ fn send(session: i32, head: Vec<u8>, pixels: Arc<Vec<u8>>, waited: &mut f64) -> 
     let frames = {
         let shared = shared();
         let Some(pipe) = shared.sessions.get(&session) else { return NOT_OPEN };
-        let Some(frames) = pipe.frames.as_ref() else { return NOT_OPEN };
-        frames.clone()
+        pipe.frames.clone()
     };
     let started = Instant::now();
     let sent = frames.send((head, pixels));
@@ -786,11 +698,10 @@ fn read_back(gpu: &Gpu, target: &mut Target) -> i32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_draw(this: *mut c_void, list: *const f32, list_len: usize, head: *const u8, head_len: usize) -> i32 {
-    let (list, head) = (floats(list, list_len).to_vec(), bytes(head, head_len).to_vec());
-    // The footage frames this frame draws, as Media left them for it:
-    // Media fills the table for the next frame while this one draws.
+    let (list, head) = (floats(list, list_len), bytes(head, head_len).to_vec());
+    // The footage frames this frame draws, as Media left them for it.
     let frames = shared().frames.clone();
-    worker(this).post_draw(move |canvas| draw(canvas, &list, &frames, head))
+    host(this).code(|canvas| draw(canvas, list, &frames, head))
 }
 
 fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames, head: Vec<u8>) -> i32 {
@@ -861,7 +772,7 @@ fn draw(canvas: &mut Canvas, list: &[f32], frames: &Frames, head: Vec<u8>) -> i3
     OK
 }
 
-/// With NIPPO_TIMES set, where the canvas thread's time goes, printed every
+/// With NIPPO_TIMES set, where the canvas's time goes, printed every
 /// 300 frames: decoding the list (offscreen renders and dispatches
 /// included), the final Vello render, submitting, reading back, in all.
 mod times {
@@ -891,7 +802,7 @@ mod times {
 #[no_mangle]
 pub unsafe extern "C" fn canvas_repeat(this: *mut c_void, head: *const u8, head_len: usize) -> i32 {
     let head = bytes(head, head_len).to_vec();
-    worker(this).post(move |canvas| repeat(canvas, head))
+    host(this).code(|canvas| repeat(canvas, head))
 }
 
 fn repeat(canvas: &mut Canvas, head: Vec<u8>) -> i32 {
@@ -912,24 +823,20 @@ fn repeat(canvas: &mut Canvas, head: Vec<u8>) -> i32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_flush(this: *mut c_void) -> i32 {
-    let w = worker(this);
-    let code = w
-        .call(|canvas| match (canvas.gpu.as_ref(), canvas.target.as_mut()) {
-            (Some(gpu), Some(target)) => drain(gpu, target),
-            _ => NOT_OPEN,
-        })
-        .unwrap_or(GPU_FAILED);
-    w.or_failed(code)
+    host(this).code(|canvas| match (canvas.gpu.as_ref(), canvas.target.as_mut()) {
+        (Some(gpu), Some(target)) => drain(gpu, target),
+        _ => NOT_OPEN,
+    })
 }
 
-/// Writes nanoseconds hd spent in canvas calls, and the canvas's thread
-/// spent waiting for the GPU and for the encoder, then resets them.
+/// Writes nanoseconds hd spent in canvas calls, and of those waiting for
+/// the GPU and for the encoder, then resets them.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_timings(this: *mut c_void, out: *mut f64, out_len: usize) -> i32 {
     if out.is_null() || out_len < 3 {
         return BAD_INPUT;
     }
-    let w = worker(this);
+    let w = host(this);
     let waits = w.call(|canvas| match canvas.target.as_mut() {
         Some(target) => {
             let waits = (target.gpu_wait, target.encoder_wait);
@@ -948,47 +855,36 @@ pub unsafe extern "C" fn canvas_timings(this: *mut c_void, out: *mut f64, out_le
     OK
 }
 
-/// Decodes a PNG or JPEG; writes its width and height into `size` and
-/// returns its id.
+/// Keeps an image's straight-alpha RGBA pixels; its id.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_image(this: *mut c_void, data: *const u8, data_len: usize, size: *mut f32, size_len: usize) -> i32 {
-    if size.is_null() || size_len < 2 {
+pub unsafe extern "C" fn canvas_image(this: *mut c_void, rgba: *const u8, rgba_len: usize, width: u32, height: u32) -> i32 {
+    if rgba_len == 0 || rgba_len as u64 != width as u64 * height as u64 * 4 {
         return BAD_INPUT;
     }
-    let data = bytes(data, data_len).to_vec();
-    let Some((id, width, height)) = worker(this).call(move |canvas| image(canvas, &data)).flatten() else { return BAD_INPUT };
-    let out = std::slice::from_raw_parts_mut(size, size_len);
-    out[0] = width as f32;
-    out[1] = height as f32;
-    id
-}
-
-fn image(canvas: &mut Canvas, data: &[u8]) -> Option<(i32, u32, u32)> {
-    let decoded = image::load_from_memory(data).ok()?;
-    let pixels = decoded.to_rgba8();
-    let (width, height) = pixels.dimensions();
-    let image = ImageData {
-        data: Blob::new(std::sync::Arc::new(pixels.into_raw())),
-        format: ImageFormat::Rgba8,
-        alpha_type: ImageAlphaType::Alpha,
-        width,
-        height,
-    };
-    canvas.images.push(ImageBrush::new(image));
-    Some(((canvas.images.len() - 1) as i32, width, height))
+    let pixels = bytes(rgba, rgba_len).to_vec();
+    host(this).code(|canvas| {
+        canvas.images.push(ImageBrush::new(ImageData {
+            data: Blob::new(Arc::new(pixels)),
+            format: ImageFormat::Rgba8,
+            alpha_type: ImageAlphaType::Alpha,
+            width,
+            height,
+        }));
+        (canvas.images.len() - 1) as i32
+    })
 }
 
 /// Compiles a compute shader from complete WGSL; its id, or `BAD_KERNEL`
 /// with the compiler's message in `message`, cut to fit and padded with zeros.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_compile(this: *mut c_void, wgsl: *const u8, wgsl_len: usize, message: *mut u8, message_len: usize) -> i32 {
-    let source = text(wgsl, wgsl_len).to_string();
-    let result = worker(this).call(move |canvas| {
+    let source = text(wgsl, wgsl_len);
+    let result = host(this).call(|canvas| {
         if canvas.gpu.is_none() {
             canvas.gpu = gpu();
         }
         let Some(gpu) = canvas.gpu.as_ref() else { return Err(None) };
-        canvas.resources.compile(&gpu.device, &source).map_err(Some)
+        canvas.resources.compile(&gpu.device, source).map_err(Some)
     });
     let Some(result) = result else { return GPU_FAILED };
     match result {

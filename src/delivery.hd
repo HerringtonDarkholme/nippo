@@ -5,8 +5,10 @@
 
 use pkg.check.Finding
 use pkg.loudness.{Loudness, RATE, integrated, peak}
-use pkg.decode.{Decoders, open, sound}
-use pkg.native.{Media, describe}
+use std.fs.FsWrite
+use std.process.Process
+use pkg.decode.{open, pixels, sound}
+use pkg.native.describe
 use pkg.prepare.AudioClip
 use pkg.time.Time
 use pkg.video.Video
@@ -27,7 +29,7 @@ pub struct Leveling:
 pub let CODEC_HEADROOM: f64 = 1.0
 
 ## The gain `video` needs for `target`, from its mixed sound.
-pub fn leveling!(video: &Video, target: Loudness) -> Result[Leveling, string] $ Media:
+pub fn leveling!(video: &Video, target: Loudness) -> Result[Leveling, string] $ FsWrite + Process:
     mixed := program!(video)?
     measured := integrated(&mixed)
     if measured <= -199.0:
@@ -86,7 +88,7 @@ fn held(samples: &List[f32], gain_db: f64, ceiling: f64) -> List[f32]:
 
 ## The video's sound mixed as the encoder will, mono 48 kHz, as long as
 ## the picture.
-pub fn program!(video: &Video) -> Result[List[f32], string] $ Media:
+pub fn program!(video: &Video) -> Result[List[f32], string] $ FsWrite + Process:
     total := video.rate.at(video.rate.frames_in(video.duration)).seconds()
     length := usize(total * RATE)
     let mut out: List[f32] = [for _ in 0..length => 0.0f32]
@@ -108,10 +110,10 @@ pub fn program!(video: &Video) -> Result[List[f32], string] $ Media:
     .Ok(out)
 
 ## A track's sound from its file's start, mono 48 kHz: WAV read here,
-## anything else decoded by `Media`. Channels are summed at 1/√n each, as
+## anything else decoded by ffmpeg. Channels are summed at 1/√n each, as
 ## ffmpeg's `-ac 1` does for stereo, so a stereo WAV measures as its
 ## export will (`check_export!`) and near what BS.1770 reads in stereo.
-fn mono!(track: &AudioClip) -> Result[List[f32], string] $ Media:
+fn mono!(track: &AudioClip) -> Result[List[f32], string] $ FsWrite + Process:
     match decode_wav(&track.bytes):
         .Ok(pcm) =>
             frames := pcm.data.len() / usize(pcm.channels * 2)
@@ -126,11 +128,11 @@ fn mono!(track: &AudioClip) -> Result[List[f32], string] $ Media:
             .Ok(resample(&samples, f64(pcm.rate)))
         .Err(_) => decoded!(&track.bytes, track.provenance.source)
 
-fn decoded!(bytes: &List[u8], name: string) -> Result[List[f32], string] $ Media:
-    let (file, stream) = match open(bytes):
+fn decoded!(bytes: &List[u8], name: string) -> Result[List[f32], string] $ FsWrite + Process:
+    let (file, _) = match open!(bytes):
         .Ok(found) => found
         .Err(code) => return .Err("$name isn't sound ffprobe can read (${describe(code)})")
-    match sound(file, stream.seconds):
+    match sound!(file):
         .Ok(samples) => .Ok(samples)
         .Err(code) => .Err("$name's sound didn't decode (${describe(code)})")
 
@@ -169,9 +171,9 @@ pub fn check_export!(
     export: &List[u8],
     references: &List[(Time, List[u8])],
     alpha: bool,
-) -> List[Finding] $ Media:
+) -> List[Finding] $ FsWrite + Process:
     let mut out: List[Finding] = []
-    let (file, stream) = match open(export):
+    let (file, stream) = match open!(export):
         .Ok(found) => found
         .Err(code) =>
             out.push(
@@ -216,10 +218,8 @@ pub fn check_export!(
         )
     if !video.audio.is_empty() && !stream.has_sound:
         out.push(problem("export sound", "a sound stream", "none", "the audio graph failed"))
-    let mut decoders = Decoders::new()
     for (t, png) in references:
-        out.extend(compare!(&mut decoders, file, t, png, usize(width), usize(height), alpha))
-    decoders.close()
+        out.extend(compare!(file, t, png, usize(width), usize(height), alpha))
     match video.loudness:
         .Some(target) if stream.has_sound =>
             match decoded!(export, "the export"):
@@ -257,23 +257,21 @@ pub fn check_export!(
     out
 
 fn compare!(
-    decoders: &mut Decoders,
     file: i32,
     t: Time,
     png: &List[u8],
     width: usize,
     height: usize,
     alpha: bool,
-) -> List[Finding] $ Media:
+) -> List[Finding] $ FsWrite + Process:
     let mut out: List[Finding] = []
-    still := match open(png):
+    still := match open!(png):
         .Ok((number, _)) => number
         .Err(code) => code
     size := width * height * 4
-    let mut drawn: List[u8] = [for _ in 0..size => 0u8]
-    let mut shown: List[u8] = [for _ in 0..size => 0u8]
     micros := t.flicks * 10 / 7056
-    if still < 0 || decoders.pixels(still, 0, &mut drawn) < 0:
+    drawn := pixels!(still, 0).unwrap_or([])
+    if drawn.len() != size:
         out.push(
             problem(
                 "export frames",
@@ -283,17 +281,21 @@ fn compare!(
             ),
         )
         return out
-    got := decoders.pixels(file, micros, &mut shown)
-    if got < 0:
-        out.push(
-            problem(
-                "export frames",
-                "a frame at ${t.seconds()} s",
-                "none (${describe(got)})",
-                "the export is short or unreadable",
-            ),
-        )
-        return out
+    shown := match pixels!(file, micros):
+        .Ok(rgba) if rgba.len() == size => rgba
+        got =>
+            why := match got:
+                .Ok(_) => "a frame of another size"
+                .Err(code) => describe(code)
+            out.push(
+                problem(
+                    "export frames",
+                    "a frame at ${t.seconds()} s",
+                    "none ($why)",
+                    "the export is short or unreadable",
+                ),
+            )
+            return out
     channels := if alpha: 4 else: 3
     let mut sums: List[f64] = [0.0, 0.0, 0.0, 0.0]
     let count = 0

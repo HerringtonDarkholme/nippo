@@ -1,0 +1,47 @@
+## Files nippo hands to ffmpeg: a clip's or a sound's bytes, kept in one
+## temporary folder until the command ends.
+
+use std.fs.{FsWrite, write_bytes}
+use std.path.Path
+
+## The folder, once a file is kept, and how many files it has held.
+let mut FOLDER: Path? = .None
+let COUNT: i64 = 0
+
+## Writes `bytes` to a file of its own; its path, or why it couldn't.
+pub fn keep!(bytes: &List[u8]) -> Result[string, string] $ FsWrite:
+    folder := match FOLDER:
+        .Some(path) => path
+        .None =>
+            made := match $.use(FsWrite).create_temp_dir!("nippo"):
+                .Ok(path) => path
+                .Err(error) => return .Err("$error")
+            FOLDER = .Some(made)
+            made
+    path := folder.join("$COUNT")
+    COUNT += 1
+    match write_bytes!(path, bytes.clone()):
+        .Ok(_) => .Ok("$path")
+        .Err(error) => .Err("$error")
+
+## Removes every kept file.
+pub fn clear!() -> void $ FsWrite:
+    match FOLDER:
+        .Some(path) => _ := $.use(FsWrite).remove_temp_dir!(path)
+        .None => pass
+    FOLDER = .None
+
+tests:
+    use std.fs.{FsRead, MemoryFs, read_bytes}
+
+    it("keeps each file apart, and removes them all"):
+        fs := MemoryFs::new()
+        $.with(FsRead=fs, FsWrite=fs):
+            first := keep!(&[1, 2]).expect("kept")
+            second := keep!(&[3]).expect("kept")
+            assert_equal(read_bytes!(Path(first)).unwrap(), [1, 2])
+            assert_equal(read_bytes!(Path(second)).unwrap(), [3])
+            clear!()
+            assert(read_bytes!(Path(first)).is_err())
+            assert(keep!(&[4]).expect("kept again") != second)
+            clear!()

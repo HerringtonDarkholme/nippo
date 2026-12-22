@@ -12,7 +12,7 @@ Work is tracked in GitHub issues labeled `vnext`. This chapter lists what is bui
 - Linear light for effects: with `ColorPipeline::LinearToSdr`, load decodes sRGB, effects (blur, glow, masks, shaders) work in linear light, and store encodes it again; `working(c)` converts color parameters and `display(c)` grades as displayed (the film finish). Vello's own vector blending stays sRGB. fx-1 309–321 fps.
 - Text morphs: matched words glide, the rest fade, exact ends (`sentence`); `shift_words` moves words after layout.
 - Math: Typst formulas typeset by a dev task into retained SVGs, imported as outlines (`formula`).
-- Still images: PNG and JPEG prepared with header sizes, registered once per render.
+- Still images: PNG, JPEG and still WebP decoded in preparation, registered once per render.
 - Footage: probe once, decode forward per draw slot through ffmpeg, upload into a texture; picture on any clock (retime, slow motion, several times of one file in a frame); sound as an audio clip; onset analysis from the file's sound (`footage`: 213–243 fps with two 960×540 decodes a frame).
 - SVG import in hd: shapes, paths, transforms, `use`, gradients and ids; draw-on by path length; per-part edits by id (`diagram`).
 - Pinned fonts: Inter and JetBrains Mono in `fonts/`, checked by hash and registered with the shaper; renders no longer depend on the machine's fonts.

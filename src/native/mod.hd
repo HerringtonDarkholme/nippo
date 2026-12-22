@@ -2,8 +2,8 @@
 ##
 ## A C-ABI library provides them (see `native/provider`). Native code
 ## executes; it decides nothing. `Gpu` is one device for Vello, blurs and
-## the pixel kernels programs bring; `Output` writes the granted file
-## itself; `Media` runs ffmpeg and ffprobe and holds the frames they decode.
+## the pixel kernels programs bring; `Output` and
+## `Media` are the ffmpeg processes frames stream into and out of.
 
 ## Sets text in a font: the one thing hd can't do from font files alone.
 @host
@@ -38,8 +38,8 @@ pub trait Gpu:
     ## Gives the encoder `head`, then the last frame's pixels again.
     fn repeat(&mut self, head: &List[u8]) -> i32
     fn flush(&mut self) -> i32
-    ## Keeps decoded image bytes; returns its id and writes its size.
-    fn image(&mut self, bytes: &List[u8], size: &mut List[f32]) -> i32
+    ## Keeps an image's straight-alpha RGBA pixels; returns its id.
+    fn image(&mut self, rgba: &List[u8], width: u32, height: u32) -> i32
     ## Nanoseconds since the last call: inside draw/repeat/flush, waiting
     ## for the GPU, waiting for the encoder.
     fn timings(&mut self, out: &mut List[f64]) -> i32
@@ -53,27 +53,14 @@ pub trait Gpu:
     ## which is what reaches the encoder. A negative `pipeline` sends RGBA.
     fn output(&mut self, pipeline: i32, bytes: u32, groups_x: u32, groups_y: u32) -> i32
 
-## Runs ffmpeg and ffprobe on files it keeps, and holds decoded frames, so
-## their pixels never pass through hd. `pkg.decode` decides what to run and
-## which frames to keep. Arguments are joined by U+001F; `{file}` stands for
-## the kept file's path.
+## Runs ffmpeg and holds the frames it decodes, so their pixels never pass
+## through hd. `pkg.decode` decides what to run and which frames to keep.
 @host
 pub trait Media:
-    ## Keeps `bytes` in a file of its own. Returns the file's number.
-    fn keep(&mut self, bytes: &List[u8]) -> i32
-    ## Removes file `file`.
-    fn discard(&mut self, file: i32) -> i32
-    ## Runs ffprobe to its end and writes what it printed into `out`.
-    ## Returns the byte count; `SHORT` when `out` has too little room.
-    fn probe(&mut self, file: i32, args: string, out: &mut List[u8]) -> i32
-    ## Runs ffmpeg to its end and reads its output as little-endian floats.
-    ## Returns how many; `SHORT`, with the count in `out[0]`, when `out` has
-    ## too little room.
-    fn samples(&mut self, file: i32, args: string, out: &mut List[f32]) -> i32
-    ## Starts ffmpeg and reads its output in frames of `size` bytes, up to
-    ## `ahead` of them before they're asked for. Returns the process's
-    ## number without waiting for it.
-    fn start(&mut self, file: i32, args: string, size: u32, ahead: u32) -> i32
+    ## Starts ffmpeg with `args`, joined by U+001F, and reads its output in
+    ## frames of `size` bytes, up to `ahead` of them before they're asked
+    ## for. Returns the process's number without waiting for it.
+    fn start(&mut self, args: string, size: u32, ahead: u32) -> i32
     ## Waits for `process`'s next frame and holds it as `frame`. Returns 1,
     ## or 0 when the process has no more.
     fn next(&mut self, process: i32, frame: i32) -> i32
@@ -85,17 +72,15 @@ pub trait Media:
     fn drop(&mut self, frame: i32) -> i32
     ## Gives `frame`, `width` × `height` RGBA, to the GPU's upload command as `slot`.
     fn show(&mut self, frame: i32, slot: i32, width: u32, height: u32) -> i32
-    ## Copies `frame`'s bytes into `out`. Returns how many.
-    fn pixels(&mut self, frame: i32, out: &mut List[u8]) -> i32
 
-## Encodes frames and audio into a file the program was granted.
+## Runs the ffmpeg that takes the frames `Gpu` draws.
 @host
 pub trait Output:
-    fn input(&mut self, bytes: &List[u8]) -> i32
-    ## Starts an encoder with `args`, writing to `path`.
-    fn start(&mut self, args: string, path: string) -> i32
-    ## Waits for the encoder; returns the bytes it wrote to `path`.
-    fn finish!(&mut self) -> Result[i64, i32]
+    ## Starts ffmpeg with `args`, joined by U+001F; frames go to its input.
+    ## Returns the session's number, for `Gpu.open`.
+    fn start(&mut self, args: string) -> i32
+    ## Ends ffmpeg's input and waits for it: 0, or `ENCODER_FAILED`.
+    fn finish(&mut self) -> i32
 
 ## The codes a native call returns besides success (0 or more).
 pub let NO_GPU: i32 = -1

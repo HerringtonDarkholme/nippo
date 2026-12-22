@@ -25,6 +25,7 @@ use pkg.job.{
     split,
 }
 use pkg.native.{Gpu, Media, Output, Shaper}
+use pkg.scratch.clear
 use pkg.math.{RetainedMath, Typesetter}
 use pkg.prepare.{AssetRead, FontSet, FsAssets, RecordedSpeech, Speech, register_fonts}
 use pkg.render.{
@@ -93,6 +94,12 @@ pub type Commands = $ Args + Console + FsRead + FsWrite + Http + Process + Shape
 ## Runs the command line over `projects`: `list`, then `check`, `render`,
 ## `still` and the rest on the project it names.
 pub fn command_line!(projects: List[Project]) -> ExitCode $ Commands:
+    code := run_command!(projects)
+    # The files ffmpeg read are done with.
+    clear!()
+    code
+
+fn run_command!(projects: List[Project]) -> ExitCode $ Commands:
     options := match Options::parse_args():
         .Ok(options) => options
         .Err(error) => return error.exit()
@@ -305,7 +312,7 @@ fn deliver!(
 ) -> Result[
     List[Finding],
     string,
-] $ Console + FsRead + FsWrite + Shaper + Gpu + Media + Output + Clock:
+] $ Console + FsRead + FsWrite + Process + Shaper + Gpu + Media + Output + Clock:
     report := match render!(video, out, profile):
         .Ok(r) => r
         .Err(error) => return .Err("$error")
@@ -433,7 +440,7 @@ fn render_segment!(
     extension: string,
     profile: ExportProfile,
     id: string,
-) -> Result[Report, string] $ FsWrite + Shaper + Gpu + Media + Output + Clock:
+) -> Result[Report, string] $ FsWrite + Process + Shaper + Gpu + Media + Output + Clock:
     name := part_name(segment, extension)
     partial := "$dir/$name.partial"
     report := match frames!(video, segment.first, segment.last, partial, profile):
@@ -536,7 +543,7 @@ fn worker!(
     out: string,
     profile: ExportProfile,
     extension: string,
-) -> Result[void, string] $ FsWrite + Shaper + Gpu + Media + Output + Clock:
+) -> Result[void, string] $ FsWrite + Process + Shaper + Gpu + Media + Output + Clock:
     segments := job_segments(options, video)
     ids := [for id in options.identities.split(",") => id]
     for (k, part) in options.segments.split(",").enumerate():

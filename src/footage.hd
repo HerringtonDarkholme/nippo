@@ -9,8 +9,10 @@
 
 use std.crypto.sha256.sha256
 use pkg.geom.Size
+use std.fs.FsWrite
+use std.process.Process
 use pkg.decode.{open, sound}
-use pkg.native.{Media, describe}
+use pkg.native.describe
 use pkg.node.{Build, Child, Node, add}
 use pkg.prepare.{
     AssetRead,
@@ -65,11 +67,13 @@ impl Footage:
         AudioClip { bytes: self.bytes.clone(), provenance: self.provenance }
 
 ## Reads the file at `path` under the asset root and probes it.
-pub fn prepare_footage!(path: string) -> Result[Footage, PrepareError] $ Reading + Media:
+pub fn prepare_footage!(
+    path: string,
+) -> Result[Footage, PrepareError] $ Reading + FsWrite + Process:
     bytes := match $.use(AssetRead).read!(path):
         .Ok(b) => b
         .Err(reason) => return .Err(.Asset(path, reason))
-    let (handle, stream) = match open(&bytes):
+    let (handle, stream) = match open!(&bytes):
         .Ok(found) => found
         .Err(code) =>
             return .Err(.Asset(path, "it isn't footage ffprobe can read (${describe(code)})"))
@@ -87,10 +91,10 @@ pub fn prepare_footage!(path: string) -> Result[Footage, PrepareError] $ Reading
     )
 
 ## The footage's sound, analyzed once: loudness and onsets.
-pub fn analyze_footage!(footage: &Footage) -> Result[AudioAnalysis, PrepareError] $ Media:
+pub fn analyze_footage!(footage: &Footage) -> Result[AudioAnalysis, PrepareError] $ Process:
     if !footage.has_sound:
         return .Err(.Asset(footage.provenance.source, "it has no sound to analyze"))
-    match sound(footage.handle, footage.duration.seconds()):
+    match sound!(footage.handle):
         .Ok(samples) => .Ok(analyze_samples(&samples, 48000))
         .Err(code) =>
             .Err(.Asset(footage.provenance.source, "its sound didn't decode (${describe(code)})"))

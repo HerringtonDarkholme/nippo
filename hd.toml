@@ -22,3 +22,6 @@ Process = true
 
 [dev-capabilities]
 Env = true
+
+[dependencies]
+image = "github.com/HerringtonDarkholme/image-hd@0.1.0"

@@ -113,7 +113,7 @@ scene:
 
 ```hd
 fn build!() -> Result[List[Video], PrepareError] $ Preparing:
-    logo := prepare_image!("assets/logo.png")?      # PNG or JPEG
+    logo := prepare_image!("assets/logo.png")?      # PNG, JPEG or WebP
     music := audio_file!("assets/music.mp3")?       # anything ffmpeg reads: MP3, WAV, M4A, FLAC, Ogg
     clip := prepare_footage!("assets/clip.mp4")?    # a video file, with its sound
     shape := prepare_svg!("assets/shape.svg")?      # an SVG drawing
@@ -130,8 +130,8 @@ fn build!() -> Result[List[Video], PrepareError] $ Preparing:
 ```
 
 `AudioClip.at(1000ms)` starts a sound later, and `.from(...)`, `.gain_db(...)` and `.fade_out(...)`
-trim and shape it. Fonts may be `.ttf`, `.otf` or `.ttc` collections. Images other than PNG and JPEG
-are refused when the video is prepared, naming the file.
+trim and shape it. Fonts may be `.ttf`, `.otf` or `.ttc` collections. Images other than PNG, JPEG
+and still WebP are refused when the video is prepared, naming the file.
 
 Everything a project names comes from `dep.nippo`, one flat list: `use dep.nippo.{Video, text, ...}`.
 [`src/lib.hd`](../src/lib.hd) lists it. The [examples](https://github.com/HerringtonDarkholme/nippo/tree/examples/src/examples), on their own branch, show the rest of the API:
