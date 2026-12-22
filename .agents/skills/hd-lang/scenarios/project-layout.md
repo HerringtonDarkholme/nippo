@@ -86,8 +86,8 @@ pub fn completed(tasks: List[Task], number: usize) -> Result[List[Task], TaskErr
 pub fn listing(tasks: List[Task]) -> string:
     if tasks.is_empty():
         return "nothing to do"
-    lines := [for (index, task) in tasks.iter().enumerate()
-              => "${index + 1}. [${if task.done: "x" else: " "}] ${task.title}"]
+    lines := [for (index, task) in tasks.into_iter().enumerate()
+              => "${index + 1}. [${(if task.done: "x" else: " ")}] ${task.title}"]
     lines.join("\n")
 
 tests:
@@ -97,7 +97,7 @@ tests:
 
     it("completes by number"):
         tasks := [Task { title: "a" }, Task { title: "b" }]
-        assert_equal(completed(tasks, 2), .Ok([Task { title: "a" }, Task { title: "b", done: true }]))
+        assert_equal(completed(tasks.clone(), 2), .Ok([Task { title: "a" }, Task { title: "b", done: true }]))
         assert_equal(completed(tasks, 3), .Err(.NoSuchTask(3)))
 
     it("lists with numbers and marks"):
@@ -109,7 +109,7 @@ tests:
 ```hd
 use pkg.tasks.Task
 use std.fs.{FsError, FsRead, FsWrite, MemoryFs, read_text, stat, write_text}
-use std.encoding.json.{JsonError, decode, encode_pretty}
+use std.encoding.json.{JsonError, JsonWriteError, decode, encode_pretty}
 use std.testing.it_prop
 use std.path.Path
 
@@ -119,14 +119,16 @@ pub enum StorageError:
     File(@from error: FsError)
     @error("the task file is damaged")
     Format(@from error: JsonError)
+    @error("cannot encode the task file: $error")
+    Write(@from error: JsonWriteError)
 
 pub fn load!(path: Path) -> Result[List[Task], StorageError] $ FsRead:
     if stat!(path)?.is_none():
         return .Ok([])                      # first run: no file yet
     .Ok(decode::[List[Task]](read_text!(path)?)?)
 
-pub fn save!(path: Path, tasks: List[Task]) -> Result[void, StorageError] $ FsWrite:
-    write_text!(path, encode_pretty(tasks))?
+pub fn save!(path: Path, tasks: &List[Task]) -> Result[void, StorageError] $ FsWrite:
+    write_text!(path, encode_pretty(tasks)?)?
     .Ok(())
 
 tests:
@@ -134,13 +136,13 @@ tests:
         fs := MemoryFs::new()
         $.with(FsRead=fs, FsWrite=fs):
             assert_equal(load!(Path("todo.json")).ok(), .Some([]))
-            assert(save!(Path("todo.json"), [Task { title: "a" }]).is_ok())
+            assert(save!(Path("todo.json"), &[Task { title: "a" }]).is_ok())
             assert_equal(load!(Path("todo.json")).ok(), .Some([Task { title: "a" }]))
 
     it_prop("any task list loads back as saved", prop=fn!(tasks: List[Task]):
         fs := MemoryFs::new()
         $.with(FsRead=fs, FsWrite=fs):
-            assert(save!(Path("todo.json"), tasks).is_ok())
+            assert(save!(Path("todo.json"), &tasks).is_ok())
             assert_equal(load!(Path("todo.json")).ok(), .Some(tasks))
     )
 ```
@@ -192,10 +194,10 @@ pub fn run!(command: Command) -> Result[void, CommandError] $ Console + FsRead +
     tasks := load!(file)?
     match command:
         .Add(options) =>
-            save!(file, added(tasks, options.title)?)?
+            save!(file, &added(tasks, options.title)?)?
             println("added: ${options.title}")
         .Done(options) =>
-            save!(file, completed(tasks, options.number)?)?
+            save!(file, &completed(tasks, options.number)?)?
             println("done: ${options.number}")
         .List => println(listing(tasks))
     .Ok(())
@@ -243,18 +245,18 @@ use std.testing.{hd_run, temp_dir}
 
 it("keeps tasks between runs"):
     dir := temp_dir()                       # a fresh folder for this case
-    let added = hd_run!(*Command::new("todo").args(["add", "buy milk"]).current_dir(dir))
+    let added = hd_run!(Command { program: "todo", args: ["add", "buy milk"], current_dir: .Some(dir) })
     assert_equal(added.stdout, "added: buy milk\n")
-    let listed = hd_run!(*Command::new("todo").current_dir(dir))
+    let listed = hd_run!(Command { program: "todo", current_dir: .Some(dir) })
     assert_equal(listed.stdout, "1. [ ] buy milk\n")
 
 it("fails with a message and status 1"):
-    let out = hd_run!(*Command::new("todo").args(["done", "7"]).current_dir(temp_dir()))
+    let out = hd_run!(Command { program: "todo", args: ["done", "7"], current_dir: .Some(temp_dir()) })
     assert_equal(out.status, 1)
     assert_equal(out.stderr, "todo: there is no task 7\n")
 
 it("refuses an unknown command with status 2"):
-    let out = hd_run!(*Command::new("todo").arg("dance").current_dir(temp_dir()))
+    let out = hd_run!(Command { program: "todo", args: ["dance"], current_dir: .Some(temp_dir()) })
     assert_equal(out.status, 2)
 ```
 

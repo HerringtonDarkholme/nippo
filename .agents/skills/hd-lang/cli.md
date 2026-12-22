@@ -38,33 +38,29 @@ line, which `--format json` leaves out ([JSON output](#json-output-for-scripts))
 2. **Fix the first error first.** Later ones are often follow-ons.
 3. **Look up the code** in [diagnostics](reference/diagnostics.md) when
    the message alone does not give the fix.
-4. **Two tries at most per error.** Then stop guessing and look the item
-   up with `hd doc` ([explore](reference/explore.md)).
+4. **Two tries at most per error.** Then stop guessing and look the name
+   up ([find out](#find-out-instead-of-guessing)).
 5. `hd check` in a package skips test code: add `--tests` while working.
 
 ## Find out instead of guessing
 
-- **Read signatures, not bodies.** Every hd signature names its inputs,
-  output, errors and effects. `hd doc std.text.split` prints one item,
-  `hd doc std.text` a module, `hd doc pkg.cart.total` your own code;
-  `--private` adds private items.
-- **`hd doc` needs a package.** For single-file work, make one probe
-  package once and run `hd doc` there:
+Look a name up in this order:
 
-  ```sh
-  hd new /tmp/hd-probe --lib --vcs none
-  cd /tmp/hd-probe && hd doc std.collections.map
-  ```
+1. **The std pages**: grep [reference/std/](reference/std/README.md) for a name
+   or a job word, as in `grep -n 'fn trim' reference/std/*.md`. Each page
+   is what `hd doc` prints for one std module.
+2. **The std source**, for bodies and edge cases: `grep -rn 'fn trim' "$STD"`,
+   with `$STD` from the line in [explore](reference/explore.md#the-std-source).
+3. **`hd doc NAME`** for your own package, inside it: `hd doc pkg.cart.total`.
 
-- **Probe a snippet** by piping it to `hd`; it runs as a script:
+Every hd signature names its inputs, output, errors and effects, so the
+page usually answers without the body.
 
-  ```sh
-  echo 'println("héllo".len())' | hd       # prints 6: len() counts bytes
-  ```
+To see what code does, pipe a probe to `hd`; it runs as a script:
 
-- **Look up a std name** in [reference/std/](reference/std/README.md), one
-  small file per module: open `reference/std/time.txt`, or search them all
-  with `grep -rh 'split' reference/std/`.
+```sh
+echo 'println("héllo".len())' | hd       # prints 6: len() counts bytes
+```
 
 ## Everyday commands
 
@@ -79,13 +75,12 @@ line, which `--format json` leaves out ([JSON output](#json-output-for-scripts))
 | `hd test --filter TEXT` | only the cases whose name contains `TEXT` |
 | `hd test --update` | rewrite failing snapshots |
 | `hd test --affected` | only the test programs that changed since they last passed |
-| `hd fmt [FILE.hd]` | format in place: one fixed style, four-space indentation, 100 columns |
+| `hd fmt [FILE.hd...]` | format named files, the package, or workspace members; `-p NAME` selects members |
 | `hd fmt --check` | write nothing; list the files that would change |
 | `hd lint [FILE.hd]` | optional advice on code that already checks; `--fix` applies it |
 | `hd build [--release]` | write `build/debug/NAME.wasm` (or `build/release/`) |
 | `hd doc NAME` | print the docs of one item or module |
 | `hd new PATH --app` / `--lib` | create a package; `--vcs none` skips `git init` |
-| `hd add TARGET` | add a dependency ([packages](reference/packages.md)) |
 | `hd` | an interactive session on a terminal; piped input runs as a program |
 
 Program arguments always go after `--`: `hd run -- input.txt --verbose`.
@@ -220,8 +215,8 @@ Common categories: `explicit-panic` (a `panic(...)` call, a failed
 
 - `hd run FILE.hd` is an error: `hd run` runs a package. For one file,
   write `hd FILE.hd`.
-- `hd fmt` takes at most one file. Format several with one command each,
-  or run `hd fmt` with no file in the package.
+- `hd fmt a.hd b.hd` formats both files; shell globs such as `hd fmt src/*.hd`
+  work too. Without files, it formats the package or every workspace member.
 - `hd fmt` leaves a file with a syntax error untouched.
 - `hd check`, `hd build` and `hd test` report errors only. Advice such as
   `redundant-let-mut` comes from `hd lint`.
@@ -236,12 +231,14 @@ Common categories: `explicit-panic` (a `panic(...)` call, a failed
 `hd run --release --engine wasmtime --profile[=FILE]` records guest stacks
 as Firefox profiler JSON with hd function names. Without a joined path it
 writes `profile.json` in the working directory. The same flag works with
-`hd FILE.hd`, portable `.wasm` modules and release `.cwasm` artifacts.
+`hd FILE.hd` and portable `.wasm` modules. A `.cwasm` from `hd build --release`
+has no sampling checks, so it refuses `--profile` and `--time-limit` with status
+101; profile through `hd run --release` instead.
 
 ```sh
 hd run --release --engine wasmtime --profile=cpu.json -- -n 'reduce range(1000000) as $i (0; . + $i)'
 hd src/main.hd --engine wasmtime --profile
-hd build/release/app.cwasm --engine wasmtime --profile=cpu.json
+hd build/release/app.wasm --engine wasmtime --profile=cpu.json   # a --format wasm build
 ```
 
 Open the JSON in Firefox Profiler to inspect sampled guest stacks.

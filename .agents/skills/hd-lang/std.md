@@ -1,10 +1,15 @@
 # The standard library by job
 
 This page lists the std calls by what you want to do: the `use` line, the calls agents reach for, one
-checked example, and the mistakes that cost a compile. For full signatures, open the module's file in
-[reference/std/](reference/std/README.md), as `reference/std/text.txt`, or search them all with
-`grep -rh 'split' reference/std/`.
-Inside a package, `hd doc std.text.split` prints one item and `hd doc std.fs` a whole module.
+checked example, and the mistakes that cost a compile. For anything else, look the name up in this
+order:
+
+1. **The std pages**: grep [reference/std/](reference/std/README.md) for a name
+   or a job word, as in `grep -n 'fn trim' reference/std/*.md`. Each page
+   is what `hd doc` prints for one std module.
+2. **The std source**, for bodies and edge cases: `grep -rn 'fn trim' "$STD"`,
+   with `$STD` from the line in [explore](reference/explore.md#the-std-source).
+3. **`hd doc NAME`** for your own package, inside it: `hd doc pkg.cart.total`.
 
 Methods of `string`, `List`, `Map`, `Option` and `Result` come with the type. Everything else is
 `use std.MODULE.name` or `use std.MODULE.{a, b}`. Import a bang function by its plain name and call it with
@@ -60,7 +65,7 @@ Module `std.text`. A `string` is immutable UTF-8. Every position a method takes 
 | `s.trim()`, `trim_start()`, `trim_end()`, `lower()`, `upper()` | `string` |
 | `s.pad_start(width)`, `s.pad_end(width)` | a second argument is the fill `char` |
 | `s.strip_prefix(t)`, `s.strip_suffix(t)`, `s.split_once(sep)` | `string?`; `(string, string)?` |
-| `s.split(sep)`, `s.split_whitespace()`, `s.lines()` | `List[string]`; `split` keeps empty pieces |
+| `s.split(sep)`, `s.split_whitespace()`, `s.lines()` | lazy `Iterator[string]` cursors; `split` keeps empty pieces |
 | `s.chars()`, `s.char_indices()`, `s.bytes()` | iterators of `char`, `(usize, char)`, `u8` |
 | `s.to_utf8()`, `string::from_utf8(bytes)` | `List[u8]`; `Result[string, Utf8Error]` |
 | `s.parse::[T]()` | `Result[T, ...]` for numbers, `bool`, `char`, `Timestamp` |
@@ -80,7 +85,7 @@ tests:
         assert_equal(word.find(","), .Some(6))          # a byte offset too
         assert_equal(word.split_once(", "), .Some(("héllo", "world")))
         assert_equal("7".pad_start(3, '0'), "007")
-        assert_equal("a,b,,c".split(",").len(), 4)
+        assert_equal("a,b,,c".split(",").count(), 4)
         assert_equal("  9000 ".trim().parse::[i32](), .Ok(9000))
         assert_equal("many".parse::[i32]().unwrap_or(8080), 8080)
         assert_equal(string::from_utf8([104, 105]), .Ok("hi"))
@@ -154,12 +159,12 @@ tests:
     it("sorts and slices"):
         let mut xs = [3, 1, 2]
         xs.sort()                                       # returns void
-        assert_equal(xs, [1, 2, 3])
+        assert_equal(&xs, &[1, 2, 3])
         xs.sort_by(fn(a, b): b.cmp(a))                  # descending
-        assert_equal(xs, [3, 2, 1])
+        assert_equal(&xs, &[3, 2, 1])
         assert_equal(xs.get(9), .None)
-        assert_equal(xs.index_of(2), .Some(1))
-        assert_equal([1, 2].zip(["a", "b"]), [(1, "a"), (2, "b")])
+        assert_equal(xs.index_of(&2), .Some(1))
+        assert_equal(&[1, 2].zip(&["a", "b"]), &[(1, "a"), (2, "b")])
         assert_equal([for x in 0..10 if x % 2 == 0 => x].len(), 5)
 ```
 
@@ -167,7 +172,8 @@ tests:
   `missing-return-value`. Use `sorted()` or `reversed()` for a copy.
 - Callbacks borrow the element, as `&T`; leave the parameter type off. A comprehension is
   `[for x in xs if p(x) => f(x)]`.
-- A list is a value: passing or assigning it copies it. Pass `&xs` to read, `&mut xs` to change
+- Passing or assigning a list moves it; `.clone()` explicitly copies its elements.
+  Pass `&xs` to read, `&mut xs` to change
   ([reference/references.md](reference/references.md)).
 - A literal such as `[1, 2, 3]` may infer `usize` when a `usize` method such as `windows` uses it. Write
   `let xs: List[i32] = [...]` when you mean another type.
@@ -179,14 +185,16 @@ tests:
 
 | Call | Does |
 | --- | --- |
-| `m.len()`, `m.contains_key(k)`, `m.get(k)` | size; membership; `V?`. `m[k]` panics when missing |
+| `m.len()`, `m.contains_key(&k)`, `m.get(&k)` | size; membership; `(&V)?`. `m[&k]` panics when missing |
 | `m[k] = v` | insert or replace (needs `let mut`) |
-| `m.insert(k, v)`, `m.remove(k)` | the old value `V?`; it must be used, so write `_ := m.insert(k, v)` |
+| `m.insert(k, v)`, `m.remove(&k)` | the old value `V?`; it must be used, so write `_ := m.insert(k, v)` |
 | `m.get_or_insert(k, default)` | `&mut V`, inserting the default when missing |
 | `m.keys()`, `m.values()` | iterators; `collect()` into a typed `let` |
-| `m.entries()` | a `List[(K, V)]` of copies; there is no `items()` |
-| `for (k, v) in m` | each entry, as `(&K, &V)` |
-| `s.insert(v)`, `s.remove(v)`, `s.contains(&v)` | `bool`; membership takes a reference |
+| `m.entries()` | a `List[(K, V)]` of clones; there is no `items()` |
+| `for (k, v) in m` | consumes the map and yields owned `(K, V)` entries |
+| `for (k, v) in &m` | borrows shared `(&K, &V)` entries |
+| `for (k, v) in &mut m` | borrows `(&K, &mut V)` entries |
+| `s.insert(v)`, `s.remove(&v)`, `s.contains(&v)` | `bool`; membership takes a reference |
 | `a.union(&b)`, `a.intersection(&b)` | lazy iterators; `collect()` into a `Set` |
 
 ```hd
@@ -197,8 +205,8 @@ tests:
         let mut ages: Map[string, i32] = {}
         ages["ada"] = 36
         *ages.get_or_insert("bob", 0) += 1              # count or update
-        assert_equal(ages["bob"], 1)
-        let names: List[string] = ages.keys().collect()
+        assert_equal(ages[&"bob"], 1)
+        let names: List[string] = ages.keys().map(fn(name): *name).collect()
         assert_equal(names, ["ada", "bob"])             # insertion order
         assert_equal(ages.entries()[0], ("ada", 36))
     it("sets"):
@@ -207,7 +215,7 @@ tests:
         assert(!seen.insert("a"))
         let mut other: Set[string] = Set::new()
         _ := other.insert("a")
-        let both: Set[string] = seen.intersection(&other).collect()
+        let both: Set[string] = seen.intersection(&other).map(fn(value): *value).collect()
         assert_equal(both.len(), 1)
         assert(seen.contains(&"a"))
 ```
@@ -237,7 +245,7 @@ tests:
 
 ## Iterators and adapters
 
-`xs.iter()`, `m.iter()`, a range as `(1..=5).iter()`, and `s.chars()` give lazy iterators. The `std.iter` types
+`xs.into_iter()`, `m.into_iter()`, a range as `(1..=5).into_iter()`, and `s.chars()` give lazy iterators. The `std.iter` types
 (`Filter`, `Take`, `Rev`, ...) are what adapters return; you rarely name them.
 
 | Adapter (lazy) | Gives |
@@ -261,13 +269,13 @@ tests:
         let xs: List[i32] = [1, 2, 3, 4, 5]
         assert_equal(xs.windows(2).map(fn(w): w[1] - w[0]), [1, 1, 1, 1])
         assert_equal(xs.chunks(2).map(fn(c): c.len()), [2, 2, 1])
-        let evens: List[i32] = xs.iter().filter(fn(n): n % 2 == 0).collect()
+        let evens: List[i32] = xs.iter().map(fn(n): *n).filter(fn(n): n % 2 == 0).collect()
         assert_equal(evens, [2, 4])
-        assert_equal(xs.iter().position(fn(n): n == 3), .Some(2))
-        assert_equal(xs.iter().skip(3).enumerate().last(), .Some((1, 5)))
-        assert_equal((1..=4).iter().fold(0, fn(sum, n): sum + n), 10)
-        let index: Map[string, usize] = ["a", "bb"].iter().map(fn(name): (name, name.len())).collect()
-        assert_equal(index["bb"], 2)
+        assert_equal(xs.iter().map(fn(n): *n).position(fn(n): n == 3), .Some(2))
+        assert_equal(xs.iter().map(fn(n): *n).skip(3).enumerate().last(), .Some((1, 5)))
+        assert_equal((1..=4).into_iter().fold(0, fn(sum, n): sum + n), 10)
+        let index: Map[string, usize] = ["a", "bb"].into_iter().map(fn(name): (name, name.len())).collect()
+        assert_equal(index[&"bb"], 2)
 ```
 
 ## Counting, grouping, sorting
@@ -287,11 +295,11 @@ struct Entry:
 
 tests:
     it("counts and ranks"):
-        tally := counts("b a c a b a".split_whitespace())
+        tally := counts("b a c a b a".split_whitespace().collect::[List[string]]())
         assert_equal(tally.most_common(2), [("a", 3), ("b", 2)])
         rows := [Entry { name: "x", score: 3 }, Entry { name: "y", score: 9 }, Entry { name: "z", score: 3 }]
         assert_equal(rows.sorted_by_key(fn(e): Reverse { value: e.score })[0].name, "y")
-        assert_equal(rows.group_by(fn(e): e.score)[3].len(), 2)
+        assert_equal(rows.group_by(fn(e): e.score)[&3].len(), 2)
         let mut ordered = rows
         ordered.sort_by(fn(a, b): b.score.cmp(&a.score).then(a.name.cmp(&b.name)))
         assert_equal(ordered.map(fn(e): e.name).join(""), "yxz")
@@ -314,6 +322,7 @@ tests:
         assert(u8::try_from(n).is_err())                # narrowing can fail
         assert_equal(i64(7u8), 7)                       # widening cannot
         assert_equal(3.14159.to_fixed(2), "3.14")
+        assert_equal(1234.5.to_precision(3), "1.23e+3")    # JavaScript's toPrecision
         assert_equal(i32(7) / 2, 3)                     # integer division truncates
         assert_equal(i32(-7) % 3, -1)                   # the sign follows the dividend
         assert_equal(i32(2147483647).checked_add(1), .None)
@@ -328,7 +337,7 @@ tests:
 - Widen with `i64(x)`. Narrow with `T::try_from(x)`, a `Result` that needs `std.convert.TryFrom`.
 - Overflow panics. Use `checked_add`, `wrapping_add` or `saturating_add` (also `_sub`, `_mul`) when expected.
 - Also on integers: `abs`, `abs_diff`, `pow`, `count_ones`, `to_radix`; on floats: `sqrt`, `floor`, `ceil`,
-  `round`, `is_nan`, `to_fixed(digits)`. `Integer` and `Float` bound generic numeric code.
+  `round`, `is_nan`, `to_fixed(digits)`, `to_precision(digits)`. `Integer` and `Float` bound generic numeric code.
 - Float math (`sin` to `mul_add` above) gives musl libm's result bit for bit at both widths, so a program
   prints the digits C and Rust print on musl. `exp_m1` and `ln_1p` stay accurate near zero. There is no
   `gamma`, `erf`, `frexp` or Bessel function in std.
@@ -355,8 +364,7 @@ and `MemoryConsole`. `is_terminal(ConsoleStream.Stdout)` asks the covering Conso
 `read_text!` gives `string`, `stat!` an entry or `.None` when missing, and a write gives `void`.
 `Path("reports").join("q4.txt")`, `parent()`, `file_name()`, `file_stem()`, `extension()` and
 `with_extension(ext)` build and split paths; `"$path"` gives the text. A write does not create the folder: call
-`create_dir_all!` first. Tests use `MemoryFs`. A complete program is in
-[scenarios/files-and-directories.md](scenarios/files-and-directories.md).
+`create_dir_all!` first. Tests use `MemoryFs`.
 
 ## Arguments and environment
 
@@ -372,19 +380,11 @@ default fills a missing variable. Tests supply `ScriptedEnv`. Example:
 
 A bad value is an error that names the variable, as in `invalid value for APP_PORT: invalid digit at position 0`.
 
-## Processes
-
-`use std.process.{Command, Process}`, `$ Process`. `command.status!()` and `std.process.status!(command)` inherit stdin, stdout, and stderr, ignore `Command.stdin`, and return `Result[i32, ProcessError]`; nonzero status remains `.Ok`. `Command::new("git")` takes `.arg(x)`, `.args(list)`,
-`.env(name, value)`, `.current_dir(Path)` and `.stdin(text)`, each returning the command. `.run!()` gives
-`Result[ProcessOutput, ProcessError]` with `stdout`, `stderr` and `status`. A non-zero exit is still `.Ok`;
-`output.ok()` turns it into `.Err(.Exited(output))`. There is no shell. `ExitCode(n)` is a `main` return
-value. Tests use `ScriptedProcess`. See [scenarios/run-commands.md](scenarios/run-commands.md).
-
 ## Time and durations
 
 `use std.time.{...}`. `Timestamp` is a point in UTC, `Duration` a length, `Instant` a reading for measuring,
-`Date` a calendar date. Literals are `5ms`, `30s`, `90min`, `2h`; calls are `ms(n)`, `s(n)`, `minutes(n)`,
-`h(n)`. `now()`, `monotonic()` and `sleep!(d)` need `$ Clock`; tests use `ManualClock`. `elapsed(start)` is a
+`Date` a calendar date. Literals are `5ms`, `30s`, `90minutes`, `2h`, and each needs its suffix imported like
+any name; calls are `ms(n)`, `s(n)`, `minutes(n)`, `h(n)`. `now()`, `monotonic()` and `sleep!(d)` need `$ Clock`; tests use `ManualClock`. `elapsed(start)` is a
 `Duration`. `Timestamp` has `to_rfc3339()`, `unix_milliseconds()`, `date()`, `format(layout)`.
 
 ```hd
@@ -407,7 +407,7 @@ repeat the same sequence; `std.random.fill(n)` gives `n` random bytes.
 ## JSON and encodings
 
 `use std.encoding.json.{decode, encode, parse}` and `use std.encoding.{Deserialize, Serialize}`. Derive both,
-then `decode::[T](text)` gives `Result[T, JsonError]` and `encode(value)` gives text; `encode_pretty` indents. A
+then `decode::[T](text)` gives `Result[T, JsonError]` and `encode(value)` gives `Result[string, JsonWriteError]`; `encode_pretty` indents. A
 missing field is an error naming its path, an extra field is ignored, and a field with a default may be left
 out. `parse(text)` gives an untyped `Json` with `get(key)`, `at(i)`, `pointer("/a/0")`, `as_i64()`, `as_text()`:
 use it only when the shape is unknown. Field facts change the JSON view: `@rename("totalCents")`,
@@ -425,7 +425,7 @@ struct Limits:
 tests:
     it("round-trips json"):
         limits := decode::[Limits]("{\"retries\": 3}").expect("valid")
-        assert_equal(encode(limits), "{\"retries\":3,\"timeout_ms\":250}")
+        assert_equal(encode(limits).expect("derived limits write"), "{\"retries\":3,\"timeout_ms\":250}")
         assert_equal(decode::[Limits]("{}").err().expect("missing").to_string(), "missing field at $.retries")
         tree := parse("{\"items\": [{\"id\": 7}]}").expect("valid JSON")
         assert_equal(tree.pointer("/items/0/id").and_then(fn(id): id.as_i64()), .Some(7))
@@ -441,9 +441,9 @@ use std.encoding.hex.{hex_decode, hex_encode}
 
 tests:
     it("encodes bytes"):
-        assert_equal(Base64.Standard.encode("hi!".to_utf8()), "aGkh")
+        assert_equal(Base64.Standard.encode(&"hi!".to_utf8()), "aGkh")
         assert_equal(Base64.Url.decode("aGkh"), .Ok([104, 105, 33]))
-        assert_equal(hex_encode([222, 173]), "dead")
+        assert_equal(hex_encode(&[222, 173]), "dead")
         assert_equal(hex_decode("dead"), .Ok([222, 173]))
 ```
 
@@ -473,7 +473,8 @@ tests:
 ## HTTP and networking
 
 `std.http` has `get!(url)` and `post!(url, value)` (`$ Http`), `Client`, `Request`, `Response`, `Headers`,
-`Url`, `Method`, `HttpStatus`, `Cookie`; tests use `ScriptedHttp`. A server and a client are in
+`Method`, `HttpStatus`, `Cookie`; tests use `ScriptedHttp`. `std.url.Url` parses absolute and relative
+URI references, with a decoded `path` and encoded `raw_path`. A server and a client are in
 [scenarios/http-api.md](scenarios/http-api.md). `std.net` is raw sockets, `$ Net`: `connect!(host, port)`,
 `listen!`, `bind_udp!`, `lookup!(host)`. A stream has `read!(max)`, `write!(bytes)`, `close()`. Tests use
 `ScriptedNet` with `ScriptedStream`.
@@ -504,7 +505,23 @@ Concurrent work uses `!` functions with `join!`, `race!` and `map_join!`. `std.t
 `s.spawn(fn() -> T: ...)` returns a `Handle`, `handle.join()` gives the value, and `background!(fn)` runs one
 closure and waits. A thread may borrow a `Sync` struct. A `List` is not `Sync` and cannot cross.
 `std.sync.Arc` shares an owned value between threads: `Arc::new(v)`, `a.clone()`, `a.get()`,
-`Arc::strong_count(&a)`, and `Weak` through `Arc::downgrade(&a)`.
+`Arc::strong_count(&a)`, and `Weak` through `Arc::downgrade(&a)`. `Atomic[T]` holds a `bool` or an integer that
+threads change through `&`: `Atomic::[u64]::new(0)`, `a.fetch_add(1, .Relaxed)`, `a.load(.Acquire)`,
+`a.store(v, .Release)`, `a.compare_exchange(old, new, .SeqCst, .Relaxed)`; a load takes no `.Release` and a store
+no `.Acquire`. A top-level `HITS := Atomic::[u64]::new(0)` is a global every thread may reach.
+`Mutex[T]` holds plain data, integers and structs and enums of them, and a `List` or `Map` of such data:
+`m.lock(fn(v: &mut T) -> R: ...)` blocks until it holds the lock and returns the body's result;
+`try_lock` gives `.None` when another thread holds it. A `string` field is rejected, naming the field. A
+thread that panics inside a lock body stops the whole program, so no other thread waits on that lock forever.
+`AsyncMutex[T]` is the lock for tasks whose body waits: `m.lock!(fn!(v: &mut T) -> R $ Clock: ...)` suspends the
+task (not its thread) until it holds the lock, the body may call `!` functions, waiters take it in arrival order,
+and `try_lock!` gives `.None` when it is held. A cancel while waiting leaves the line; one inside the body releases.
+On one thread it holds any value; threads share one only of plain data.
+`OnceLock[T]` is set once and read in place: `CELL := OnceLock::[u64]::new()`, `*CELL.get_or_init(fn() -> u64: 7)`,
+`CELL.set(v)` gives `.Err(v)` back once it is set, `CELL.get()` is `(&T)?`; threads share one only of a value with no
+`List`, `Map` or `string`. `LazyLock::new(fn() -> T: ...)` makes its value on the first `get()`, on one thread only.
+`RwLock[T]` lets many threads read at once or one write: `l.read(fn(v: &T) -> R: ...)`, `l.write(fn(v: &mut T) -> R: ...)`;
+a waiting writer turns new readers away, and threads share one only of a value with no counted buffer.
 
 ```hd
 use std.sync.Arc
@@ -544,8 +561,8 @@ use std.crypto.sha256.{Sha256, sha256}
 
 tests:
     it("hashes"):
-        assert_equal(sha256("abc".to_utf8()).to_hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        tag := Sha256::hmac("key".to_utf8()).update("msg".to_utf8()).finish()
+        assert_equal(sha256(&"abc".to_utf8()).to_hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        tag := Sha256::hmac("key".to_utf8()).update(&"msg".to_utf8()).finish()
         assert_equal(tag.to_hex().len(), 64)
 ```
 
@@ -559,7 +576,7 @@ tests:
 ## Testing, errors, contracts and the rest
 
 - `std.testing`: `it_each`, `it_prop` with `Arbitrary`, `snapshot`, `snapshot_file`, `temp_dir`, `hd_run!`.
-  Fakes (`MemoryConsole`, `ScriptedInput`, `MemoryFs`, `ScriptedEnv`, `ManualClock`, `ScriptedProcess`,
+  Fakes (`MemoryConsole`, `ScriptedInput`, `MemoryFs`, `ScriptedEnv`, `ManualClock`,
   `ScriptedHttp`, `ScriptedNet`) are in [design/testing.md](design/testing.md).
 - `std.error`: the `Error` trait, `message(text)` for an ad-hoc error, `report_of(&error)`; `std.option` and
   `std.result`: `unwrap`, `expect`, `unwrap_or`, `map`, `and_then`, `ok`, `map_err` ([design/errors.md](design/errors.md)).

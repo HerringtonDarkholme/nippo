@@ -74,28 +74,6 @@ name = "dev"
 module = "dev"          # src/dev.hd
 ```
 
-## Dependencies
-
-```sh
-hd add ../money             # a local package
-hd add acme/json            # the newest release of a GitHub repository
-hd add acme/json@2.1        # the newest 2.1 release
-hd add --dev acme/testkit   # for tests only
-hd update                   # move every dependency to its newest compatible release
-hd remove json
-hd fetch                    # download what the cache lacks
-```
-
-`hd add` writes `[dependencies]` and `hd.sum`, the recorded hashes; commit
-both. Code then imports by the key in the manifest:
-
-```text
-use dep.money.{of_cents, show}
-```
-
-A library publishes a version with a git tag, `v2.3.0`. The manifest does
-not state its own version.
-
 ## Workspaces
 
 Several packages in one repository share a root `hd.toml` that lists them

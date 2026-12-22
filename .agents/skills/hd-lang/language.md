@@ -30,7 +30,9 @@ semicolons. A same-line body cannot hold `if` or `match` unless parenthesized.
 `name := expr` is never reassigned and takes no type annotation.
 `let name = expr` can be reassigned, and an annotation (`let name: T = ...`)
 always needs `let`. `let mut` is for a list, map or struct changed in place
-(`xs.push(v)`, `p.x = 1`). Destructuring is always `let (a, b) = pair`.
+(`xs.push(v)`, `p.x = 1`). `let (a, b) = pair` destructures into new names;
+`(a, b) = (b, a)` assigns existing places (`(xs[i], p.x, _) = triple`),
+reading the whole right side before the first store.
 
 ```hd
 LIMIT := 3                      # a top-level constant, private to the file
@@ -38,13 +40,15 @@ let count = 0
 count = count + LIMIT           # reassigning needs `let`
 let mut seen: List[string] = ["a"]
 seen.push("b")                  # changing in place needs `let mut`
-let (low, high) = (1, 9)
+let (low, high) = (9, 1)
+(low, high) = (high, low)       # swap: the right side is read first
 _ := seen.pop()                 # `pop` gives an optional, which must be used
 println(count + seen.len() + low + high)    # 14
 ```
 
 An unused `Result` or optional is `discarded-must-use-value`: discard it
-with `_ := expr`. A number or string needs only `let` (`hd lint` reports
+with `_ := expr`. Mark your own struct, enum or function the same way with
+`@must_use`, or `@must_use("what to do with it")`. A number or string needs only `let` (`hd lint` reports
 `redundant-let-mut`). A public binding writes its type, as in
 `pub let LIMIT: usize = 3`; importing modules may read it but never write it.
 
@@ -57,6 +61,12 @@ indices, byte offsets), `f32`, `f64`. There is no `isize` and no `int`.
   that decides, it is `usize`, or `i32` when written with a sign, as `+5`.
   A float literal is `f64`. A suffix fixes the type (`1u32`, `-3i64`,
   `1.5f32`); a hex literal takes none (`let mask: u64 = 0xFF`).
+- Any other suffix calls a function: `250ms` is `ms(250)`, `1.5em` is
+  `em(1.5)`, and the literal has that function's result type. Mark the
+  function `@num_suffix` (from `std.ops`). The suffix resolves in module
+  scope, by declaration or `use`, never to a local, so std's `ms`, `s`,
+  `minutes` and `h` need `use std.time.{ms, s}` like any name, and a
+  library can give its own type a unit.
 - Conversions are calls: `i32(n)`, `usize(n)`, `f64(n)`. Nothing converts
   implicitly, and signed and unsigned integers do not mix. A narrowing call
   keeps the low bits; `u8::try_from(n)` gives a `Result` instead.
@@ -74,6 +84,28 @@ wide := 300                             # `u8(300)` is `integer-literal-range`
 byte := u8::try_from(+300).ok()         # `.None`: outside 0..=255
 # prints 87.5 1 3 1 1024 255 44 Option.None 2147483647
 println("$mean $last ${7 / 2} ${7 % 2} ${2 ** 10} ${0xFF} ${u8(wide)} ${debug(byte)} ${i32::max_value()}")
+```
+
+A suffix of your own, and std's units:
+
+```hd
+use std.ops.num_suffix
+use std.time.{ms, s}
+
+struct Px:
+    value: f64
+
+@num_suffix
+fn px(n: f64) -> Px:                    # `12.5px` calls this
+    Px { value: n }
+
+pad := 12.5px
+wait := 2s + 500ms                      # a Duration; `ms` and `s` are imported
+println("${pad.value} $wait")
+```
+
+```output
+12.5 2.5s
 ```
 
 ## Strings and interpolation
@@ -119,6 +151,29 @@ struct Record:
 
 fn make() -> Record:
     Record { count: 1 }
+```
+
+A format spec after a `:` pads and formats one value, in Rust's grammar
+`[[fill]align][+][#][0][width][,][.precision][x|X|o|b]`. Fill, align and
+width pad any `Display` (numbers right, the rest left); `+`, `0` and `,` are
+for numbers; `.N` is digits after a float's point or a string's first N
+characters; `#` and `x X o b` are for integers. `$w` and `$p` take a width or
+precision from a `usize` binding. A wrong option is a build error
+(`format-spec-type`). An inline `if` inside `${}` needs parentheses, since
+its `:` starts a spec. `$name` takes no spec, so `"$host:$port"` is text.
+
+```hd
+name := "parse"
+let width: usize = 8
+ms := 12.3456
+let bytes: u64 = 1048576
+let id: i32 = 42
+ok := true
+println("[${name:<$width}] [${ms:>8.2}] [${bytes:,}] [${id:#06x}] [${(if ok: "y" else: "n"):^3}]")
+```
+
+```output
+[parse   ] [   12.35] [1,048,576] [0x002a] [ y ]
 ```
 
 Only a `Display` type interpolates: numbers, `bool`, `char`, `string`, and
@@ -190,6 +245,8 @@ pub fn main() -> void $ Console:
 - A call may name an argument, as `percent=25`. A parameter is not
   reassignable, and neither is anything it holds: copy it into a `let`, or
   take `&mut` to change the caller's value.
+- A function, method or closure takes at most 32 parameters, a receiver
+  and a vararg included (`too-many-parameters`); group more into a struct.
 - A closure is an unnamed `fn`; its types may be left out where the call
   expects a function type. A function's name is a value too. Call a field
   holding one with parentheses: `(handler.callback)(4)`.
@@ -201,7 +258,7 @@ pub fn main() -> void $ Console:
 
 ## Collections
 
-`List[T]` and `Map[K, V]` need no import. Both are values: `b := a` copies.
+`List[T]` and `Map[K, V]` need no import. Both move: `b := a` transfers ownership; `b := a.clone()` copies.
 A key type needs `Eq` and `Hash`: strings, numbers and `@derive(Eq, Hash)`
 types. `{}` is the empty map. Methods are in [std.md](std.md).
 
@@ -209,14 +266,15 @@ types. `{}` is the empty map. Methods are in [std.md](std.md).
 let mut names: List[string] = []        # an empty literal needs a type
 names.push("Grace")
 maybe := names.get(9)                   # `.None` when out of range; `names[9]` panics
-more := [names..., "Ada"]               # spread into a new list
+let mut more = names.clone()           # an explicit new list
+more.push("Ada")
 first := more.sorted().slice(0, 1)      # new lists; `sort()` sorts in place; no `xs[a..b]`
 let mut stock: Map[string, i32] = {"tea": 3, "jam": 12}
 stock["cake"] = 1                       # insert or replace
-stock["tea"] += 2                       # the key must exist, or it panics
-pair := (stock.get("tea").unwrap_or(0), "one")    # read with `pair._0`, or `let (a, b) = pair`
+stock[&"tea"] += 2                       # the key must exist, or it panics
+pair := (stock.get(&"tea").copied().unwrap_or(0), "one")    # read with `pair._0`, or `let (a, b) = pair`
 let total = +0
-for (name, count) in stock:             # a map loop lends `(&K, &V)`
+for (name, count) in &stock:            # borrows `(&K, &V)`; `in stock` owns `(K, V)`
     total += count                      # operators read through a reference
     if *count > 10:                     # `*count` copies the value out
         println("many $name")
@@ -224,21 +282,22 @@ let mut prices = [+100, 250]
 for price in &mut prices:               # change each element in place
     *price += 1
 evens := [for i in 0..6 if i % 2 == 0 => i * 10]    # `0..6` stops before 6; `0..=6` includes it
-lengths := {for name in more => name: name.len()}
-let fees: List[i32] = prices.iter().filter(fn(p): p >= 200).map(fn(p): p / 10).collect()
+lengths := {for name in &more => *name: name.len()}
+let fees: List[i32] = prices.iter().map(fn(price): *price).filter(fn(p): p >= 200).map(fn(p): p / 10).collect()
 # prints `many jam`, then: Option.None Ada 5 one 18 [101, 251] [0, 20, 40] 3 [25]
-println("${debug(maybe)} ${first[0]} ${pair._0} ${pair._1} $total ${debug(prices)} ${debug(evens)} ${lengths["Ada"]} ${debug(fees)}")
+println("${debug(maybe)} ${first[0]} ${pair._0} ${pair._1} $total ${debug(&prices)} ${debug(&evens)} ${lengths[&"Ada"]} ${debug(&fees)}")
 ```
 
-- A list loop gives copies, and walks the list as it was when it began.
+- A loop over a list value consumes it and moves its elements. Use `&xs`
+  to borrow elements, or `&mut xs` to change them.
   Pass `*count` where a function wants a map value itself. A comprehension
   puts clauses first, then `=>` and the value; `[for a in xs for b in ys => a * b]`.
-- `iter()` starts a lazy chain: `map` and `filter` describe work, and
+- `into_iter()` starts a lazy chain: `map` and `filter` describe work, and
   `collect`, `sum`, `count` or a `for` loop runs it. A `filter` callback
   takes a reference, a `map` callback the value. Eager list helpers skip
-  `iter()`: `xs.map(f)`, `xs.filter(f)`, `xs.any(f)`, `xs.find(f)`.
+  `into_iter()`: `xs.map(f)`, `xs.filter(f)`, `xs.any(f)`, `xs.find(f)`.
 - `collect`, `sum` and `product` need a result type from a `let` annotation,
-  the return type, or `::[T]` (`xs.iter().sum::[i32]()`), else `cannot-infer-type`.
+  the return type, or `::[T]` (`xs.into_iter().sum::[i32]()`), else `cannot-infer-type`.
 
 ## Data: structs, enums, match
 
@@ -272,7 +331,7 @@ fn describe(status: Status) -> string:
             note := "refunded $cents"
             "$note: $reason"
 
-fn first_tag(item: Item) -> string:
+fn first_tag(item: &Item) -> string:
     let .Some(tag) = item.tags.get(0) else: return "untagged"
     tag
 
@@ -280,7 +339,7 @@ gift := Item { ...Item::free("tea"), tags: ["gift"] }    # copy, with changes
 let mut cake = Item::free("cake")
 cake.raise(400)                         # `&mut self` needs a `let mut` variable
 status := Status.Refunded(250, "late")  # the full name, where the type is not known
-println("${first_tag(gift)} ${first_tag(cake)} ${cake.cents} ${string(UserId("u-1"))}")   # gift untagged 400 u-1
+println("${first_tag(&gift)} ${first_tag(&cake)} ${cake.cents} ${string(UserId("u-1"))}")   # gift untagged 400 u-1
 # prints refunded 250: late pending false Status.Refunded(cents=250, reason="late")
 println("${describe(status)} ${describe(.Pending)} ${status == .Pending} ${debug(status)}")
 ```
@@ -387,8 +446,9 @@ println("${total([Square { side: 2.0 }])} ${total::[Square]([])} ${Square { side
 
 ## Values and references
 
-A struct, enum, tuple, list, map and string are values: assigning, passing
-or returning one copies it. `&x` lends a variable to one call to read, and
+`Copy` is structural: numbers, strings and aggregates whose fields are
+`Copy` copy when assigned, passed or returned. `List` and `Map`, and any
+aggregate holding one, move instead. Use `.clone()` for an explicit copy. `&x` lends a variable to one call to read, and
 `&mut x` to change; the variable is `let mut`. `box(value)` makes a shared
 object (`*mut T`) for fields, collections and return values
 ([reference/references.md](reference/references.md)).
@@ -398,7 +458,7 @@ fn restock(units: &mut List[i32], added: i32) -> void:
     units.push(added)
 
 let mut local = [+2]
-saved := local                          # a copy
+saved := local.clone()                  # an explicit independent copy
 restock(&mut local, 3)                  # the call site writes `&mut` too
 shared := box([1])
 alias := shared                         # the same object
@@ -458,8 +518,12 @@ tests:
 
 `@derive(...)` writes a trait's implementation from a type's fields:
 equality, ordering, hashing, debug text, JSON, command-line options,
-validation and test data. Values copy, so there is no `Clone`
-([design/derive.md](design/derive.md)).
+validation and test data ([design/derive.md](design/derive.md)).
+
+Structs, enums and newtypes automatically support `value.clone()` when
+their members do. Leave `Clone` out of derive lists. A written implementation
+takes precedence. Types with `Drop` need a written implementation. Declare
+both `impl !Copy` and `impl !Clone` for a handle that must stay unique.
 
 ```hd
 @derive(Eq, PartialOrd, Ord, Hash, Debug)

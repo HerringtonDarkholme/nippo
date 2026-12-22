@@ -40,7 +40,9 @@ checker stays in step with the fields.
 | `Validate` | `value.validated()`, checking the rule facts on its fields ([how-to/configuration.md](../scenarios/configuration.md)) | `std.validate` |
 | `Arbitrary` | generated inputs for `it_prop` | `std.testing` |
 
-Values copy, so there is no `Clone` to derive. An `@error` enum gets
+`Clone` is not derived: a struct, enum or newtype has `value.clone()`
+automatically when its members do, and `@derive(Clone)` warns
+`deprecated-derive-clone`. An `@error` enum gets
 `Display` and `Error` from its messages ([errors](errors.md)).
 
 ```hd
@@ -91,7 +93,7 @@ struct Order:
     cached_total: u32 = 0
 
 order := Order { ...Order::default(), sizes: {.Large: 2}, cached_total: 7 }
-text := encode(order)
+text := encode(&order).expect("derived order writes")
 println("${debug(Order::default())} $text")
 println(debug(decode::[Order](text)))
 ```
@@ -214,7 +216,7 @@ The pieces:
 - **`T::facts()`** inside a template reads a type-level fact, written as
   a decorator before the struct.
 
-`hd doc std.meta` lists the rest: `describe` and `build` for templates
+The [std.meta page](../reference/std/meta.md) lists the rest: `describe` and `build` for templates
 that need no value or construct one.
 
 ## Rules
@@ -247,7 +249,7 @@ struct Session:
 impl Serialize for Session by Structure:
     cache = pass
 
-println(encode(Session { user: "ada", cache: ["x"] }))
+println(encode(Session { user: "ada", cache: ["x"] }).expect("derived session writes"))
 ```
 
 ```output

@@ -11,7 +11,8 @@ Don't walk a `Json` tree by hand.
 ## The program
 
 ```hd
-use std.http.{BodyError, Http, HttpError, Request, Response, ScriptedHttp, Url, UrlError, get}
+use std.http.{BodyError, Http, HttpError, Request, Response, ScriptedHttp, get}
+use std.url.{Url, UrlError}
 use std.encoding.json.{decode, encode}
 use std.encoding.{Deserialize, Serialize}
 use std.testing.Arbitrary
@@ -81,12 +82,13 @@ tests:
         http.reply("https://api.example.com/repos/hd/issues", .Ok(Response::status(.Created)))
         $.with(Http=http):
             assert_equal(open_issue!("hd", "bug", "t0ken").ok(), .Some(201))
-        sent := http.received()[0]
+        received := http.received()
+        sent := &received[0]
         assert_equal(sent.header(.Authorization), .Some("Bearer t0ken"))
         assert_equal(sent.text().ok(), .Some("{\"title\":\"bug\"}"))
 
     it_prop("every repo survives encode and decode", prop=fn!(repo: Repo):
-        assert_equal(decode::[Repo](encode(repo)).ok(), .Some(repo))
+        assert_equal(decode::[Repo](encode(repo).expect("derived repo writes")).ok(), .Some(repo))
     )
 ```
 

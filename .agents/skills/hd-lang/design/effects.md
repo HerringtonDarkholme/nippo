@@ -74,7 +74,7 @@ tests:
         clock := ManualClock::new(Timestamp::from_unix_milliseconds(0))
         $.with(Pager=pager, Disks=box(ScriptedDisks { full: ["/data"] }), Clock=clock):
             check_all(["/", "/data"])
-        assert_equal(pager.lines, ["[infra] 1970-01-01T00:00:00Z /data is 99% full"])
+        assert_equal(&pager.lines, &["[infra] 1970-01-01T00:00:00Z /data is 99% full"])
 ```
 
 ```output
@@ -129,7 +129,6 @@ them. A package must also grant each one
 | `Clock` | `std.time` | `now`, `sleep!` |
 | `Random` | `std.random` | random numbers |
 | `FsRead`, `FsWrite` | `std.fs` | reading and writing files |
-| `Process` | `std.process` | running other programs |
 | `Http`, `Net` | `std.http`, `std.net` | requests and sockets |
 | `Workers` | `std.remote` | running code on a worker |
 

@@ -119,7 +119,7 @@ fn parse(src: string) -> Result[Expr, LispError]:
     tokens := lexer.tokens()?
     let mut parser = Parser { tokens: tokens, at: 0 }
     tree := parser.expr()?
-    match tokens.get(parser.at):
+    match parser.tokens.get(parser.at):
         .Some(.Open(at)) => .Err(.Unexpected("(", at))
         .Some(.Close(at)) => .Err(.Unexpected(")", at))
         .Some(.Int(value, at)) => .Err(.Unexpected("$value", at))
@@ -132,7 +132,7 @@ fn eval(e: &Expr) -> Result[i64, LispError]:
         .Call(op, args) =>
             let mut values: List[i64] = []
             for arg in args:
-                values.push(eval(&arg)?)
+                values.push(eval(arg)?)
             if values.is_empty():
                 return .Err(.NoArguments(op))
             let acc = values[0]

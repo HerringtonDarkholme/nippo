@@ -11,13 +11,6 @@ from either language does not check. Every hd example in this skill is
 checked against the compiler. When the skill and `hd` disagree, `hd` is
 right.
 
-## Setup
-
-```sh
-cargo install --locked --git https://github.com/HerringtonDarkholme/hd-lang hd-lang
-hd help                  # the commands; `hd help COMMAND` for one command's flags
-```
-
 ## Steps
 
 1. **Read [language.md](language.md)** before writing hd. It is one page
@@ -33,14 +26,21 @@ hd help                  # the commands; `hd help COMMAND` for one command's fla
    prints a `repro:` line that reruns just that case.
 5. **Finish**: `hd fmt`, then `hd lint`.
 
-Two tries at most per error. Then find out instead of guessing: a piped
-probe, the [std reference](reference/std/README.md), or `hd doc`
-([explore](reference/explore.md)).
+Two tries at most per error. Then find out instead of guessing: pipe a
+probe to `hd`, or look the name up, in this order:
+
+1. **The std pages**: grep [reference/std/](reference/std/README.md) for a name
+   or a job word, as in `grep -n 'fn trim' reference/std/*.md`. Each page
+   is what `hd doc` prints for one std module.
+2. **The std source**, for bodies and edge cases: `grep -rn 'fn trim' "$STD"`,
+   with `$STD` from the line in [explore](reference/explore.md#the-std-source).
+3. **`hd doc NAME`** for your own package, inside it: `hd doc pkg.cart.total`.
 
 ## What hd Is
 
-- **Values, lent for a call.** Structs, lists, maps and strings are values:
-  assigning or passing one copies it. `&x` / `&mut x` lend a variable to
+- **Values, lent for a call.** `Copy` values (such as numbers and strings) copy
+  when assigned or passed. `List`, `Map` and types holding them move;
+  `.clone()` makes an explicit copy. `&x` / `&mut x` lend a variable to
   one call; `box(value)` makes a shared object. No garbage collector, no
   null ([references](reference/references.md)).
 - **Effects are in the signature.** What a function needs from outside is
@@ -74,6 +74,7 @@ loop or `if` another language would need.
 | a call has rules the caller must keep, or a result has a guarantee | `require` / `ensure` ([contracts](design/contracts.md)) |
 | something round-trips or holds for every input (encode then decode, sort, a cache against a model) | a property test with `it_prop`, beside the example tests ([testing](design/testing.md)) |
 | several examples share one assertion | one `it_each` table |
+| code must call a JavaScript or C library | a `@host` trait, with a JS file or a C library as its provider ([host traits](design/capabilities.md#host-traits-call-javascript-or-c)) |
 | a package needs the outside world | only the capabilities it uses, scoped where it can be (`FsRead = ["data/"]`) ([capabilities](design/capabilities.md)) |
 | an API lists a struct's fields | `pub` on each field: fields are private even in a `pub struct` |
 
@@ -82,7 +83,7 @@ loop or `if` another language would need.
 | For | Read |
 | --- | --- |
 | the everyday language, and what differs from Python, Rust, Go | [language.md](language.md) |
-| a std function for a job: text, collections, files, time, JSON, ... | [std.md](std.md); every item, one file per module: [reference/std/](reference/std/README.md) |
+| a std function for a job: text, collections, files, time, JSON, ... | [std.md](std.md); every item, one page per module: [reference/std/](reference/std/README.md) |
 | the `hd` command, its flags, and reading its output | [cli.md](cli.md) |
 | a diagnostic code | [diagnostics.md](reference/diagnostics.md) |
 | something hd can't do yet | [limitations.md](reference/limitations.md) |
@@ -93,7 +94,7 @@ loop or `if` another language would need.
 | Page | Covers |
 | --- | --- |
 | [effects.md](design/effects.md) | rows after `$`, your own effect traits, `$.use`, `$.with` providers, `$ R` callbacks |
-| [capabilities.md](design/capabilities.md) | `[capabilities]` grants and scopes, `--cap`, sandboxing code, `@host` plugins |
+| [capabilities.md](design/capabilities.md) | `[capabilities]` grants and scopes, `--cap`, sandboxing code, `@host` traits with JavaScript and C providers |
 | [derive.md](design/derive.md) | built-in derives and field facts; writing your own derive template |
 | [contracts.md](design/contracts.md) | `require` and `ensure` |
 | [errors.md](design/errors.md) | `T?`, `Result`, `@error` enums, `@from`, context, exit codes, panics |
@@ -111,9 +112,7 @@ pitfalls.
 | read standard input and transform it | [stdin-filter.md](scenarios/stdin-filter.md) |
 | parse a text or CSV file into typed records | [text-records.md](scenarios/text-records.md) |
 | load configuration from JSON and the environment, and validate it | [configuration.md](scenarios/configuration.md) |
-| list, read, write and move files | [files-and-directories.md](scenarios/files-and-directories.md) |
 | call an HTTP API and decode JSON | [http-api.md](scenarios/http-api.md) |
-| run another program and read its output | [run-commands.md](scenarios/run-commands.md) |
 | do several waits at once, with timeouts and retries | [concurrent-work.md](scenarios/concurrent-work.md) |
 | share and update state: `&mut`, `box`, or a provider | [shared-state.md](scenarios/shared-state.md) |
 | model states, transitions and rules | [domain-model.md](scenarios/domain-model.md) |
